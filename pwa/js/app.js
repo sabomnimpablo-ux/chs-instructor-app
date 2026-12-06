@@ -20,15 +20,23 @@ import { renderCajaView } from './views/caja.js';
 import { renderInfoView } from './views/info.js';
 import { renderExamenView } from './views/examen.js';
 import { renderStockView } from './views/stock.js';
+import { renderIaView } from './views/ia.js';
+import { renderMendozaView } from './views/mendoza.js';
+import { renderVolanteoView } from './views/volanteo.js';
+import { renderMasView } from './views/mas.js';
 import { openHoyModal } from './views/hoy.js';
 
-const PWA_VERSION = 'v9';
-const BACKEND_VERSION = 'gas_bot v8.14';
+const PWA_VERSION = 'v10';
+const BACKEND_VERSION = 'gas_bot v8.14+';
 
 const TAB_TITLES = {
   asistencia: 'Asistencia',
   caja: 'Caja',
   info: 'Alumnos',
+  ia: 'Asistente IA',
+  mas: 'Más módulos',
+  volanteo: 'Volanteo GPS',
+  mendoza: 'Mendoza',
   examen: 'Exámenes',
   stock: 'Stock'
 };
@@ -145,10 +153,14 @@ async function switchToDemoMode() {
 }
 
 async function switchTab(tab) {
+  currentViewController?.destroy?.();
   currentTab = tab;
   topbarTitle.textContent = TAB_TITLES[tab] || 'CHS';
+
+  const masChildren = new Set(['mas', 'volanteo', 'examen', 'stock', 'mendoza']);
+  const navHighlight = masChildren.has(tab) ? 'mas' : tab;
   document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
+    btn.classList.toggle('active', btn.getAttribute('data-tab') === navHighlight);
   });
 
   viewContainer.classList.remove('view-fade');
@@ -160,22 +172,54 @@ async function switchTab(tab) {
     closeModal,
     toast,
     switchToDemoMode,
+    openSettings: openSettingsModal,
+    openHoy: () =>
+      openHoyModal({
+        openModal,
+        closeModal,
+        toast,
+        navigateTo: (t) => switchTab(t)
+      }),
     navigateTo: (t) => switchTab(t),
     setSubtitle: (txt) => {
       topbarSubtitle.textContent = txt;
     }
   };
 
+  let targetEl = viewContainer;
+  if (tab === 'volanteo' || tab === 'examen' || tab === 'stock' || tab === 'mendoza') {
+    viewContainer.innerHTML = `
+      <div class="subview-backbar">
+        <button type="button" id="subview-back-btn" class="btn btn-outline btn-sm">← Más</button>
+        <span class="hint" style="font-weight:700;">${TAB_TITLES[tab] || ''}</span>
+      </div>
+      <div id="subview-body"></div>
+    `;
+    viewContainer.querySelector('#subview-back-btn')?.addEventListener('click', () => {
+      playTap();
+      switchTab('mas');
+    });
+    targetEl = viewContainer.querySelector('#subview-body');
+  }
+
   if (tab === 'asistencia') {
-    currentViewController = await renderAsistenciaView(viewContainer, ctx);
+    currentViewController = await renderAsistenciaView(targetEl, ctx);
   } else if (tab === 'caja') {
-    currentViewController = await renderCajaView(viewContainer, ctx);
+    currentViewController = await renderCajaView(targetEl, ctx);
   } else if (tab === 'info') {
-    currentViewController = await renderInfoView(viewContainer, ctx);
+    currentViewController = await renderInfoView(targetEl, ctx);
+  } else if (tab === 'ia') {
+    currentViewController = await renderIaView(targetEl, ctx);
+  } else if (tab === 'mas') {
+    currentViewController = await renderMasView(targetEl, ctx);
+  } else if (tab === 'volanteo') {
+    currentViewController = await renderVolanteoView(targetEl, ctx);
+  } else if (tab === 'mendoza') {
+    currentViewController = await renderMendozaView(targetEl, ctx);
   } else if (tab === 'examen') {
-    currentViewController = await renderExamenView(viewContainer, ctx);
+    currentViewController = await renderExamenView(targetEl, ctx);
   } else {
-    currentViewController = await renderStockView(viewContainer, ctx);
+    currentViewController = await renderStockView(targetEl, ctx);
   }
 }
 

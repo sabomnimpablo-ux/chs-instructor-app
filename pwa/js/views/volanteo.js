@@ -1,0 +1,1439 @@
+import { callApi, generateReqId, isOfflineEffective } from '../api.js';
+import { enqueueAction } from '../offlineQueue.js';
+import {
+  clearVolanteoDraft,
+  getModuleCache,
+  getVolanteoDraft,
+  getVolanteoRoutes,
+  setModuleCache,
+  setVolanteoDraft,
+  setVolanteoRoutes
+} from '../storage.js';
+import { playError, playSuccess, playTap } from '../sound.js';
+
+const ESCUELAS_OPTS = ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym', 'Todas las sedes'];
+const EVENTOS_OPTS = ['Open Day', 'Stage / Seminario', 'Torneo', 'Campaña puntual'];
+const AREZZO_CENTER = [43.4633, 11.8796];
+
+function esc(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function haversineKm(a, b) {
+  if (!a || !b) return 0;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b[0] - a[0]);
+  const dLon = toRad(b[1] - a[1]);
+  const lat1 = toRad(a[0]);
+  const lat2 = toRad(b[0]);
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+function totalDistanceKm(points) {
+  if (!Array.isArray(points) || points.length < 2) return 0;
+  let km = 0;
+  for (let i = 1; i < points.length; i++) {
+    km += haversineKm(points[i - 1], points[i]);
+  }
+  return Math.round(km * 100) / 100;
+}
+
+function simplifyTrack(points, maxPoints = 200) {
+  if (!Array.isArray(points) || points.length <= maxPoints) return points || [];
+  const out = [points[0]];
+  const step = (points.length - 1) / (maxPoints - 1);
+  for (let i = 1; i < maxPoints - 1; i++) {
+    const idx = Math.round(i * step);
+    const pt = points[idx];
+    out.push([Math.round(pt[0] * 100000) / 100000, Math.round(pt[1] * 100000) / 100000]);
+  }
+  const last = points[points.length - 1];
+  out.push([Math.round(last[0] * 100000) / 100000, Math.round(last[1] * 100000) / 100000]);
+  return out;
+}
+
+function formatDurationMs(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function todayIsoLocal() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function buildSimulatedArezzoPoints() {
+  const base = [
+    [43.4622, 11.8805],
+    [43.4628, 11.8814],
+    [43.4636, 11.8822],
+    [43.4644, 11.8826],
+    [43.4651, 11.8818],
+    [43.4657, 11.8806],
+    [43.4654, 11.8791],
+    [43.4647, 11.8781],
+    [43.4638, 11.8784],
+    [43.4631, 11.8792],
+    [43.4626, 11.8799],
+    [43.4622, 11.8805]
+  ];
+  const jitterLat = (Math.random() - 0.5) * 0.0012;
+  const jitterLng = (Math.random() - 0.5) * 0.0012;
+  return base.map(([lat, lng]) => [
+    Math.round((lat + jitterLat) * 100000) / 100000,
+    Math.round((lng + jitterLng) * 100000) / 100000
+  ]);
+}
+
+function parseGpxText(xmlText) {
+  const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+  const trkpts = [...doc.querySelectorAll('trkpt, rtept')];
+  const pts = [];
+  for (const el of trkpts) {
+    const lat = parseFloat(el.getAttribute('lat'));
+    const lon = parseFloat(el.getAttribute('lon'));
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      pts.push([Math.round(lat * 100000) / 100000, Math.round(lon * 100000) / 100000]);
+    }
+  }
+  const nameEl = doc.querySelector('trk > name, metadata > name');
+  return {
+    name: nameEl ? nameEl.textContent.trim() : '',
+    points: simplifyTrack(pts, 200),
+    rawCount: pts.length
+  };
+}
+
+function routeToGpx(route) {
+  const pts = Array.isArray(route.puntos) ? route.puntos : [];
+  const trkpts = pts.map(([lat, lng]) => `      <trkpt lat="${lat}" lon="${lng}"></trkpt>`).join('\n');
+  const waypoints = (Array.isArray(route.pines) ? route.pines : [])
+    .map(
+      (p) =>
+        `  <wpt lat="${p.lat}" lon="${p.lng}"><name>${esc(p.nota || 'Punto')}</name><desc>${Number(p.volantes || 0)} volantes / ${Number(p.afiches || 0)} afiches</desc></wpt>`
+    )
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="CHS Instructor PWA" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata>
+    <name>${esc(route.objetivo || 'Volanteo CHS')} (${esc(route.fecha || '')})</name>
+  </metadata>
+${waypoints}
+  <trk>
+    <name>${esc(route.objetivo || 'Volanteo')} - ${esc(route.zona || 'Arezzo')}</name>
+    <trkseg>
+${trkpts}
+    </trkseg>
+  </trk>
+</gpx>`;
+}
+
+function downloadTextFile(filename, content, mime = 'application/gpx+xml') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// Proyección Web Mercator simple para dibujar mapa en canvas y superponer tiles OSM
+function latLngToWorld(lat, lng, zoom) {
+  const scale = 256 * Math.pow(2, zoom);
+  const x = ((lng + 180) / 360) * scale;
+  const siny = Math.min(Math.max(Math.sin((lat * Math.PI) / 180), -0.9999), 0.9999);
+  const y = (0.5 - Math.log((1 + siny) / (1 - siny)) / (4 * Math.PI)) * scale;
+  return [x, y];
+}
+
+export async function renderVolanteoView(container, ctx) {
+  let subTab = 'grabar';
+  let filterCamp = 'all';
+  let routes = getVolanteoRoutes();
+  let selectedRouteId = routes[0]?.id || null;
+  let showAllStreets = true;
+  let destroyed = false;
+
+  const savedDraft = getVolanteoDraft();
+  let draft = savedDraft || {
+    recording: false,
+    paused: false,
+    startedAtMs: 0,
+    accumulatedMs: 0,
+    lastTickMs: 0,
+    tipoObjetivo: 'escuela',
+    objetivoEscuela: ESCUELAS_OPTS[0],
+    objetivoEvento: EVENTOS_OPTS[0],
+    eventoCustom: '',
+    zona: '',
+    notas: '',
+    volantes: 0,
+    afiches: 0,
+    puntos: [],
+    pines: [],
+    lastAccuracy: null
+  };
+
+  let watchId = null;
+  let wakeLockRef = null;
+  let tickTimer = null;
+  let oledActive = false;
+
+  // Estado del mapa y replay Relive
+  let mapState = {
+    centerLat: AREZZO_CENTER[0],
+    centerLng: AREZZO_CENTER[1],
+    zoom: 15,
+    panX: 0,
+    panY: 0
+  };
+  const tileCache = new Map();
+  let replayPlaying = false;
+  let replayProgress = 0;
+  let replayRafId = null;
+  let replayStartTs = 0;
+
+  ctx.setSubtitle?.('Publicidad callejera offline · estilo Relive');
+
+  function mergeRemoteRoutes(remoteList) {
+    const byId = new Map();
+    for (const r of routes) {
+      if (r?.id) byId.set(r.id, r);
+    }
+    for (const r of remoteList || []) {
+      if (!r?.id) continue;
+      const existing = byId.get(r.id);
+      if (!existing || existing.syncStatus === 'synced') {
+        byId.set(r.id, { ...r, syncStatus: r.syncStatus || 'synced' });
+      }
+    }
+    routes = [...byId.values()].sort((a, b) => String(b.inicio || b.fecha || '').localeCompare(String(a.inicio || a.fecha || '')));
+    setVolanteoRoutes(routes);
+    setModuleCache('volanteo', routes);
+    if (!selectedRouteId || !routes.some((r) => r.id === selectedRouteId)) {
+      selectedRouteId = routes[0]?.id || null;
+    }
+  }
+
+  function persistDraft() {
+    setVolanteoDraft(draft);
+  }
+
+  function getElapsedMs() {
+    if (!draft.recording) return draft.accumulatedMs || 0;
+    if (draft.paused || !draft.lastTickMs) return draft.accumulatedMs || 0;
+    return (draft.accumulatedMs || 0) + Math.max(0, Date.now() - draft.lastTickMs);
+  }
+
+  function currentObjetivoName() {
+    if (draft.tipoObjetivo === 'escuela') return draft.objetivoEscuela || ESCUELAS_OPTS[0];
+    const custom = (draft.eventoCustom || '').trim();
+    return custom || draft.objetivoEvento || EVENTOS_OPTS[0];
+  }
+
+  function stopReplay() {
+    replayPlaying = false;
+    if (replayRafId) {
+      cancelAnimationFrame(replayRafId);
+      replayRafId = null;
+    }
+  }
+
+  async function releaseWakeLock() {
+    try {
+      if (wakeLockRef) {
+        await wakeLockRef.release();
+        wakeLockRef = null;
+      }
+    } catch (_) {}
+  }
+
+  async function acquireWakeLock() {
+    try {
+      if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
+        wakeLockRef = await navigator.wakeLock.request('screen');
+      }
+    } catch (_) {}
+  }
+
+  function stopGpsWatch() {
+    if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      try {
+        navigator.geolocation.clearWatch(watchId);
+      } catch (_) {}
+      watchId = null;
+    }
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+  }
+
+  function updateLiveTelemetryDom() {
+    const timeEl = container.querySelector('#vol-live-time');
+    const distEl = container.querySelector('#vol-live-dist');
+    const ptsEl = container.querySelector('#vol-live-pts');
+    const volEl = container.querySelector('#vol-count-volantes');
+    const afiEl = container.querySelector('#vol-count-afiches');
+    const km = totalDistanceKm(draft.puntos);
+    const timeStr = formatDurationMs(getElapsedMs());
+    if (timeEl) timeEl.textContent = timeStr;
+    if (distEl) distEl.textContent = `${km.toFixed(2)} km`;
+    if (ptsEl) {
+      const acc = draft.lastAccuracy ? ` · ±${Math.round(draft.lastAccuracy)}m` : '';
+      ptsEl.textContent = `${draft.puntos.length} pts${acc}`;
+    }
+    if (volEl && document.activeElement !== volEl) volEl.value = String(draft.volantes);
+    if (afiEl && document.activeElement !== afiEl) afiEl.value = String(draft.afiches);
+
+    const oledTime = document.getElementById('oled-time');
+    const oledDist = document.getElementById('oled-dist');
+    const oledVol = document.getElementById('oled-vol');
+    if (oledTime) oledTime.textContent = timeStr;
+    if (oledDist) oledDist.textContent = `${km.toFixed(2)} km`;
+    if (oledVol) oledVol.textContent = `${draft.volantes} vol · ${draft.afiches} af`;
+  }
+
+  function startGpsWatch() {
+    stopGpsWatch();
+    tickTimer = setInterval(() => {
+      if (destroyed) return;
+      updateLiveTelemetryDom();
+    }, 1000);
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      ctx.toast('GPS del navegador no disponible: podés usar Simular o Importar .GPX.', 'warn');
+      return;
+    }
+
+    watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (destroyed || !draft.recording || draft.paused) return;
+        const { latitude, longitude, accuracy } = pos.coords;
+        draft.lastAccuracy = accuracy;
+        if (accuracy && accuracy > 150 && draft.puntos.length > 0) return;
+
+        const nextPt = [Math.round(latitude * 100000) / 100000, Math.round(longitude * 100000) / 100000];
+        const prev = draft.puntos[draft.puntos.length - 1];
+        if (!prev) {
+          draft.puntos.push(nextPt);
+          persistDraft();
+          updateLiveTelemetryDom();
+          return;
+        }
+        const deltaKm = haversineKm(prev, nextPt);
+        // Evitar ruido quieto (< 8m) y saltos absurdos (> 200m instantáneos sin continuidad)
+        if (deltaKm >= 0.008 && deltaKm <= 0.25) {
+          draft.puntos.push(nextPt);
+          persistDraft();
+          updateLiveTelemetryDom();
+        } else {
+          updateLiveTelemetryDom();
+        }
+      },
+      (err) => {
+        ctx.toast(`GPS: ${err.message || 'sin permiso o señal débil'}.`, 'warn');
+      },
+      { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
+    );
+  }
+
+  function getFilteredRoutes() {
+    if (filterCamp === 'all') return routes;
+    return routes.filter((r) => r.tipoObjetivo === filterCamp);
+  }
+
+  function centerMapOnRoute(route) {
+    const pts = route?.puntos?.length ? route.puntos : routes.flatMap((r) => r.puntos || []);
+    if (!pts.length) {
+      mapState.centerLat = AREZZO_CENTER[0];
+      mapState.centerLng = AREZZO_CENTER[1];
+      mapState.zoom = 15;
+      mapState.panX = 0;
+      mapState.panY = 0;
+      return;
+    }
+    let minLat = 90;
+    let maxLat = -90;
+    let minLng = 180;
+    let maxLng = -180;
+    for (const [lat, lng] of pts) {
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+    }
+    mapState.centerLat = (minLat + maxLat) / 2;
+    mapState.centerLng = (minLng + maxLng) / 2;
+    const span = Math.max(maxLat - minLat, maxLng - minLng, 0.002);
+    if (span > 0.05) mapState.zoom = 13;
+    else if (span > 0.018) mapState.zoom = 14;
+    else if (span > 0.006) mapState.zoom = 15;
+    else mapState.zoom = 16;
+    mapState.panX = 0;
+    mapState.panY = 0;
+  }
+
+  function drawMapCanvas() {
+    const canvas = container.querySelector('#vol-map-canvas');
+    if (!canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(300, Math.round(rect.width || 340));
+    const h = 300;
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+    }
+    const g = canvas.getContext('2d');
+    if (!g) return;
+    g.save();
+    g.scale(dpr, dpr);
+
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    g.fillStyle = isDark ? '#121316' : '#E2E8F0';
+    g.fillRect(0, 0, w, h);
+
+    // Grilla base offline siempre visible
+    g.strokeStyle = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.08)';
+    g.lineWidth = 1;
+    for (let x = 0; x < w; x += 36) {
+      g.beginPath();
+      g.moveTo(x, 0);
+      g.lineTo(x, h);
+      g.stroke();
+    }
+    for (let y = 0; y < h; y += 36) {
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(w, y);
+      g.stroke();
+    }
+
+    const z = mapState.zoom;
+    const [cx, cy] = latLngToWorld(mapState.centerLat, mapState.centerLng, z);
+    const originX = cx - w / 2 - mapState.panX;
+    const originY = cy - h / 2 - mapState.panY;
+
+    const toPx = ([lat, lng]) => {
+      const [wx, wy] = latLngToWorld(lat, lng, z);
+      return [wx - originX, wy - originY];
+    };
+
+    // Tiles Esri World Street Map opcionales si hay señal (nunca rompen modo offline)
+    if (!isOfflineEffective()) {
+      const minTx = Math.floor(originX / 256);
+      const maxTx = Math.floor((originX + w) / 256);
+      const minTy = Math.floor(originY / 256);
+      const maxTy = Math.floor((originY + h) / 256);
+      const maxTile = Math.pow(2, z);
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        for (let ty = minTy; ty <= maxTy; ty++) {
+          if (ty < 0 || ty >= maxTile) continue;
+          const wrapTx = ((tx % maxTile) + maxTile) % maxTile;
+          const tileKey = `esri/${z}/${ty}/${wrapTx}`;
+          const px = tx * 256 - originX;
+          const py = ty * 256 - originY;
+          let entry = tileCache.get(tileKey);
+          if (!entry) {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            entry = { img, loaded: false, failed: false };
+            tileCache.set(tileKey, entry);
+            img.onload = () => {
+              entry.loaded = true;
+              if (!destroyed && subTab === 'mapa') drawMapCanvas();
+            };
+            img.onerror = () => {
+              entry.failed = true;
+            };
+            img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${ty}/${wrapTx}`;
+          }
+          if (entry.loaded && !entry.failed) {
+            g.globalAlpha = isDark ? 0.72 : 0.96;
+            g.drawImage(entry.img, px, py, 256, 256);
+            g.globalAlpha = 1;
+          }
+        }
+      }
+    }
+
+    const filtered = getFilteredRoutes();
+    const activeRoute = filtered.find((r) => r.id === selectedRouteId) || filtered[0] || null;
+
+    // Dibujar historial completo de calles cubiertas
+    if (showAllStreets) {
+      for (const r of filtered) {
+        if (!Array.isArray(r.puntos) || r.puntos.length < 2) continue;
+        if (activeRoute && r.id === activeRoute.id) continue;
+        g.strokeStyle = isDark ? 'rgba(251, 191, 36, 0.55)' : 'rgba(15, 23, 42, 0.45)';
+        g.lineWidth = 3.5;
+        g.lineCap = 'round';
+        g.lineJoin = 'round';
+        g.beginPath();
+        r.puntos.forEach((pt, idx) => {
+          const [px, py] = toPx(pt);
+          if (idx === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        });
+        g.stroke();
+      }
+    }
+
+    // Dibujar ruta seleccionada (con soporte de progreso Replay estilo Relive)
+    if (activeRoute && Array.isArray(activeRoute.puntos) && activeRoute.puntos.length > 0) {
+      const pts = activeRoute.puntos;
+      const limit = replayPlaying ? Math.max(1, replayProgress * (pts.length - 1)) : pts.length - 1;
+
+      // Trazo tenue completo de referencia durante replay
+      if (replayPlaying && pts.length > 1) {
+        g.strokeStyle = 'rgba(237, 50, 55, 0.25)';
+        g.lineWidth = 4;
+        g.lineCap = 'round';
+        g.beginPath();
+        pts.forEach((pt, idx) => {
+          const [px, py] = toPx(pt);
+          if (idx === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        });
+        g.stroke();
+      }
+
+      // Trazo activo
+      g.strokeStyle = '#ED3237';
+      g.lineWidth = 5;
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+      g.beginPath();
+      const wholeIdx = Math.floor(limit);
+      const frac = limit - wholeIdx;
+      for (let i = 0; i <= wholeIdx && i < pts.length; i++) {
+        const [px, py] = toPx(pts[i]);
+        if (i === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      let headPt = pts[Math.min(wholeIdx, pts.length - 1)];
+      if (wholeIdx + 1 < pts.length && frac > 0) {
+        const a = pts[wholeIdx];
+        const b = pts[wholeIdx + 1];
+        headPt = [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
+        const [hx, hy] = toPx(headPt);
+        g.lineTo(hx, hy);
+      }
+      g.stroke();
+
+      // Inicio verde
+      const [sx, sy] = toPx(pts[0]);
+      g.fillStyle = '#16A34A';
+      g.beginPath();
+      g.arc(sx, sy, 6, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#FFFFFF';
+      g.lineWidth = 2;
+      g.stroke();
+
+      // Pines de volanteo
+      for (const pin of activeRoute.pines || []) {
+        const [px, py] = toPx([pin.lat, pin.lng]);
+        g.fillStyle = '#D97706';
+        g.beginPath();
+        g.arc(px, py, 6, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = '#FFFFFF';
+        g.lineWidth = 2;
+        g.stroke();
+      }
+
+      // Marcador final / animador Relive
+      const endTarget = replayPlaying ? headPt : pts[pts.length - 1];
+      const [ex, ey] = toPx(endTarget);
+      if (replayPlaying) {
+        g.fillStyle = 'rgba(237, 50, 55, 0.25)';
+        g.beginPath();
+        g.arc(ex, ey, 14, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.fillStyle = '#ED3237';
+      g.beginPath();
+      g.arc(ex, ey, 7, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#FFFFFF';
+      g.lineWidth = 2.5;
+      g.stroke();
+    }
+
+    g.restore();
+
+    // Actualizar HUD de replay si existe
+    const hudEl = container.querySelector('#vol-replay-hud');
+    if (hudEl && activeRoute) {
+      const pct = replayPlaying ? replayProgress : 1;
+      const curKm = (Number(activeRoute.distanciaKm || 0) * pct).toFixed(2);
+      const curVol = Math.round(Number(activeRoute.volantes || 0) * pct);
+      hudEl.textContent = `${activeRoute.objetivo || ''} · ${curKm} km · ${curVol} vol`;
+    }
+  }
+
+  function startReplay(route) {
+    stopReplay();
+    if (!route || !route.puntos || route.puntos.length < 2) {
+      ctx.toast('Esta ruta no tiene suficientes puntos para replay.', 'warn');
+      return;
+    }
+    centerMapOnRoute(route);
+    replayPlaying = true;
+    replayProgress = 0;
+    replayStartTs = performance.now();
+    const duration = 7000;
+
+    const btn = container.querySelector('#vol-replay-btn');
+    if (btn) btn.textContent = '⏸ Pausar';
+
+    function step(now) {
+      if (destroyed || !replayPlaying || subTab !== 'mapa') return;
+      const elapsed = now - replayStartTs;
+      replayProgress = Math.min(1, elapsed / duration);
+      drawMapCanvas();
+      if (replayProgress >= 1) {
+        replayPlaying = false;
+        const b = container.querySelector('#vol-replay-btn');
+        if (b) b.textContent = '▶ Replay';
+        return;
+      }
+      replayRafId = requestAnimationFrame(step);
+    }
+    replayRafId = requestAnimationFrame(step);
+  }
+
+  async function trySyncRouteToServer(route) {
+    if (isOfflineEffective()) {
+      enqueueAction('PWA_VOLANTEO_SAVE', { route }, `Volanteo ${route.objetivo}`);
+      return 'queued';
+    }
+    try {
+      await callApi('PWA_VOLANTEO_SAVE', { route }, { reqId: generateReqId() });
+      return 'synced';
+    } catch (err) {
+      if (err.errorCode === 'UNKNOWN_ACTION') {
+        return 'local_only';
+      }
+      if (err.isNetworkError) {
+        enqueueAction('PWA_VOLANTEO_SAVE', { route }, `Volanteo ${route.objetivo}`);
+        return 'queued';
+      }
+      return 'local_only';
+    }
+  }
+
+  async function finalizeAndSaveDraft() {
+    const objetivo = currentObjetivoName();
+    if (!objetivo) {
+      playError();
+      ctx.toast('Elegí la escuela o evento publicitado.', 'warn');
+      return;
+    }
+    if ((Number(draft.volantes) || 0) + (Number(draft.afiches) || 0) <= 0) {
+      playError();
+      ctx.toast('Indicá la cantidad de volantes o afiches entregados.', 'warn');
+      return;
+    }
+
+    stopGpsWatch();
+    await releaseWakeLock();
+    oledActive = false;
+
+    const pts = simplifyTrack(draft.puntos.length ? draft.puntos : buildSimulatedArezzoPoints().slice(0, 2), 200);
+    const durMin = Math.max(1, Math.round(getElapsedMs() / 60000));
+    const distKm = totalDistanceKm(pts);
+    const nowIso = new Date().toISOString();
+
+    const newRoute = {
+      id: 'VOL-' + Date.now().toString(36).toUpperCase(),
+      fecha: todayIsoLocal(),
+      inicio: draft.startedAtMs ? new Date(draft.startedAtMs).toISOString() : nowIso,
+      fin: nowIso,
+      duracionMin: durMin,
+      distanciaKm: distKm,
+      volantes: Math.max(0, parseInt(draft.volantes, 10) || 0),
+      afiches: Math.max(0, parseInt(draft.afiches, 10) || 0),
+      tipoObjetivo: draft.tipoObjetivo,
+      objetivo,
+      zona: (draft.zona || '').trim() || 'Arezzo',
+      notas: (draft.notas || '').trim(),
+      puntos: pts,
+      pines: draft.pines || [],
+      syncStatus: 'local_only'
+    };
+
+    const syncStatus = await trySyncRouteToServer(newRoute);
+    newRoute.syncStatus = syncStatus;
+
+    routes = [newRoute, ...routes];
+    setVolanteoRoutes(routes);
+    setModuleCache('volanteo', routes);
+    selectedRouteId = newRoute.id;
+
+    // Reset draft
+    draft = {
+      recording: false,
+      paused: false,
+      startedAtMs: 0,
+      accumulatedMs: 0,
+      lastTickMs: 0,
+      tipoObjetivo: draft.tipoObjetivo,
+      objetivoEscuela: draft.objetivoEscuela,
+      objetivoEvento: draft.objetivoEvento,
+      eventoCustom: '',
+      zona: '',
+      notas: '',
+      volantes: 0,
+      afiches: 0,
+      puntos: [],
+      pines: [],
+      lastAccuracy: null
+    };
+    clearVolanteoDraft();
+
+    playSuccess();
+    const statusMsg =
+      syncStatus === 'synced'
+        ? 'Recorrido guardado y sincronizado en Sheets.'
+        : syncStatus === 'queued'
+          ? 'Recorrido guardado local y en cola offline.'
+          : 'Recorrido guardado en el teléfono (listo para sincronizar con v8.15).';
+    ctx.toast(statusMsg, 'ok');
+    centerMapOnRoute(newRoute);
+    subTab = 'mapa';
+    render();
+  }
+
+  function openAddPinModal() {
+    const lastPt = draft.puntos[draft.puntos.length - 1] || AREZZO_CENTER;
+    const html = `
+      <div class="form-stack">
+        <div class="hint">Coordenada: ${lastPt[0].toFixed(5)}, ${lastPt[1].toFixed(5)}</div>
+        <div class="field">
+          <label for="pin-nota">Lugar / Referencia</label>
+          <input id="pin-nota" type="text" placeholder="Ej: Escuela primaria, comercio amigo...">
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="pin-vol">Volantes aquí</label>
+            <input id="pin-vol" type="number" min="0" value="25">
+          </div>
+          <div class="field">
+            <label for="pin-af">Afiches aquí</label>
+            <input id="pin-af" type="number" min="0" value="1">
+          </div>
+        </div>
+        <button type="button" id="pin-save-btn" class="btn btn-primary">Guardar Pin</button>
+      </div>
+    `;
+    ctx.openModal('Marcar Punto de Volanteo', html, (m) => {
+      m.querySelector('#pin-save-btn')?.addEventListener('click', () => {
+        playTap();
+        const nota = m.querySelector('#pin-nota').value.trim() || 'Punto de entrega';
+        const vol = Math.max(0, parseInt(m.querySelector('#pin-vol').value, 10) || 0);
+        const af = Math.max(0, parseInt(m.querySelector('#pin-af').value, 10) || 0);
+        if (!draft.puntos.length) draft.puntos.push([...lastPt]);
+        draft.pines.push({ lat: lastPt[0], lng: lastPt[1], nota, volantes: vol, afiches: af });
+        draft.volantes = (Number(draft.volantes) || 0) + vol;
+        draft.afiches = (Number(draft.afiches) || 0) + af;
+        persistDraft();
+        ctx.closeModal();
+        playSuccess();
+        ctx.toast(`Pin guardado (+${vol} vol / +${af} af).`, 'ok');
+        render();
+      });
+    });
+  }
+
+  function openGpxImportModal(parsed) {
+    const html = `
+      <div class="form-stack">
+        <div class="alert-box alert-blue">
+          Track leído: <strong>${parsed.rawCount} puntos</strong> (${totalDistanceKm(parsed.points).toFixed(2)} km).
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="gpx-tipo">Qué se publicitó</label>
+            <select id="gpx-tipo">
+              <option value="escuela">Escuela / Sede</option>
+              <option value="evento">Evento Especial</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="gpx-obj">Detalle</label>
+            <input id="gpx-obj" type="text" value="${esc(parsed.name || ESCUELAS_OPTS[0])}">
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="gpx-vol">Volantes</label>
+            <input id="gpx-vol" type="number" min="0" value="100">
+          </div>
+          <div class="field">
+            <label for="gpx-af">Afiches</label>
+            <input id="gpx-af" type="number" min="0" value="2">
+          </div>
+        </div>
+        <div class="field">
+          <label for="gpx-zona">Zona / Barrio</label>
+          <input id="gpx-zona" type="text" placeholder="Ej: Centro / Giotto">
+        </div>
+        <button type="button" id="gpx-save-btn" class="btn btn-primary">Importar y Guardar</button>
+      </div>
+    `;
+    ctx.openModal('Completar Datos del .GPX', html, (m) => {
+      m.querySelector('#gpx-save-btn')?.addEventListener('click', async () => {
+        const tipo = m.querySelector('#gpx-tipo').value;
+        const obj = m.querySelector('#gpx-obj').value.trim() || 'Campaña Arezzo';
+        const vol = Math.max(0, parseInt(m.querySelector('#gpx-vol').value, 10) || 0);
+        const af = Math.max(0, parseInt(m.querySelector('#gpx-af').value, 10) || 0);
+        const zona = m.querySelector('#gpx-zona').value.trim() || 'Arezzo';
+        const newRoute = {
+          id: 'VOL-' + Date.now().toString(36).toUpperCase(),
+          fecha: todayIsoLocal(),
+          inicio: new Date().toISOString(),
+          fin: new Date().toISOString(),
+          duracionMin: Math.max(10, Math.round(totalDistanceKm(parsed.points) * 14)),
+          distanciaKm: totalDistanceKm(parsed.points),
+          volantes: vol,
+          afiches: af,
+          tipoObjetivo: tipo,
+          objetivo: obj,
+          zona,
+          notas: 'Importado desde archivo .GPX',
+          puntos: parsed.points,
+          pines: [],
+          syncStatus: 'local_only'
+        };
+        newRoute.syncStatus = await trySyncRouteToServer(newRoute);
+        routes = [newRoute, ...routes];
+        setVolanteoRoutes(routes);
+        setModuleCache('volanteo', routes);
+        selectedRouteId = newRoute.id;
+        ctx.closeModal();
+        playSuccess();
+        ctx.toast('Archivo .GPX importado.', 'ok');
+        centerMapOnRoute(newRoute);
+        subTab = 'mapa';
+        render();
+      });
+    });
+  }
+
+  function renderOledOverlay() {
+    let overlay = document.getElementById('vol-oled-overlay');
+    if (!oledActive) {
+      if (overlay) overlay.remove();
+      return;
+    }
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'vol-oled-overlay';
+      overlay.className = 'oled-overlay';
+      document.body.appendChild(overlay);
+    }
+    const km = totalDistanceKm(draft.puntos);
+    overlay.innerHTML = `
+      <div class="oled-inner">
+        <div class="oled-tag">MODO BATERÍA OLED · GRABANDO VOLANTEO</div>
+        <div class="oled-big" id="oled-time">${formatDurationMs(getElapsedMs())}</div>
+        <div class="oled-mid" id="oled-dist">${km.toFixed(2)} km</div>
+        <div class="oled-mid" id="oled-vol">${draft.volantes} vol · ${draft.afiches} af</div>
+        <div class="oled-tag">${esc(currentObjetivoName())}</div>
+        <div style="display:flex;gap:10px;margin-top:20px;width:100%;max-width:300px;">
+          <button type="button" id="oled-plus-vol" class="btn btn-outline btn-sm" style="flex:1;color:#E2E8F0;border-color:#334155;">+25 Vol</button>
+          <button type="button" id="oled-exit" class="btn btn-primary btn-sm" style="flex:1;">Salir OLED</button>
+        </div>
+      </div>
+    `;
+    overlay.querySelector('#oled-plus-vol')?.addEventListener('click', () => {
+      playTap();
+      draft.volantes = (Number(draft.volantes) || 0) + 25;
+      persistDraft();
+      updateLiveTelemetryDom();
+    });
+    overlay.querySelector('#oled-exit')?.addEventListener('click', async () => {
+      playTap();
+      oledActive = false;
+      await releaseWakeLock();
+      renderOledOverlay();
+    });
+  }
+
+  function render() {
+    if (destroyed) return;
+    const filtered = getFilteredRoutes();
+    const totalKm = filtered.reduce((s, r) => s + Number(r.distanciaKm || 0), 0);
+    const totalVol = filtered.reduce((s, r) => s + Number(r.volantes || 0), 0);
+    const totalAf = filtered.reduce((s, r) => s + Number(r.afiches || 0), 0);
+    const activeRoute = filtered.find((r) => r.id === selectedRouteId) || filtered[0] || null;
+    if (activeRoute) selectedRouteId = activeRoute.id;
+
+    container.innerHTML = `
+      <div class="summary-strip" style="grid-template-columns:repeat(4,1fr);">
+        <div class="stat-pill"><strong>${filtered.length}</strong><span>Rutas</span></div>
+        <div class="stat-pill"><strong>${totalKm.toFixed(1)}</strong><span>Km</span></div>
+        <div class="stat-pill"><strong>${totalVol}</strong><span>Volantes</span></div>
+        <div class="stat-pill"><strong>${totalAf}</strong><span>Afiches</span></div>
+      </div>
+
+      <div class="chip-row">
+        <button type="button" class="chip ${filterCamp === 'all' ? 'active' : ''}" data-vol-filter="all">Todo</button>
+        <button type="button" class="chip ${filterCamp === 'escuela' ? 'active' : ''}" data-vol-filter="escuela">Escuelas</button>
+        <button type="button" class="chip ${filterCamp === 'evento' ? 'active' : ''}" data-vol-filter="evento">Eventos</button>
+      </div>
+
+      <div class="subtabs">
+        <button type="button" class="subtab-btn ${subTab === 'grabar' ? 'active' : ''}" data-vol-tab="grabar">Grabar</button>
+        <button type="button" class="subtab-btn ${subTab === 'mapa' ? 'active' : ''}" data-vol-tab="mapa">Mapa & Replay</button>
+        <button type="button" class="subtab-btn ${subTab === 'historial' ? 'active' : ''}" data-vol-tab="historial">Historial (${filtered.length})</button>
+      </div>
+
+      ${
+        subTab === 'grabar'
+          ? `
+          <div class="card dobok-accent">
+            <div class="card-header" style="margin-bottom:10px;">
+              <div>
+                <h3 class="card-title">Campaña / Objetivo</h3>
+                <p class="card-sub">Qué escuela o evento estás publicitando</p>
+              </div>
+              <span class="badge ${draft.recording ? (draft.paused ? 'badge-amber' : 'badge-red') : 'badge-gray'}">
+                ${draft.recording ? (draft.paused ? 'Pausado' : 'Grabando GPS') : 'Listo'}
+              </span>
+            </div>
+
+            <div class="mode-switch" style="margin-bottom:10px;">
+              <button type="button" class="mode-btn ${draft.tipoObjetivo === 'escuela' ? 'active' : ''}" data-tipo-obj="escuela">Escuela / Sede</button>
+              <button type="button" class="mode-btn ${draft.tipoObjetivo === 'evento' ? 'active' : ''}" data-tipo-obj="evento">Evento Especial</button>
+            </div>
+
+            <div class="form-stack">
+              ${
+                draft.tipoObjetivo === 'escuela'
+                  ? `
+                  <div class="field">
+                    <label for="vol-escuela-sel">Sede publicitada</label>
+                    <select id="vol-escuela-sel">
+                      ${ESCUELAS_OPTS.map((s) => `<option value="${esc(s)}" ${draft.objetivoEscuela === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                    </select>
+                  </div>
+                `
+                  : `
+                  <div class="grid-2">
+                    <div class="field">
+                      <label for="vol-evento-sel">Tipo de evento</label>
+                      <select id="vol-evento-sel">
+                        ${EVENTOS_OPTS.map((e) => `<option value="${esc(e)}" ${draft.objetivoEvento === e ? 'selected' : ''}>${esc(e)}</option>`).join('')}
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="vol-evento-custom">Nombre puntual</label>
+                      <input id="vol-evento-custom" type="text" value="${esc(draft.eventoCustom || '')}" placeholder="Ej: Open Day Enero">
+                    </div>
+                  </div>
+                `
+              }
+
+              <div class="grid-2">
+                <div class="field">
+                  <label for="vol-zona">Zona / Barrio</label>
+                  <input id="vol-zona" type="text" value="${esc(draft.zona || '')}" placeholder="Ej: Corso Italia / Saione">
+                </div>
+                <div class="field">
+                  <label for="vol-notas">Notas breves</label>
+                  <input id="vol-notas" type="text" value="${esc(draft.notas || '')}" placeholder="Comercios, horario...">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="summary-strip" style="margin-bottom:10px;">
+              <div class="stat-pill"><strong id="vol-live-time">${formatDurationMs(getElapsedMs())}</strong><span>Tiempo</span></div>
+              <div class="stat-pill"><strong id="vol-live-dist">${totalDistanceKm(draft.puntos).toFixed(2)} km</strong><span>Distancia</span></div>
+              <div class="stat-pill"><strong id="vol-live-pts">${draft.puntos.length} pts</strong><span>GPS / Pines (${draft.pines.length})</span></div>
+            </div>
+
+            <div class="counter-box">
+              <div class="counter-head">
+                <label for="vol-count-volantes"><strong>Volantes repartidos</strong></label>
+                <input id="vol-count-volantes" type="number" min="0" value="${Number(draft.volantes || 0)}" style="width:92px;text-align:center;">
+              </div>
+              <div class="counter-row">
+                <button type="button" class="btn btn-outline btn-sm" data-delta-vol="-10">-10</button>
+                <button type="button" class="btn btn-outline btn-sm" data-delta-vol="10">+10</button>
+                <button type="button" class="btn btn-outline btn-sm" data-delta-vol="25">+25</button>
+                <button type="button" class="btn btn-outline btn-sm" data-delta-vol="50">+50</button>
+              </div>
+            </div>
+
+            <div class="counter-box" style="margin-top:10px;">
+              <div class="counter-head">
+                <label for="vol-count-afiches"><strong>Afiches / Pósters</strong></label>
+                <input id="vol-count-afiches" type="number" min="0" value="${Number(draft.afiches || 0)}" style="width:92px;text-align:center;">
+              </div>
+              <div class="counter-row">
+                <button type="button" class="btn btn-outline btn-sm" data-delta-af="-1">-1</button>
+                <button type="button" class="btn btn-outline btn-sm" data-delta-af="1">+1</button>
+                <button type="button" class="btn btn-outline btn-sm" data-delta-af="5">+5</button>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:8px;margin-top:12px;">
+              ${
+                !draft.recording
+                  ? `<button type="button" id="vol-start-btn" class="btn btn-primary" style="flex:1;">Iniciar GPS</button>`
+                  : draft.paused
+                    ? `<button type="button" id="vol-resume-btn" class="btn btn-primary" style="flex:1;">Reanudar</button>`
+                    : `<button type="button" id="vol-pause-btn" class="btn btn-outline" style="flex:1;">Pausar</button>`
+              }
+              <button type="button" id="vol-pin-btn" class="btn btn-outline" style="flex:1;">+ Pin aquí</button>
+            </div>
+
+            <div style="display:flex;gap:8px;margin-top:8px;">
+              <button type="button" id="vol-oled-btn" class="btn btn-ghost btn-sm" style="flex:1;">Modo OLED</button>
+              <button type="button" id="vol-sim-btn" class="btn btn-ghost btn-sm" style="flex:1;">Simular ruta Arezzo</button>
+            </div>
+
+            <button type="button" id="vol-finish-btn" class="btn btn-success btn-lg" style="width:100%;margin-top:10px;">
+              Finalizar y Guardar Recorrido
+            </button>
+          </div>
+        `
+          : subTab === 'mapa'
+            ? `
+          <div class="card">
+            <div class="card-header" style="margin-bottom:8px;">
+              <div>
+                <h3 class="card-title">${activeRoute ? esc(activeRoute.objetivo) : 'Mapa Arezzo'}</h3>
+                <p class="card-sub" id="vol-replay-hud">${
+                  activeRoute
+                    ? `${esc(activeRoute.fecha)} · ${Number(activeRoute.distanciaKm || 0).toFixed(2)} km · ${Number(activeRoute.volantes || 0)} vol · ${Number(activeRoute.afiches || 0)} af`
+                    : 'Sin rutas seleccionadas'
+                }</p>
+              </div>
+              <button type="button" id="vol-replay-btn" class="btn btn-primary btn-sm" ${!activeRoute ? 'disabled' : ''}>
+                ${replayPlaying ? '⏸ Pausar' : '▶ Replay'}
+              </button>
+            </div>
+
+            <div class="volanteo-map-wrap">
+              <canvas id="vol-map-canvas" class="volanteo-canvas"></canvas>
+            </div>
+
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
+              <button type="button" id="vol-zoom-in" class="btn btn-outline btn-sm">+</button>
+              <button type="button" id="vol-zoom-out" class="btn btn-outline btn-sm">-</button>
+              <button type="button" id="vol-center-btn" class="btn btn-outline btn-sm">Centrar</button>
+              <button type="button" id="vol-all-streets-btn" class="chip ${showAllStreets ? 'active' : ''}" style="margin-left:auto;">
+                Todas las calles (${filtered.length})
+              </button>
+            </div>
+          </div>
+
+          ${
+            activeRoute
+              ? `
+              <div class="card">
+                <div class="card-header" style="margin-bottom:6px;">
+                  <h3 class="card-title">Detalle de campaña</h3>
+                  <span class="badge ${activeRoute.tipoObjetivo === 'escuela' ? 'badge-blue' : 'badge-gold'}">
+                    ${activeRoute.tipoObjetivo === 'escuela' ? 'Escuela' : 'Evento'}
+                  </span>
+                </div>
+                <div class="hint" style="margin:0;">
+                  Zona: <strong>${esc(activeRoute.zona || 'Arezzo')}</strong> · Duración: ${Number(activeRoute.duracionMin || 0)} min ·
+                  Puntos GPS: ${(activeRoute.puntos || []).length} · Pines: ${(activeRoute.pines || []).length}
+                </div>
+                ${activeRoute.notas ? `<div class="hint" style="margin-top:4px;">${esc(activeRoute.notas)}</div>` : ''}
+              </div>
+            `
+              : ''
+          }
+        `
+            : `
+          <div class="card">
+            <div style="display:flex;gap:8px;">
+              <label class="btn btn-primary btn-sm" style="flex:1;cursor:pointer;">
+                Importar .GPX
+                <input id="vol-gpx-input" type="file" accept=".gpx,.xml" class="hidden">
+              </label>
+              <button type="button" id="vol-sync-all-btn" class="btn btn-outline btn-sm" style="flex:1;">
+                Sincronizar locales
+              </button>
+            </div>
+          </div>
+
+          ${
+            filtered.length
+              ? filtered
+                  .map((r) => {
+                    const isLocal = r.syncStatus === 'local_only';
+                    const isQueued = r.syncStatus === 'queued';
+                    const syncBadge = isLocal
+                      ? '<span class="badge badge-amber">Solo local</span>'
+                      : isQueued
+                        ? '<span class="badge badge-amber">En cola</span>'
+                        : '<span class="badge badge-green">Sincronizado</span>';
+                    return `
+                    <div class="card">
+                      <div class="card-header" style="margin-bottom:8px;">
+                        <div>
+                          <h3 class="card-title">${esc(r.objetivo)}</h3>
+                          <p class="card-sub">${esc(r.fecha)} · ${esc(r.zona || 'Arezzo')}</p>
+                        </div>
+                        <div style="display:flex;gap:4px;align-items:center;">
+                          <span class="badge ${r.tipoObjetivo === 'escuela' ? 'badge-blue' : 'badge-gold'}">
+                            ${r.tipoObjetivo === 'escuela' ? 'Escuela' : 'Evento'}
+                          </span>
+                          ${syncBadge}
+                        </div>
+                      </div>
+                      <div class="hint" style="margin-bottom:10px;">
+                        <strong>${Number(r.distanciaKm || 0).toFixed(2)} km</strong> (${Number(r.duracionMin || 0)} min) ·
+                        <strong>${Number(r.volantes || 0)} volantes</strong> · <strong>${Number(r.afiches || 0)} afiches</strong>
+                      </div>
+                      <div style="display:flex;gap:6px;">
+                        <button type="button" class="btn btn-primary btn-sm" data-open-map="${esc(r.id)}" style="flex:1;">Mapa / Replay</button>
+                        <button type="button" class="btn btn-outline btn-sm" data-export-gpx="${esc(r.id)}">.GPX</button>
+                        <button type="button" class="btn btn-danger btn-sm" data-del-route="${esc(r.id)}">✕</button>
+                      </div>
+                    </div>
+                  `;
+                  })
+                  .join('')
+              : `<div class="card"><div class="empty-state">Todavía no hay recorridos para este filtro.</div></div>`
+          }
+        `
+      }
+    `;
+
+    // Bind filtros y subtabs
+    container.querySelectorAll('[data-vol-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        filterCamp = btn.getAttribute('data-vol-filter');
+        render();
+      });
+    });
+
+    container.querySelectorAll('[data-vol-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        stopReplay();
+        subTab = btn.getAttribute('data-vol-tab');
+        if (subTab === 'mapa') centerMapOnRoute(activeRoute);
+        render();
+      });
+    });
+
+    if (subTab === 'grabar') {
+      container.querySelectorAll('[data-tipo-obj]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playTap();
+          draft.tipoObjetivo = btn.getAttribute('data-tipo-obj');
+          persistDraft();
+          render();
+        });
+      });
+
+      container.querySelector('#vol-escuela-sel')?.addEventListener('change', (e) => {
+        draft.objetivoEscuela = e.target.value;
+        persistDraft();
+      });
+      container.querySelector('#vol-evento-sel')?.addEventListener('change', (e) => {
+        draft.objetivoEvento = e.target.value;
+        persistDraft();
+      });
+      container.querySelector('#vol-evento-custom')?.addEventListener('input', (e) => {
+        draft.eventoCustom = e.target.value;
+        persistDraft();
+      });
+      container.querySelector('#vol-zona')?.addEventListener('input', (e) => {
+        draft.zona = e.target.value;
+        persistDraft();
+      });
+      container.querySelector('#vol-notas')?.addEventListener('input', (e) => {
+        draft.notas = e.target.value;
+        persistDraft();
+      });
+
+      container.querySelector('#vol-count-volantes')?.addEventListener('input', (e) => {
+        draft.volantes = Math.max(0, parseInt(e.target.value, 10) || 0);
+        persistDraft();
+      });
+      container.querySelector('#vol-count-afiches')?.addEventListener('input', (e) => {
+        draft.afiches = Math.max(0, parseInt(e.target.value, 10) || 0);
+        persistDraft();
+      });
+
+      container.querySelectorAll('[data-delta-vol]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playTap();
+          const delta = parseInt(btn.getAttribute('data-delta-vol'), 10) || 0;
+          draft.volantes = Math.max(0, (Number(draft.volantes) || 0) + delta);
+          persistDraft();
+          updateLiveTelemetryDom();
+        });
+      });
+      container.querySelectorAll('[data-delta-af]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playTap();
+          const delta = parseInt(btn.getAttribute('data-delta-af'), 10) || 0;
+          draft.afiches = Math.max(0, (Number(draft.afiches) || 0) + delta);
+          persistDraft();
+          updateLiveTelemetryDom();
+        });
+      });
+
+      container.querySelector('#vol-start-btn')?.addEventListener('click', async () => {
+        playTap();
+        draft.recording = true;
+        draft.paused = false;
+        draft.startedAtMs = draft.startedAtMs || Date.now();
+        draft.accumulatedMs = draft.accumulatedMs || 0;
+        draft.lastTickMs = Date.now();
+        persistDraft();
+        await acquireWakeLock();
+        startGpsWatch();
+        render();
+      });
+
+      container.querySelector('#vol-pause-btn')?.addEventListener('click', () => {
+        playTap();
+        draft.accumulatedMs = getElapsedMs();
+        draft.paused = true;
+        draft.lastTickMs = 0;
+        persistDraft();
+        stopGpsWatch();
+        render();
+      });
+
+      container.querySelector('#vol-resume-btn')?.addEventListener('click', async () => {
+        playTap();
+        draft.paused = false;
+        draft.lastTickMs = Date.now();
+        persistDraft();
+        await acquireWakeLock();
+        startGpsWatch();
+        render();
+      });
+
+      container.querySelector('#vol-pin-btn')?.addEventListener('click', () => {
+        playTap();
+        openAddPinModal();
+      });
+
+      container.querySelector('#vol-oled-btn')?.addEventListener('click', async () => {
+        playTap();
+        oledActive = true;
+        await acquireWakeLock();
+        renderOledOverlay();
+      });
+
+      container.querySelector('#vol-sim-btn')?.addEventListener('click', () => {
+        playTap();
+        const simPts = buildSimulatedArezzoPoints();
+        draft.puntos = simPts;
+        draft.recording = false;
+        draft.paused = false;
+        draft.startedAtMs = Date.now() - 28 * 60000;
+        draft.accumulatedMs = 28 * 60000;
+        draft.lastTickMs = 0;
+        if (!draft.volantes) draft.volantes = 120;
+        if (!draft.afiches) draft.afiches = 3;
+        if (!draft.zona) draft.zona = 'Arezzo Centro (Sim)';
+        persistDraft();
+        playSuccess();
+        ctx.toast(`Ruta simulada cargada (${totalDistanceKm(simPts).toFixed(2)} km).`, 'ok');
+        render();
+      });
+
+      container.querySelector('#vol-finish-btn')?.addEventListener('click', finalizeAndSaveDraft);
+    }
+
+    if (subTab === 'mapa') {
+      drawMapCanvas();
+
+      const canvas = container.querySelector('#vol-map-canvas');
+      if (canvas) {
+        let dragging = false;
+        let lastX = 0;
+        let lastY = 0;
+        canvas.addEventListener('pointerdown', (e) => {
+          dragging = true;
+          lastX = e.clientX;
+          lastY = e.clientY;
+        });
+        canvas.addEventListener('pointermove', (e) => {
+          if (!dragging) return;
+          mapState.panX += e.clientX - lastX;
+          mapState.panY += e.clientY - lastY;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          drawMapCanvas();
+        });
+        canvas.addEventListener('pointerup', () => {
+          dragging = false;
+        });
+        canvas.addEventListener('pointerleave', () => {
+          dragging = false;
+        });
+      }
+
+      container.querySelector('#vol-zoom-in')?.addEventListener('click', () => {
+        playTap();
+        mapState.zoom = Math.min(18, mapState.zoom + 1);
+        drawMapCanvas();
+      });
+      container.querySelector('#vol-zoom-out')?.addEventListener('click', () => {
+        playTap();
+        mapState.zoom = Math.max(11, mapState.zoom - 1);
+        drawMapCanvas();
+      });
+      container.querySelector('#vol-center-btn')?.addEventListener('click', () => {
+        playTap();
+        centerMapOnRoute(activeRoute);
+        drawMapCanvas();
+      });
+      container.querySelector('#vol-all-streets-btn')?.addEventListener('click', () => {
+        playTap();
+        showAllStreets = !showAllStreets;
+        render();
+      });
+      container.querySelector('#vol-replay-btn')?.addEventListener('click', () => {
+        playTap();
+        if (replayPlaying) {
+          stopReplay();
+          render();
+        } else if (activeRoute) {
+          startReplay(activeRoute);
+        }
+      });
+    }
+
+    if (subTab === 'historial') {
+      container.querySelector('#vol-gpx-input')?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const xmlText = await file.text();
+        const parsed = parseGpxText(xmlText);
+        if (!parsed.points.length) {
+          playError();
+          ctx.toast('El archivo .GPX no contiene coordenadas válidas.', 'err');
+          return;
+        }
+        openGpxImportModal(parsed);
+      });
+
+      container.querySelector('#vol-sync-all-btn')?.addEventListener('click', async () => {
+        playTap();
+        const locals = routes.filter((r) => r.syncStatus !== 'synced');
+        if (!locals.length) {
+          ctx.toast('Todas las rutas ya están sincronizadas.', 'ok');
+          return;
+        }
+        let syncedCount = 0;
+        for (const r of locals) {
+          const st = await trySyncRouteToServer(r);
+          r.syncStatus = st;
+          if (st === 'synced') syncedCount++;
+        }
+        setVolanteoRoutes(routes);
+        setModuleCache('volanteo', routes);
+        render();
+        ctx.toast(
+          syncedCount > 0
+            ? `Sincronizadas ${syncedCount} rutas.`
+            : 'Backend v8.15 aún pendiente: siguen seguras en tu teléfono.',
+          syncedCount > 0 ? 'ok' : 'warn'
+        );
+      });
+
+      container.querySelectorAll('[data-open-map]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playTap();
+          selectedRouteId = btn.getAttribute('data-open-map');
+          const r = routes.find((x) => x.id === selectedRouteId);
+          centerMapOnRoute(r);
+          subTab = 'mapa';
+          render();
+        });
+      });
+
+      container.querySelectorAll('[data-export-gpx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playTap();
+          const id = btn.getAttribute('data-export-gpx');
+          const r = routes.find((x) => x.id === id);
+          if (!r) return;
+          downloadTextFile(`${r.id}_${r.fecha || 'ruta'}.gpx`, routeToGpx(r));
+          playSuccess();
+          ctx.toast('Archivo .GPX descargado.', 'ok');
+        });
+      });
+
+      container.querySelectorAll('[data-del-route]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playTap();
+          const id = btn.getAttribute('data-del-route');
+          routes = routes.filter((x) => x.id !== id);
+          setVolanteoRoutes(routes);
+          setModuleCache('volanteo', routes);
+          if (selectedRouteId === id) selectedRouteId = routes[0]?.id || null;
+          render();
+          ctx.toast('Recorrido eliminado de la vista local.', 'ok');
+        });
+      });
+    }
+  }
+
+  async function loadRemote(showToast = false) {
+    render();
+    try {
+      const res = await callApi('PWA_GET_VOLANTEO', {});
+      mergeRemoteRoutes(res?.data?.routes || []);
+      render();
+      if (showToast) ctx.toast('Volanteo actualizado.', 'ok');
+    } catch (_) {
+      // Si el backend aún es v8.14 (UNKNOWN_ACTION) o está offline, conserva las rutas locales sin bloquear
+    }
+  }
+
+  if (draft.recording && !draft.paused) {
+    startGpsWatch();
+  }
+  await loadRemote(false);
+
+  return {
+    refresh: () => loadRemote(true),
+    destroy: () => {
+      destroyed = true;
+      stopReplay();
+      stopGpsWatch();
+      releaseWakeLock();
+      const overlay = document.getElementById('vol-oled-overlay');
+      if (overlay) overlay.remove();
+    }
+  };
+}

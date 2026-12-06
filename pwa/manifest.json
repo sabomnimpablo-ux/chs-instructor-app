@@ -1,9 +1,9 @@
 {
   "name": "CHS Instructor — Taekwon-Do Chul Hak San",
   "short_name": "CHS Dojang",
-  "description": "App de instructor para Asistencia, Caja, Información, Exámenes y Stock (Taekwon-Do Chul Hak San · ITFU).",
+  "description": "App de instructor para Asistencia, Caja, Alumnos, Chat IA, Volanteo GPS, Exámenes, Stock y Mendoza (Taekwon-Do Chul Hak San · ITFU).",
   "id": "./",
-  "start_url": "./index.html",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",

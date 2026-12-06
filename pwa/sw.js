@@ -1,8 +1,7 @@
-const CACHE_NAME = 'chs-instructor-pwa-v9';
+const CACHE_NAME = 'chs-instructor-pwa-v10b';
 
 const APP_SHELL = [
   './',
-  './index.html',
   './manifest.json',
   './css/styles.css',
   './js/app.js',
@@ -18,14 +17,36 @@ const APP_SHELL = [
   './js/views/examen.js',
   './js/views/stock.js',
   './js/views/hoy.js',
+  './js/views/ia.js',
+  './js/views/mendoza.js',
+  './js/views/volanteo.js',
+  './js/views/mas.js',
   './assets/CHS_web_optimized.png',
   './assets/icon-192.png',
   './assets/icon-512.png'
 ];
 
+function cleanResponse(res) {
+  if (!res || !res.redirected) return res;
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: new Headers(res.headers)
+  });
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      for (const entry of APP_SHELL) {
+        try {
+          const res = await fetch(entry, { cache: 'reload' });
+          if (res && res.ok) {
+            await cache.put(entry, cleanResponse(res));
+          }
+        } catch (_) {}
+      }
+    })
   );
   self.skipWaiting();
 });
@@ -50,34 +71,50 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch('./', { cache: 'no-cache' })
+        .then(async (netRes) => {
+          const cleaned = cleanResponse(netRes);
+          if (cleaned && cleaned.ok) {
+            const cache = await caches.open(CACHE_NAME);
+            await cache.put('./', cleaned.clone());
+          }
+          return cleaned;
+        })
+        .catch(async () => {
+          const cached = await caches.match('./');
+          if (cached) return cleanResponse(cached);
+          return new Response('', { status: 503, statusText: 'Offline' });
+        })
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) {
-        // Revalidación silenciosa en segundo plano para mantener actualizado el shell
         fetch(req)
           .then((netRes) => {
             if (netRes && netRes.ok) {
-              caches.open(CACHE_NAME).then((c) => c.put(req, netRes.clone()));
+              const cleaned = cleanResponse(netRes);
+              caches.open(CACHE_NAME).then((c) => c.put(req, cleaned.clone()));
             }
           })
           .catch(() => {});
-        return cached;
+        return cleanResponse(cached);
       }
 
       return fetch(req)
         .then((netRes) => {
-          if (netRes && netRes.ok) {
-            const copy = netRes.clone();
+          const cleaned = cleanResponse(netRes);
+          if (cleaned && cleaned.ok) {
+            const copy = cleaned.clone();
             caches.open(CACHE_NAME).then((c) => c.put(req, copy));
           }
-          return netRes;
+          return cleaned;
         })
-        .catch(() => {
-          if (req.mode === 'navigate') {
-            return caches.match('./index.html');
-          }
-          return new Response('', { status: 503, statusText: 'Offline' });
-        });
+        .catch(() => new Response('', { status: 503, statusText: 'Offline' }));
     })
   );
 });

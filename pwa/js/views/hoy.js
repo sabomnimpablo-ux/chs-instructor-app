@@ -149,6 +149,11 @@ export async function openHoyModal(ctx) {
               : `<p class="hint" style="margin:0;">Sin eventos adicionales en Calendar hoy.</p>`
           }
         </div>
+
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="hoy-go-ia" class="btn btn-outline btn-sm" style="flex:1;">Asistente IA</button>
+          <button type="button" id="hoy-go-volanteo" class="btn btn-outline btn-sm" style="flex:1;">Volanteo GPS</button>
+        </div>
       </div>
     `;
 
@@ -177,6 +182,16 @@ export async function openHoyModal(ctx) {
         playTap();
         ctx.closeModal();
         ctx.navigateTo?.('examen');
+      });
+      modalEl.querySelector('#hoy-go-ia')?.addEventListener('click', () => {
+        playTap();
+        ctx.closeModal();
+        ctx.navigateTo?.('ia');
+      });
+      modalEl.querySelector('#hoy-go-volanteo')?.addEventListener('click', () => {
+        playTap();
+        ctx.closeModal();
+        ctx.navigateTo?.('volanteo');
       });
     });
   }

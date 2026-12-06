@@ -911,3 +911,249 @@ html, body {
   font-size: 0.86rem;
   word-break: break-word;
 }
+
+/* SUBVIEW BACKBAR & HUB MÁS */
+.subview-backbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.hub-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.hub-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 12px;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  transition: transform 80ms ease-out, border-color 140ms ease;
+}
+
+.hub-card:active {
+  transform: scale(0.98);
+}
+
+.hub-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hub-title {
+  font-weight: 800;
+  font-size: 0.95rem;
+}
+
+.hub-desc {
+  font-size: 0.77rem;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+/* CHAT IA */
+.chat-wrap {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--top-h) - var(--nav-h) - 24px - env(safe-area-inset-bottom));
+  min-height: 360px;
+}
+
+.chat-thread {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 2px 10px;
+}
+
+.chat-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 88%;
+}
+
+.chat-msg.is-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.chat-msg.is-ai {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+
+.chat-bubble {
+  padding: 10px 12px;
+  border-radius: 14px;
+  font-size: 0.88rem;
+  line-height: 1.42;
+  word-break: break-word;
+}
+
+.chat-bubble.is-user {
+  background: var(--primary);
+  color: var(--primary-text);
+  border-bottom-right-radius: 4px;
+}
+
+.chat-bubble.is-ai {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-bottom-left-radius: 4px;
+}
+
+.ai-action-card {
+  width: 100%;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.ai-action-title {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--accent-text);
+  margin-bottom: 4px;
+}
+
+.ai-action-list {
+  margin: 0 0 8px 16px;
+  padding: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.chat-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 6px 0;
+  flex-shrink: 0;
+}
+
+.chat-composer {
+  display: flex;
+  gap: 8px;
+  padding-top: 6px;
+  flex-shrink: 0;
+}
+
+.chat-composer input {
+  flex: 1;
+}
+
+/* VOLANTEO GPS */
+.volanteo-map-wrap {
+  width: 100%;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.volanteo-canvas {
+  display: block;
+  width: 100%;
+  height: 300px;
+  touch-action: none;
+  cursor: grab;
+}
+
+.counter-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px;
+}
+
+.counter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.counter-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.counter-row .btn {
+  flex: 1;
+}
+
+.oled-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: #000000;
+  color: #CBD5E1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.oled-inner {
+  width: 100%;
+  max-width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+
+.oled-tag {
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  color: #64748B;
+}
+
+.oled-big {
+  font-size: 3rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #F8FAFC;
+}
+
+.oled-mid {
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #94A3B8;
+}
+
+/* MENDOZA */
+.mendoza-hero {
+  background: linear-gradient(135deg, #080808 0%, #1C1917 100%);
+  color: #F8FAFC;
+  border-color: rgba(245, 158, 11, 0.35);
+}

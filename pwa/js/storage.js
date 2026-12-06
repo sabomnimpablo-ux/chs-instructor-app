@@ -94,3 +94,40 @@ export function setDemoDbRaw(db) {
 export function clearDemoDb() {
   removeKey('demo_db');
 }
+
+export function getVolanteoRoutes() {
+  return readJson('volanteo_routes', []);
+}
+
+export function setVolanteoRoutes(routes) {
+  const list = Array.isArray(routes) ? routes : [];
+  writeJson('volanteo_routes', list);
+  return list;
+}
+
+export function getVolanteoDraft() {
+  return readJson('volanteo_draft', null);
+}
+
+export function setVolanteoDraft(draft) {
+  if (!draft) {
+    removeKey('volanteo_draft');
+    return null;
+  }
+  writeJson('volanteo_draft', draft);
+  return draft;
+}
+
+export function clearVolanteoDraft() {
+  removeKey('volanteo_draft');
+}
+
+export function getAiChatHistory() {
+  return readJson('ai_chat_history', []);
+}
+
+export function setAiChatHistory(messages) {
+  const trimmed = Array.isArray(messages) ? messages.slice(-30) : [];
+  writeJson('ai_chat_history', trimmed);
+  return trimmed;
+}

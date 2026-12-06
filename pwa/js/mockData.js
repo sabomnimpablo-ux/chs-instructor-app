@@ -579,6 +579,171 @@ function createInitialDb() {
     }
   ];
 
+  const mendoza = [
+    {
+      row: 2,
+      instructor: 'Instructor Norte (Demo)',
+      sedes: 2,
+      allievi: 48,
+      examenes: '2 al año (Jul / Dic)',
+      focus: 'Consolidar grupos infantiles y pre-examen I Dan'
+    },
+    {
+      row: 3,
+      instructor: 'Instructor Sur (Demo)',
+      sedes: 1,
+      allievi: 26,
+      examenes: '2 al año (Jul / Dic)',
+      focus: 'Captación colegios zona sur y formas básicas'
+    },
+    {
+      row: 4,
+      instructor: 'Instructor Este (Demo)',
+      sedes: 1,
+      allievi: 19,
+      examenes: '1 al año (Dic)',
+      focus: 'Preparación física y combate semi-contacto'
+    }
+  ];
+
+  const mendozaLiq = {
+    saldoResumenARS: 185000,
+    saldoPendienteARS: 185000,
+    totalDevengadoARS: 420000,
+    eventos: [
+      {
+        id: 'MZA-2026-03',
+        fecha: '02/12/2026',
+        tipo: 'Examen Kup',
+        evento: 'Mesa Diciembre Zona Norte (Demo)',
+        instructor: 'Instructor Norte (Demo)',
+        gradoDan: 0,
+        cantidad: 22,
+        libres: 2,
+        detalle: '20 arancelados + 2 becados',
+        comision: 185000,
+        estado: 'Pendiente'
+      },
+      {
+        id: 'MZA-2026-02',
+        fecha: '18/10/2026',
+        tipo: 'Seminario',
+        evento: 'Stage Técnico Tul (Demo)',
+        instructor: 'Instructor Sur (Demo)',
+        gradoDan: 2,
+        cantidad: 18,
+        libres: 0,
+        detalle: 'Seminario sabatino completo',
+        comision: 125000,
+        estado: 'Pagado'
+      },
+      {
+        id: 'MZA-2026-01',
+        fecha: '12/07/2026',
+        tipo: 'Examen Kup',
+        evento: 'Mesa Invierno Mendoza (Demo)',
+        instructor: 'Instructor Norte (Demo)',
+        gradoDan: 0,
+        cantidad: 15,
+        libres: 1,
+        detalle: 'Liquidación cerrada',
+        comision: 110000,
+        estado: 'Pagado'
+      }
+    ],
+    informativos: [
+      {
+        id: 'INF-2026-02',
+        fecha: '20/11/2026',
+        tipo: 'Indumentaria',
+        evento: 'Pedido Dobok x6 (Demo)',
+        instructor: 'Instructor Norte (Demo)',
+        gradoDan: 0,
+        cantidad: 6,
+        libres: 0,
+        detalle: 'Informativo sin comisión directa',
+        comision: 0,
+        estado: 'Entregado'
+      },
+      {
+        id: 'INF-2026-01',
+        fecha: '05/09/2026',
+        tipo: 'Libreta',
+        evento: 'Libretas ITFU x12 (Demo)',
+        instructor: 'Instructor Sur (Demo)',
+        gradoDan: 0,
+        cantidad: 12,
+        libres: 0,
+        detalle: 'Material institucional',
+        comision: 0,
+        estado: 'Archivado'
+      }
+    ]
+  };
+
+  const volanteo = [
+    {
+      id: 'VOL-DEMO-01',
+      fecha: today,
+      inicio: `${today}T16:15:00`,
+      fin: `${today}T17:02:00`,
+      duracionMin: 47,
+      distanciaKm: 2.35,
+      volantes: 160,
+      afiches: 6,
+      tipoObjetivo: 'escuela',
+      objetivo: "Paso Pa'Lante",
+      zona: 'Centro / Corso Italia',
+      notas: 'Salida escuelas primarias + comercios deportivos.',
+      puntos: [
+        [43.4624, 11.8808],
+        [43.4631, 11.8819],
+        [43.4642, 11.8825],
+        [43.4651, 11.8812],
+        [43.4658, 11.8794],
+        [43.4646, 11.8782],
+        [43.4635, 11.8795]
+      ],
+      pines: [
+        { lat: 43.4642, lng: 11.8825, nota: 'Comercio esquina Corso Italia', volantes: 60, afiches: 2 },
+        { lat: 43.4658, lng: 11.8794, nota: 'Plaza estación', volantes: 100, afiches: 4 }
+      ],
+      syncStatus: 'synced'
+    },
+    {
+      id: 'VOL-DEMO-02',
+      fecha: '2026-12-03',
+      inicio: '2026-12-03T10:20:00',
+      fin: '2026-12-03T10:55:00',
+      duracionMin: 35,
+      distanciaKm: 1.65,
+      volantes: 95,
+      afiches: 4,
+      tipoObjetivo: 'evento',
+      objetivo: 'Open Day Diciembre',
+      zona: 'Zona Giotto / Panta Sport',
+      notas: 'Campaña abierta niños y adultos.',
+      puntos: [
+        [43.4578, 11.8789],
+        [43.4586, 11.8774],
+        [43.4598, 11.8768],
+        [43.4609, 11.8779],
+        [43.4596, 11.8796],
+        [43.4582, 11.8798]
+      ],
+      pines: [
+        { lat: 43.4598, lng: 11.8768, nota: 'Parque Giotto', volantes: 55, afiches: 2 }
+      ],
+      syncStatus: 'synced'
+    }
+  ];
+
+  const demoTasks = [
+    { id: 'T1', text: 'Confirmar certificados médicos pendientes', bucket: 'urgente', done: false },
+    { id: 'T2', text: 'Revisar talles de doboks en Stock', bucket: 'importante', done: false },
+    { id: 'T3', text: 'Planificar clase de examen 1° Grupo', bucket: 'urgente', done: false }
+  ];
+
   return {
     students,
     cuotasAlumnos,
@@ -591,6 +756,10 @@ function createInitialDb() {
     examen,
     stock,
     pedidosMaterial,
+    mendoza,
+    mendozaLiq,
+    volanteo,
+    demoTasks,
     sessions: [],
     processedReqs: {}
   };
@@ -601,11 +770,15 @@ function getDb() {
   if (!db) {
     db = createInitialDb();
     setDemoDbRaw(db);
-  } else if (!db.examen || !db.stock || !db.pedidosMaterial) {
+  } else if (!db.examen || !db.stock || !db.pedidosMaterial || !db.mendoza || !db.mendozaLiq || !db.volanteo || !db.demoTasks) {
     const fresh = createInitialDb();
     db.examen = db.examen || fresh.examen;
     db.stock = db.stock || fresh.stock;
     db.pedidosMaterial = db.pedidosMaterial || fresh.pedidosMaterial;
+    db.mendoza = db.mendoza || fresh.mendoza;
+    db.mendozaLiq = db.mendozaLiq || fresh.mendozaLiq;
+    db.volanteo = db.volanteo || fresh.volanteo;
+    db.demoTasks = db.demoTasks || fresh.demoTasks;
     setDemoDbRaw(db);
   }
   return db;
@@ -780,7 +953,9 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     'PWA_MATERIAL_UPDATE_STATUS',
     'PWA_CAJA_EDIT_MOVEMENT',
     'PWA_CAJA_DELETE_MOVEMENT',
-    'PWA_EXAM_ADD_CANDIDATE'
+    'PWA_EXAM_ADD_CANDIDATE',
+    'PWA_AI_EXECUTE',
+    'PWA_VOLANTEO_SAVE'
   ]);
 
   if (writeActions.has(action) && reqId && db.processedReqs[reqId]) {
@@ -1400,6 +1575,122 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     res = okResponse(action, reqId, {
       candidato,
       totales: computeExamenTotales(db.examen)
+    });
+  } else if (action === 'PWA_AI_CHAT') {
+    const msg = String(payload.message || '').trim();
+    if (!msg) return errResponse(action, reqId, 'VALIDATION_ERROR', 'Escribí un mensaje para la IA.');
+    const low = msg.toLowerCase();
+    const totalDisp = totalDisponible(db.cuentas);
+    const alertas = buildCuotasAlertas(db);
+    const openTasks = (db.demoTasks || []).filter((t) => !t.done);
+    let reply = '';
+    let actions = [];
+
+    if (/tarea|recorda|pendiente|anot/.test(low) && /(agrega|anota|suma|crea|nueva|comprar|hacer)/.test(low)) {
+      const cleaned = msg.replace(/^(por favor\s+)?(agrega(r|me)?|anota(r|me)?|crea(r)?|suma(r)?)\s+(una\s+)?(tarea|pendiente)\s*:?\s*/i, '').trim() || msg;
+      reply = `Puedo anotar esta tarea en Drive (**pendientes.md**): **"${cleaned}"**. Confirmá abajo para guardarla.`;
+      actions = [{ tool: 'ADD_TASK', taskText: cleaned }];
+    } else if (/gasto|cobr|pago|caja|ingres/.test(low) && /\d+/.test(low)) {
+      const amtMatch = low.match(/(\d+(?:[.,]\d+)?)/);
+      const amount = amtMatch ? parseFloat(amtMatch[1].replace(',', '.')) : 20;
+      const isIncome = /cobr|ingres/.test(low);
+      const account = /asd/.test(low) ? 'asd' : (/banco/.test(low) ? 'banco' : 'efectivo');
+      reply = `Preparé el movimiento en Caja (${isIncome ? '+' : '-'}${amount} € en **${account.toUpperCase()}**): **"${msg}"**. Confirmá para aplicarlo.`;
+      actions = [{ tool: 'UPDATE_CAJA', amount, isIncome, account, concept: msg }];
+    } else if (/qu[ií]en.*cuota|debe|vencid/.test(low)) {
+      const names = (alertas.vencidos || []).map((a) => `${a.alumno} (${a.sede})`).join(', ');
+      reply = `**Cuotas alertas hoy:**\n- Vencidas: ${alertas.vencidos.length}${names ? ` (${names})` : ''}\n- Este mes: ${alertas.esteMes.length}\n- Próximo mes: ${alertas.proximoMes.length}`;
+    } else if (/tarea|pendiente|urgente/.test(low)) {
+      const list = openTasks.length
+        ? openTasks.map((t, i) => `${i + 1}. [${t.bucket}] ${t.text}`).join('\n')
+        : 'No tenés tareas abiertas en este momento.';
+      reply = `**Tus tareas activas (${openTasks.length}):**\n${list}`;
+    } else if (/resumen|hoy|caja|saldo|cu[aá]nto/.test(low)) {
+      const volKm = (db.volanteo || []).reduce((s, r) => s + Number(r.distanciaKm || 0), 0).toFixed(2);
+      reply = `**Resumen rápido Dojang (Demo):**\n- Caja disponible: **${totalDisp} €** (Efectivo ${db.cuentas.Efectivo} € · Banco ${db.cuentas['Banco Personal']} € · ASD ${db.cuentas['Cuenta ASD']} €)\n- Cuotas vencidas: **${alertas.vencidos.length}**\n- Tareas abiertas: **${openTasks.length}**\n- Volanteo acumulado: **${(db.volanteo || []).length} rutas** (${volKm} km)`;
+    } else {
+      reply = `Recibí: **"${msg}"**.\nPodés pedirme:\n- **Resumen hoy** o estado de Caja\n- **Tareas urgentes** o **Agregar tarea ...**\n- **¿Quién debe cuota?**\n- **Registrar gasto 25 € efectivo compra cinta**`;
+    }
+
+    res = okResponse(action, reqId, { reply, actions });
+  } else if (action === 'PWA_AI_EXECUTE') {
+    const actions = Array.isArray(payload.actions) ? payload.actions : [];
+    const logs = [];
+    for (const act of actions) {
+      if (!act || !act.tool) continue;
+      if (act.tool === 'ADD_TASK') {
+        const taskText = String(act.taskText || act.text || '').trim();
+        if (taskText) {
+          db.demoTasks = db.demoTasks || [];
+          db.demoTasks.unshift({ id: 'T-' + Date.now(), text: taskText, bucket: 'urgente', done: false });
+          logs.push(`✅ Tarea guardada: "${taskText}"`);
+        }
+      } else if (act.tool === 'COMPLETE_TASK') {
+        const kw = String(act.keyword || '').toLowerCase();
+        const found = (db.demoTasks || []).find((t) => !t.done && t.text.toLowerCase().includes(kw));
+        if (found) {
+          found.done = true;
+          logs.push(`✅ Tarea completada: "${found.text}"`);
+        } else {
+          logs.push('⚠️ No se encontró tarea coincidente.');
+        }
+      } else if (act.tool === 'UPDATE_CAJA') {
+        const amt = Math.abs(parseFloat(act.amount) || 0);
+        const isInc = Boolean(act.isIncome);
+        const acc = act.account === 'asd' ? 'Cuenta ASD' : (act.account === 'banco' ? 'Banco Personal' : 'Efectivo');
+        if (amt > 0) {
+          db.cuentas[acc] = Math.round(((db.cuentas[acc] || 0) + (isInc ? amt : -amt)) * 100) / 100;
+          db.movimientos.unshift({
+            row: db.movimientos.length + 12,
+            fecha: nowFormattedIt(),
+            alumnoId: 'CAJA',
+            alumno: '—',
+            sede: 'Arezzo',
+            tipo: `${isInc ? 'INGRESO' : 'GASTO'}: ${act.concept || 'IA PWA'}`,
+            importe: isInc ? amt : -amt,
+            metodo: acc === 'Efectivo' ? 'Contanti' : (acc === 'Banco Personal' ? 'Banco Personal' : 'Conto ASD'),
+            account: act.account || 'efectivo',
+            dettaglio: 'Acción Chat IA (Demo)',
+            affectsCajaDefault: true
+          });
+          logs.push(`✅ Caja actualizada (${isInc ? '+' : '-'}${amt} € en ${acc})`);
+        }
+      } else if (act.tool === 'CREATE_CALENDAR_EVENT') {
+        logs.push(`📅 Evento agendado: ${act.title || 'Evento'}`);
+      }
+    }
+    res = okResponse(action, reqId, {
+      message: logs.join(' · ') || '✅ Acciones ejecutadas.',
+      logs
+    });
+  } else if (action === 'PWA_GET_MENDOZA') {
+    const mendoza = db.mendoza || [];
+    const totalArgSedes = mendoza.reduce((s, r) => s + Number(r.sedes || 0), 0);
+    const totalArgAlumnos = mendoza.reduce((s, r) => s + Number(r.allievi || 0), 0);
+    res = okResponse(action, reqId, {
+      mendoza,
+      mendozaLiq: db.mendozaLiq || { saldoPendienteARS: 0, totalDevengadoARS: 0, eventos: [], informativos: [] },
+      totalArgAlumnos,
+      totalArgSedes,
+      updatedAt: nowFormattedIt()
+    });
+  } else if (action === 'PWA_GET_VOLANTEO') {
+    res = okResponse(action, reqId, {
+      routes: db.volanteo || []
+    });
+  } else if (action === 'PWA_VOLANTEO_SAVE') {
+    const incoming = payload.route || payload;
+    if (!incoming || !incoming.id) {
+      return errResponse(action, reqId, 'VALIDATION_ERROR', 'Falta el ID de ruta de volanteo.');
+    }
+    db.volanteo = db.volanteo || [];
+    const idx = db.volanteo.findIndex((r) => r.id === incoming.id);
+    const savedRoute = { ...incoming, syncStatus: 'synced' };
+    if (idx >= 0) db.volanteo[idx] = savedRoute;
+    else db.volanteo.unshift(savedRoute);
+    res = okResponse(action, reqId, {
+      route: savedRoute,
+      totalRoutes: db.volanteo.length
     });
   } else {
     return errResponse(action, reqId, 'UNKNOWN_ACTION', `Acción no soportada: ${action}`);

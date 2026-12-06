@@ -55,5 +55,5 @@ Al abrir ese enlace una sola vez en el celular:
 ## Checklist post-instalación en celular
 1. Abrí tu enlace rápido `#url=` y confirmá el toast verde con **Probar**.
 2. Ingresá tu PIN y verificá que cargue **Hoy** y **Lista** sin errores.
-3. Instalá el ícono **CHS Dojang** en la pantalla de inicio y abrila desde ahí.
-4. Activá el **Modo Avión** un segundo y confirmá que la app abre al instante desde el Service Worker `v9`.
+3. Instalá el ícono **CHS Dojang** en la pantalla de inicio y abrila desde ahí (si venías de `v9`, desinstalá el acceso directo viejo una sola vez y volvé a instalarlo desde `https://chs-instructor.pages.dev` para tomar `"start_url": "./"`).
+4. Activá el **Modo Avión** un segundo y confirmá que la app abre al instante desde el Service Worker `v10b`.
