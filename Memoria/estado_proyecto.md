@@ -29,7 +29,8 @@
 ## 5. Pendientes inmediatos
 - [x] Pasar `Contexto/archivo/pedido_endpoints_fase3_pwa.md` al agente `Segretaria` y verificar recepción de `Contexto/estado_endpoints_fase3_pwa.md` (`v8.14`).
 - [x] Inicializar repositorio Git en `c:\Users\gilme\Desktop\App\` (`main` + primer commit).
-- [ ] Subir `c:\Users\gilme\Desktop\App\pwa\` a Cloudflare Pages (Direct Upload) e instalar en celular usando `#url=`.
+- [x] Subir `c:\Users\gilme\Desktop\App\pwa\` a Cloudflare Pages (`https://chs-instructor.pages.dev`, deployment `b6907732-a03c-471f-85fc-787ccdd2bced`, `2026-12-06`).
+- [ ] Instalar en celular usando `#url=` desde `https://chs-instructor.pages.dev` -> **Ajustes (`⚙`) -> Copiar enlace rápido móvil (`#url=`)**.
 
 ## 6. Roadmap Futuro (Fase 5+)
 - **Volanteo GPS (publicidad offline estilo Relive, costo €0):**
