@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#080808">
+  <meta name="referrer" content="no-referrer">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="CHS Dojang">
+  <title>CHS Instructor — Taekwon-Do Chul Hak San</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" href="./assets/CHS_web_optimized.png">
+  <link rel="apple-touch-icon" href="./assets/icon-192.png">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <!-- PANTALLA DE LOGIN -->
+  <section id="login-screen" class="login-screen hidden">
+    <div class="login-card">
+      <div class="login-brand">
+        <img src="./assets/CHS_web_optimized.png" alt="Taekwon-Do Chul Hak San" class="login-logo">
+        <div>
+          <h1>CHS Instructor</h1>
+          <p>Taekwon-Do Chul Hak San · ITFU</p>
+        </div>
+      </div>
+      <div class="chs-brand-stripe" aria-hidden="true"></div>
+
+      <div class="mode-switch" role="group" aria-label="Modo de conexión">
+        <button type="button" id="login-mode-live" class="mode-btn active" data-mode="live">Modo En Vivo</button>
+        <button type="button" id="login-mode-demo" class="mode-btn" data-mode="demo">Modo Demo</button>
+      </div>
+
+      <form id="login-form" class="form-stack">
+        <div id="live-url-group" class="field">
+          <label for="login-api-url">URL WebApp de Google Apps Script (/exec)</label>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="login-api-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" style="flex:1;">
+            <button type="button" id="login-test-url" class="btn btn-outline btn-sm" style="white-space:nowrap;">Probar</button>
+          </div>
+          <small id="login-url-status" class="hint">Pegá tu URL fija /exec desplegada con gas_bot v8.14.</small>
+        </div>
+
+        <div class="field">
+          <label for="login-pin">PIN de acceso</label>
+          <input id="login-pin" type="password" inputmode="numeric" placeholder="Tu PIN habitual" autocomplete="current-password" required>
+          <small id="login-pin-hint" class="hint">Ingresá el PIN configurado en <code>PWA_PIN</code> o <code>PERSONAL_PIN</code>.</small>
+        </div>
+
+        <button type="submit" id="login-submit" class="btn btn-primary btn-lg">Ingresar</button>
+        <button type="button" id="quick-demo-btn" class="btn btn-ghost">Probar primero en Modo Demo (PIN 1234)</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- APP SHELL PRINCIPAL -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <h2 id="topbar-title" class="topbar-title">Asistencia</h2>
+        <span id="topbar-subtitle" class="topbar-subtitle">Sincronizado</span>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" id="hoy-btn" class="status-pill" title="Resumen ejecutivo de Hoy">Hoy</button>
+        <button type="button" id="status-pill" class="status-pill" title="Estado de red y cola offline">
+          <span class="status-dot"></span>
+          <span id="status-text">En Vivo</span>
+          <span id="queue-badge" class="queue-badge hidden">0</span>
+        </button>
+        <button type="button" id="theme-toggle-btn" class="icon-btn" aria-label="Cambiar tema" title="Tema claro / oscuro"></button>
+        <button type="button" id="sound-toggle-btn" class="icon-btn" aria-label="Sonidos táctiles" title="Sonidos"></button>
+        <button type="button" id="refresh-btn" class="icon-btn" aria-label="Actualizar datos" title="Actualizar">
+          <svg class="topbar-svg" viewBox="0 0 24 24"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+        </button>
+        <button type="button" id="settings-btn" class="icon-btn" aria-label="Ajustes" title="Ajustes">
+          <svg class="topbar-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="view-container" class="view-container"></main>
+
+    <nav class="bottom-nav" aria-label="Navegación principal">
+      <button type="button" class="nav-item active" data-tab="asistencia">
+        <svg class="nav-svg" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        <span class="nav-label">Lista</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="caja">
+        <svg class="nav-svg" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
+        <span class="nav-label">Caja</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="info">
+        <svg class="nav-svg" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span class="nav-label">Info</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="examen">
+        <svg class="nav-svg" viewBox="0 0 24 24"><circle cx="12" cy="8" r="6"/><path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11"/></svg>
+        <span class="nav-label">Examen</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="stock">
+        <svg class="nav-svg" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96L12 12.01l8.73-5.05"/><path d="M12 22.08V12"/></svg>
+        <span class="nav-label">Stock</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODAL Y TOASTS -->
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

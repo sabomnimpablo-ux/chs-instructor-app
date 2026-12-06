@@ -1,0 +1,27 @@
+{
+  "name": "CHS Instructor — Taekwon-Do Chul Hak San",
+  "short_name": "CHS Dojang",
+  "description": "App de instructor para Asistencia, Caja, Información, Exámenes y Stock (Taekwon-Do Chul Hak San · ITFU).",
+  "id": "./",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#080808",
+  "theme_color": "#080808",
+  "lang": "es",
+  "icons": [
+    {
+      "src": "assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

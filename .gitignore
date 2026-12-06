@@ -1,0 +1,16 @@
+# Sistema operativo
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Secretos y entorno local
+.env
+.env.*
+
+# Logs, temporales y capturas QA locales
+*.log
+.tmp/
+qa_*.png
+
+# Dependencias
+node_modules/

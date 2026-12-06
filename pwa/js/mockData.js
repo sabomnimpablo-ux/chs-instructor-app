@@ -1,0 +1,1418 @@
+import { getDemoDbRaw, setDemoDbRaw, clearDemoDb } from './storage.js';
+
+export const PASSAPORTO_OPTIONS = [
+  'Consegnato in palestra',
+  'Da consegnare in palestra',
+  'Pagato (in arrivo)',
+  'Da richiedere',
+  'Da rinnovare',
+  'In attesa verifica'
+];
+
+export const SEDES = ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym'];
+
+export const ATTENDANCE_GROUPS = [
+  { id: 'PPL_KIDS', label: "Paso Pa'Lante · Bambini 17:30", sede: "Paso Pa'Lante", days: [1, 3] },
+  { id: 'PPL_JUNIOR', label: "Paso Pa'Lante · Ragazzi 18:30", sede: "Paso Pa'Lante", days: [1, 3] },
+  { id: 'PPL_ADULTI', label: "Paso Pa'Lante · Adulti 19:30", sede: "Paso Pa'Lante", days: [1, 3] },
+  { id: 'PANTA_UNICO', label: 'Panta Sport · Gruppo Unico 18:00', sede: 'Panta Sport', days: [2, 4] },
+  { id: 'GSG_BABY', label: 'Gold Star Gym · Baby 17:00', sede: 'Gold Star Gym', days: [2, 4] },
+  { id: 'GSG_KIDS', label: 'Gold Star Gym · Kids 18:00', sede: 'Gold Star Gym', days: [2, 4] },
+  { id: 'GSG_ADULTI', label: 'Gold Star Gym · Adulti 19:15', sede: 'Gold Star Gym', days: [2, 4] },
+  { id: 'GSG_AGON', label: 'Gold Star Gym · Agonisti 20:30', sede: 'Gold Star Gym', days: [5] }
+];
+
+function todayIsoRome() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Europe/Rome',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date());
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    return `${map.year}-${map.month}-${map.day}`;
+  } catch (_) {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function nowFormattedIt() {
+  const d = new Date();
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${mi}`;
+}
+
+function suggestGroupId(dateStr) {
+  const d = new Date(dateStr + 'T18:00:00');
+  const dow = d.getDay();
+  if (dow === 1 || dow === 3) return 'PPL_JUNIOR';
+  if (dow === 2 || dow === 4) return 'GSG_KIDS';
+  if (dow === 5) return 'GSG_AGON';
+  return 'PPL_KIDS';
+}
+
+function createInitialDb() {
+  const today = todayIsoRome();
+  const students = [
+    {
+      id: 'AR-001',
+      cognomeNome: 'Rossi Lorenzo',
+      nomeBreve: 'Lorenzo',
+      sede: "Paso Pa'Lante",
+      turno: 'PPL_KIDS',
+      grado: '8° Kup (Gialla)',
+      stato: 'Attivo',
+      modalitaPagamento: 'Trimestral',
+      dataDiNascita: '14/05/2017',
+      eta: 9,
+      codiceFiscale: 'RSSLNZ17E14A390X',
+      cellulare: '39000111001',
+      contattoEmergenza: 'Madre Elena · 39000111001',
+      saluteNoteMediche: 'Asma lieve da sforzo (porta inalatore nello zaino).',
+      indirizzo: 'Via Roma 12, Arezzo',
+      certificatoMedico: 'Consegnato (valido 09/2027)',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Al día',
+      noteFamiglia: 'Fratello di Matteo Rossi (Famiglia Rossi).',
+      passaportoSportivo: 'Consegnato in palestra',
+      certOk: true,
+      asdSemaforo: { tesseraOk: true, certOk: true, ammissioneOk: true }
+    },
+    {
+      id: 'AR-002',
+      cognomeNome: 'Rossi Matteo',
+      nomeBreve: 'Matteo',
+      sede: "Paso Pa'Lante",
+      turno: 'PPL_JUNIOR',
+      grado: '6° Kup (Verde)',
+      stato: 'Attivo',
+      modalitaPagamento: 'Trimestral',
+      dataDiNascita: '03/11/2014',
+      eta: 12,
+      codiceFiscale: 'RSSMTT14S03A390Y',
+      cellulare: '39000111001',
+      contattoEmergenza: 'Madre Elena · 39000111001',
+      saluteNoteMediche: 'Nessuna patologia dichiarata.',
+      indirizzo: 'Via Roma 12, Arezzo',
+      certificatoMedico: 'Consegnato (valido 09/2027)',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Vencida',
+      noteFamiglia: 'Famiglia Rossi.',
+      passaportoSportivo: 'Consegnato in palestra',
+      certOk: true,
+      asdSemaforo: { tesseraOk: true, certOk: true, ammissioneOk: true }
+    },
+    {
+      id: 'AR-003',
+      cognomeNome: 'Bianchi Sofia',
+      nomeBreve: 'Sofia',
+      sede: "Paso Pa'Lante",
+      turno: 'PPL_JUNIOR + GSG_AGON',
+      grado: '4° Kup (Blu)',
+      stato: 'Attivo',
+      modalitaPagamento: 'Mensual',
+      dataDiNascita: '22/02/2013',
+      eta: 13,
+      codiceFiscale: 'BNCSFO13B62A390K',
+      cellulare: '39000111003',
+      contattoEmergenza: 'Padre Marco · 39000111004',
+      saluteNoteMediche: 'Allergia alle arachidi.',
+      indirizzo: 'Via Cavour 45, Arezzo',
+      certificatoMedico: 'Da rinnovare entro 15 gg',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Este mes',
+      noteFamiglia: 'Turno doppio agonisti.',
+      passaportoSportivo: 'Da consegnare in palestra',
+      certOk: false,
+      asdSemaforo: { tesseraOk: true, certOk: false, ammissioneOk: true }
+    },
+    {
+      id: 'AR-004',
+      cognomeNome: 'Conti Davide',
+      nomeBreve: 'Davide',
+      sede: "Paso Pa'Lante",
+      turno: 'PPL_ADULTI',
+      grado: '1° Dan',
+      stato: 'Attivo',
+      modalitaPagamento: 'Semestral',
+      dataDiNascita: '19/08/1995',
+      eta: 31,
+      codiceFiscale: 'CNTDVD95M19A390P',
+      cellulare: '39000111005',
+      contattoEmergenza: 'Compagna Giulia · 39000111006',
+      saluteNoteMediche: 'Nessuna nota.',
+      indirizzo: 'Via Crispi 8, Arezzo',
+      certificatoMedico: 'Consegnato (valido 05/2027)',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Al día',
+      noteFamiglia: 'Aiuto istruttore occasionale.',
+      passaportoSportivo: 'Consegnato in palestra',
+      certOk: true,
+      asdSemaforo: { tesseraOk: true, certOk: true, ammissioneOk: true }
+    },
+    {
+      id: 'AR-005',
+      cognomeNome: 'Moretti Chiara',
+      nomeBreve: 'Chiara',
+      sede: 'Panta Sport',
+      turno: 'PANTA_UNICO',
+      grado: '10° Kup (Bianca)',
+      stato: 'Attivo',
+      modalitaPagamento: 'Pack Base',
+      dataDiNascita: '10/01/2016',
+      eta: 10,
+      codiceFiscale: 'MRTCHR16A50A390Z',
+      cellulare: '39000111007',
+      contattoEmergenza: 'Padre Luca · 39000111007',
+      saluteNoteMediche: 'Celiachia (informazione generale).',
+      indirizzo: 'Via Guido Monaco 31, Arezzo',
+      certificatoMedico: 'Da consegnare entro 10 gg',
+      tesseramentoUisp: 'In attesa',
+      statoQuota: 'Al día',
+      noteFamiglia: 'Dobok ordinato taglia 140.',
+      passaportoSportivo: 'Pagato (in arrivo)',
+      certOk: false,
+      asdSemaforo: { tesseraOk: false, certOk: false, ammissioneOk: true }
+    },
+    {
+      id: 'AR-006',
+      cognomeNome: 'Ferrari Tommaso',
+      nomeBreve: 'Tommaso',
+      sede: 'Gold Star Gym',
+      turno: 'GSG_KIDS',
+      grado: '7° Kup (Gialla/Verde)',
+      stato: 'Attivo',
+      modalitaPagamento: 'Mensual',
+      dataDiNascita: '27/06/2015',
+      eta: 11,
+      codiceFiscale: 'FRRTMS15H27A390L',
+      cellulare: '39000111008',
+      contattoEmergenza: 'Madre Sara · 39000111008',
+      saluteNoteMediche: 'Nessuna.',
+      indirizzo: 'Viale Mecenate 19, Arezzo',
+      certificatoMedico: 'Consegnato (valido 11/2027)',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Vencida',
+      noteFamiglia: 'Paga in reception palestra.',
+      passaportoSportivo: 'Da richiedere',
+      certOk: true,
+      asdSemaforo: { tesseraOk: true, certOk: true, ammissioneOk: true }
+    },
+    {
+      id: 'AR-007',
+      cognomeNome: 'Esposito Martina',
+      nomeBreve: 'Martina',
+      sede: 'Gold Star Gym',
+      turno: 'GSG_ADULTI',
+      grado: '5° Kup (Verde/Blu)',
+      stato: 'Attivo',
+      modalitaPagamento: 'Trimestral',
+      dataDiNascita: '05/03/2001',
+      eta: 25,
+      codiceFiscale: 'SPSMTN01C45A390B',
+      cellulare: '39000111009',
+      contattoEmergenza: 'Madre Paola · 39000111010',
+      saluteNoteMediche: 'Pregressa distorsione caviglia dx.',
+      indirizzo: 'Via Margaritone 4, Arezzo',
+      certificatoMedico: 'Consegnato (valido 08/2027)',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Próximo mes',
+      noteFamiglia: '—',
+      passaportoSportivo: 'Consegnato in palestra',
+      certOk: true,
+      asdSemaforo: { tesseraOk: true, certOk: true, ammissioneOk: true }
+    },
+    {
+      id: 'AR-008',
+      cognomeNome: 'Galli Alessandro',
+      nomeBreve: 'Alessandro',
+      sede: "Paso Pa'Lante",
+      turno: 'PPL_KIDS',
+      grado: '9° Kup (Bianca/Gialla)',
+      stato: 'Attivo',
+      modalitaPagamento: 'Mensual',
+      dataDiNascita: '11/09/2018',
+      eta: 8,
+      codiceFiscale: 'GLLLSN18P11A390D',
+      cellulare: '39000111011',
+      contattoEmergenza: 'Padre Andrea · 39000111011',
+      saluteNoteMediche: 'Nessuna.',
+      indirizzo: 'Via Veneto 72, Arezzo',
+      certificatoMedico: 'Consegnato (valido 10/2027)',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Al día',
+      noteFamiglia: '—',
+      passaportoSportivo: 'In attesa verifica',
+      certOk: true,
+      asdSemaforo: { tesseraOk: true, certOk: true, ammissioneOk: false }
+    },
+    {
+      id: 'AR-009',
+      cognomeNome: 'Rinaldi Greta',
+      nomeBreve: 'Greta',
+      sede: 'Gold Star Gym',
+      turno: 'GSG_BABY',
+      grado: '10° Kup (Bianca)',
+      stato: 'Attivo',
+      modalitaPagamento: 'Mensual',
+      dataDiNascita: '02/12/2020',
+      eta: 6,
+      codiceFiscale: 'RNLGRT20T42A390M',
+      cellulare: '39000111012',
+      contattoEmergenza: 'Madre Laura · 39000111012',
+      saluteNoteMediche: 'Nessuna.',
+      indirizzo: 'Via Petrarca 3, Arezzo',
+      certificatoMedico: 'Esente 0-6 anni',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Al día',
+      noteFamiglia: '—',
+      passaportoSportivo: 'Da richiedere',
+      certOk: true,
+      asdSemaforo: { tesseraOk: true, certOk: true, ammissioneOk: true }
+    },
+    {
+      id: 'AR-010',
+      cognomeNome: 'Lombardi Niccolò',
+      nomeBreve: 'Niccolò',
+      sede: 'Panta Sport',
+      turno: 'PANTA_UNICO',
+      grado: '3° Kup (Blu/Rossa)',
+      stato: 'Attivo',
+      modalitaPagamento: 'Mensual',
+      dataDiNascita: '17/04/2012',
+      eta: 14,
+      codiceFiscale: 'LMBNCL12D17A390N',
+      cellulare: '39000111013',
+      contattoEmergenza: 'Padre Fabio · 39000111013',
+      saluteNoteMediche: 'Occhiali protettivi in combattimento.',
+      indirizzo: 'Via San Lorentino 18, Arezzo',
+      certificatoMedico: 'Consegnato (valido 06/2027)',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Este mes',
+      noteFamiglia: '—',
+      passaportoSportivo: 'Da rinnovare',
+      certOk: true,
+      asdSemaforo: { tesseraOk: true, certOk: true, ammissioneOk: true }
+    },
+    {
+      id: 'AR-011',
+      cognomeNome: 'Marini Giulia',
+      nomeBreve: 'Giulia',
+      sede: "Paso Pa'Lante",
+      turno: 'PPL_ADULTI',
+      grado: '2° Dan',
+      stato: 'Istruttrice',
+      modalitaPagamento: 'Esente',
+      dataDiNascita: '08/07/1998',
+      eta: 28,
+      codiceFiscale: 'MRNGLI98L48A390R',
+      cellulare: '39000111014',
+      contattoEmergenza: 'Famiglia Marini · 39000111015',
+      saluteNoteMediche: 'Nessuna.',
+      indirizzo: 'Via Trento 9, Arezzo',
+      certificatoMedico: 'Consegnato (agonistico)',
+      tesseramentoUisp: 'Attivo 2026/27',
+      statoQuota: 'Esente',
+      noteFamiglia: 'Istruttrice supporto corsi kids.',
+      passaportoSportivo: 'Consegnato in palestra',
+      certOk: true,
+      asdSemaforo: { tesseraOk: true, certOk: true, ammissioneOk: true }
+    },
+    {
+      id: 'AR-012',
+      cognomeNome: 'Fontana Edoardo',
+      nomeBreve: 'Edoardo',
+      sede: 'Gold Star Gym',
+      turno: 'GSG_KIDS',
+      grado: '8° Kup (Gialla)',
+      stato: 'Inattivo',
+      modalitaPagamento: 'Mensual',
+      dataDiNascita: '30/10/2015',
+      eta: 11,
+      codiceFiscale: 'FNTDRD15R30A390Q',
+      cellulare: '39000111016',
+      contattoEmergenza: 'Madre Silvia · 39000111016',
+      saluteNoteMediche: 'Nessuna.',
+      indirizzo: 'Via Chiarini 20, Arezzo',
+      certificatoMedico: 'Scaduto',
+      tesseramentoUisp: 'Scaduto',
+      statoQuota: 'Sospeso',
+      noteFamiglia: 'Pausa fino a gennaio.',
+      passaportoSportivo: 'Da consegnare in palestra',
+      certOk: false,
+      asdSemaforo: { tesseraOk: false, certOk: false, ammissioneOk: true }
+    }
+  ];
+
+  const cuotasAlumnos = [
+    { id: 'AR-001', alumno: 'Rossi Lorenzo', dojang: "Paso Pa'Lante", familia: 'Rossi', modalidad: 'Trimestral', cuotaMensual: 55, pagadoHasta: 'Dic 2026', proximoCobro: 'Ene 2027', estado: 'Activo' },
+    { id: 'AR-002', alumno: 'Rossi Matteo', dojang: "Paso Pa'Lante", familia: 'Rossi', modalidad: 'Trimestral', cuotaMensual: 50, pagadoHasta: 'Nov 2026', proximoCobro: 'Nov 2026', estado: 'Pendiente' },
+    { id: 'AR-003', alumno: 'Bianchi Sofia', dojang: "Paso Pa'Lante", familia: '—', modalidad: 'Mensual', cuotaMensual: 60, pagadoHasta: 'Nov 2026', proximoCobro: 'Dic 2026', estado: 'Activo' },
+    { id: 'AR-004', alumno: 'Conti Davide', dojang: "Paso Pa'Lante", familia: '—', modalidad: 'Semestral', cuotaMensual: 55, pagadoHasta: 'Feb 2027', proximoCobro: 'Mar 2027', estado: 'Activo' },
+    { id: 'AR-005', alumno: 'Moretti Chiara', dojang: 'Panta Sport', familia: '—', modalidad: 'Pack Base', cuotaMensual: 55, pagadoHasta: 'Dic 2026', proximoCobro: 'Ene 2027', estado: 'Activo' },
+    { id: 'AR-006', alumno: 'Ferrari Tommaso', dojang: 'Gold Star Gym', familia: '—', modalidad: 'Mensual', cuotaMensual: 55, pagadoHasta: 'Oct 2026', proximoCobro: 'Nov 2026', estado: 'Pendiente' },
+    { id: 'AR-007', alumno: 'Esposito Martina', dojang: 'Gold Star Gym', familia: '—', modalidad: 'Trimestral', cuotaMensual: 55, pagadoHasta: 'Dic 2026', proximoCobro: 'Ene 2027', estado: 'Activo' },
+    { id: 'AR-008', alumno: 'Galli Alessandro', dojang: "Paso Pa'Lante", familia: '—', modalidad: 'Mensual', cuotaMensual: 55, pagadoHasta: 'Dic 2026', proximoCobro: 'Mensual', estado: 'Activo' },
+    { id: 'AR-009', alumno: 'Rinaldi Greta', dojang: 'Gold Star Gym', familia: '—', modalidad: 'Mensual', cuotaMensual: 50, pagadoHasta: 'Dic 2026', proximoCobro: 'Ene 2027', estado: 'Activo' },
+    { id: 'AR-010', alumno: 'Lombardi Niccolò', dojang: 'Panta Sport', familia: '—', modalidad: 'Mensual', cuotaMensual: 55, pagadoHasta: 'Nov 2026', proximoCobro: 'Dic 2026', estado: 'Activo' }
+  ];
+
+  const planesActivos = [
+    {
+      codigo: 'PACK_BASE',
+      nombreIt: 'Pack Iniziale + Dobok + UISP',
+      tipo: 'Pack Iniziale',
+      sede: 'Tutte',
+      meses: 1,
+      incluyeDobok: true,
+      incluyePassaporto: true,
+      precioInd: 135,
+      precioFam2: 125,
+      precioFam3: 115,
+      parteCuota: 75,
+      parteDobok: 60
+    },
+    {
+      codigo: 'MENSILE',
+      nombreIt: 'Abbonamento Mensile',
+      tipo: 'Abbonamento',
+      sede: 'Tutte',
+      meses: 1,
+      incluyeDobok: false,
+      incluyePassaporto: false,
+      precioInd: 55,
+      precioFam2: 50,
+      precioFam3: 45,
+      parteCuota: 55,
+      parteDobok: 0
+    },
+    {
+      codigo: 'TRIMESTRALE',
+      nombreIt: 'Abbonamento Trimestrale (3 mesi)',
+      tipo: 'Abbonamento',
+      sede: 'Tutte',
+      meses: 3,
+      incluyeDobok: false,
+      incluyePassaporto: false,
+      precioInd: 150,
+      precioFam2: 135,
+      precioFam3: 120,
+      parteCuota: 150,
+      parteDobok: 0
+    },
+    {
+      codigo: 'SEMESTRALE',
+      nombreIt: 'Abbonamento Semestrale (6 mesi)',
+      tipo: 'Abbonamento',
+      sede: 'Tutte',
+      meses: 6,
+      incluyeDobok: false,
+      incluyePassaporto: false,
+      precioInd: 280,
+      precioFam2: 255,
+      precioFam3: 230,
+      parteCuota: 280,
+      parteDobok: 0
+    },
+    {
+      codigo: 'PASSAPORTO_UISP',
+      nombreIt: 'Tesseramento UISP / Passaporto',
+      tipo: 'Federativo',
+      sede: 'Tutte',
+      meses: 0,
+      incluyeDobok: false,
+      incluyePassaporto: true,
+      precioInd: 30,
+      precioFam2: 30,
+      precioFam3: 30,
+      parteCuota: 30,
+      parteDobok: 0
+    }
+  ];
+
+  const cuentas = {
+    'Cuenta ASD': 1420,
+    Efectivo: 385,
+    'Banco Personal': 610,
+    updatedAt: nowFormattedIt()
+  };
+
+  const compromisos = [
+    { cuenta: 'Fondo Examen Dic', saldo: 450, updatedAt: nowFormattedIt(), notas: 'Apartado certificados y cinturones' },
+    { cuenta: 'Alquiler Sala Dic', saldo: 320, updatedAt: nowFormattedIt(), notas: "Paso Pa'Lante" },
+    { cuenta: 'Stock Dobok Argentina', saldo: 180, updatedAt: nowFormattedIt(), notas: 'Pendiente cierre envío' }
+  ];
+
+  const movimientos = [
+    { row: 14, fecha: '05/12/2026 19:40', alumnoId: 'AR-004', alumno: 'Conti Davide', sede: "Paso Pa'Lante", tipo: 'ABBONAMENTO: Abbonamento Semestrale (6 mesi)', importe: 280, metodo: 'Bonifico', detalle: 'Cobertura hasta Feb 2027', mesCompetencia: 'Diciembre 2026' },
+    { row: 13, fecha: '04/12/2026 18:15', alumnoId: 'AR-005', alumno: 'Moretti Chiara', sede: 'Panta Sport', tipo: 'DOBOK: Pack Iniziale', importe: 60, metodo: 'Contanti', detalle: 'Dobok incluido en PACK_BASE', mesCompetencia: 'Diciembre 2026' },
+    { row: 12, fecha: '04/12/2026 18:15', alumnoId: 'AR-005', alumno: 'Moretti Chiara', sede: 'Panta Sport', tipo: 'ABBONAMENTO: Pack Iniziale (Cuota + UISP)', importe: 75, metodo: 'Contanti', detalle: 'Cobertura hasta Dic 2026', mesCompetencia: 'Diciembre 2026' },
+    { row: 11, fecha: '02/12/2026 20:10', alumnoId: 'CAJA', alumno: '—', sede: 'Arezzo', tipo: 'GASTO: Materiale didattico', importe: -45, metodo: 'Contanti', detalle: 'Coni e nastri allenamento', mesCompetencia: 'Diciembre 2026' }
+  ];
+
+  const pendingTrials = [
+    {
+      provaId: 'PRV-2026-014',
+      stato: 'Prenotata',
+      perChi: 'Minorenne',
+      nomeAllievo: 'De Luca Gabriele',
+      eta: '9',
+      fasciaEta: 'Bambini 7-10',
+      sedeScelta: "Paso Pa'Lante",
+      turnoOrario: 'Lun/Mer 17:30',
+      telefono: '39000222001',
+      genitoreTutore: 'Madre Francesca',
+      note: 'Prima esperienza arti marziali',
+      noteInterne: 'Confirmado por WhatsApp'
+    },
+    {
+      provaId: 'PRV-2026-015',
+      stato: 'Prenotata',
+      perChi: 'Minorenne',
+      nomeAllievo: 'Santoro Beatrice',
+      eta: '12',
+      fasciaEta: 'Ragazzi 11-14',
+      sedeScelta: 'Gold Star Gym',
+      turnoOrario: 'Mar/Gio 18:00',
+      telefono: '39000222002',
+      genitoreTutore: 'Padre Stefano',
+      note: 'Ha già fatto ginnastica',
+      noteInterne: ''
+    },
+    {
+      provaId: 'PRV-2026-016',
+      stato: 'Provato',
+      perChi: 'Maggiorenne',
+      nomeAllievo: 'Pellegrini Marco',
+      eta: '27',
+      fasciaEta: 'Adulti 15+',
+      sedeScelta: "Paso Pa'Lante",
+      turnoOrario: 'Lun/Mer 19:30',
+      telefono: '39000222003',
+      genitoreTutore: '',
+      note: 'Interessato a iscrizione gennaio',
+      noteInterne: 'Enviar link iscrizione_form'
+    }
+  ];
+
+  const presenze = [
+    { dateStr: '2026-12-02', groupId: 'PPL_JUNIOR', id: 'AR-002', name: 'Rossi Matteo', status: 'NO', note: '' },
+    { dateStr: '2026-12-04', groupId: 'PPL_JUNIOR', id: 'AR-002', name: 'Rossi Matteo', status: 'NO', note: '' },
+    { dateStr: '2026-12-02', groupId: 'PPL_JUNIOR', id: 'AR-003', name: 'Bianchi Sofia', status: 'SÍ', note: '' },
+    { dateStr: '2026-12-04', groupId: 'PPL_JUNIOR', id: 'AR-003', name: 'Bianchi Sofia', status: 'SÍ', note: '' },
+    { dateStr: '2026-12-03', groupId: 'GSG_KIDS', id: 'AR-006', name: 'Ferrari Tommaso', status: 'NO', note: '' },
+    { dateStr: '2026-12-05', groupId: 'GSG_KIDS', id: 'AR-006', name: 'Ferrari Tommaso', status: 'NO', note: '' },
+    { dateStr: today, groupId: 'PPL_KIDS', id: 'AR-001', name: 'Rossi Lorenzo', status: 'SÍ', note: '' }
+  ];
+
+  const examen = {
+    evento: {
+      fecha: '2026-12-19',
+      evento: 'Esame di Cintura — Dicembre 2026',
+      sede: "Paso Pa'Lante",
+      tarifaExamen: 50,
+      partePablo: 30,
+      parteChs: 20,
+      tarifaPassaporto: 30,
+      estado: 'Abierto',
+      gruppiOrari: '15:30 Bambini · 17:00 Ragazzi/Adulti',
+      scadenzaIscrizioni: '15/12/2026',
+      notePubbliche: 'Dobok pulito, cintura e protezioni.'
+    },
+    gastos: [
+      { row: 5, concepto: 'Alquiler salón examen', categoria: 'Salón', costo: 90, notas: "Paso Pa'Lante" },
+      { row: 6, concepto: 'Cinturones y diplomas', categoria: 'Material', costo: 65, notas: 'Stock + impresión' }
+    ],
+    candidatos: [
+      { idAlumno: 'AR-001', alumno: 'Rossi Lorenzo', sede: "Paso Pa'Lante", grupo: '15:30 Bambini', gradoActual: '8° Kup (Gialla)', gradoAspira: '7° Kup (Gialla/Verde)', planilla: 'SÍ', pagado: 'SÍ', passaporto: 'NO', total: 50, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'SÍ', hasDomanda: true, notas: '' },
+      { idAlumno: 'AR-002', alumno: 'Rossi Matteo', sede: "Paso Pa'Lante", grupo: '17:00 Ragazzi', gradoActual: '6° Kup (Verde)', gradoAspira: '5° Kup (Verde/Blu)', planilla: 'SÍ', pagado: 'NO', passaporto: 'NO', total: 50, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'NO', hasDomanda: true, notas: '' },
+      { idAlumno: 'AR-003', alumno: 'Bianchi Sofia', sede: "Paso Pa'Lante", grupo: '17:00 Ragazzi', gradoActual: '4° Kup (Blu)', gradoAspira: '3° Kup (Blu/Rossa)', planilla: 'SÍ', pagado: 'SÍ', passaporto: 'SÍ', total: 80, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'SÍ', hasDomanda: true, notas: '' },
+      { idAlumno: 'AR-006', alumno: 'Ferrari Tommaso', sede: 'Gold Star Gym', grupo: '15:30 Bambini', gradoActual: '7° Kup (Gialla/Verde)', gradoAspira: '6° Kup (Verde)', planilla: 'NO', pagado: 'NO', passaporto: 'SÍ', total: 80, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'NO', hasDomanda: false, notas: 'Falta enviar esame_form' },
+      { idAlumno: 'AR-008', alumno: 'Galli Alessandro', sede: "Paso Pa'Lante", grupo: '15:30 Bambini', gradoActual: '9° Kup (Bianca/Gialla)', gradoAspira: '8° Kup (Gialla)', planilla: 'SÍ', pagado: 'SÍ', passaporto: 'NO', total: 50, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'SÍ', hasDomanda: true, notas: '' }
+    ]
+  };
+
+  const stock = [
+    { row: 2, articulo: 'Dobok ITFU Taglia 130', categoria: 'Dobok', disponible: 2, inArrivo: 1, asignadoNota: '1 reservado AR-008', precio: 60 },
+    { row: 3, articulo: 'Dobok ITFU Taglia 140', categoria: 'Dobok', disponible: 0, inArrivo: 2, asignadoNota: '1 para AR-005', precio: 60 },
+    { row: 4, articulo: 'Dobok ITFU Taglia 170', categoria: 'Dobok', disponible: 1, inArrivo: 0, asignadoNota: '', precio: 65 },
+    { row: 5, articulo: 'Guantoni Semi-Contact M', categoria: 'Accessori', disponible: 3, inArrivo: 0, asignadoNota: '', precio: 35 },
+    { row: 6, articulo: 'Calzari / Piede L', categoria: 'Accessori', disponible: 2, inArrivo: 1, asignadoNota: '', precio: 35 },
+    { row: 7, articulo: 'Cintura Gialla 240cm', categoria: 'Cinture', disponible: 4, inArrivo: 0, asignadoNota: '', precio: 10 },
+    { row: 8, articulo: 'Cintura Verde 260cm', categoria: 'Cinture', disponible: 3, inArrivo: 0, asignadoNota: '', precio: 10 },
+    { row: 9, articulo: 'Maglietta CHS Nera M', categoria: 'Abbigliamento', disponible: 5, inArrivo: 0, asignadoNota: '', precio: 20 }
+  ];
+
+  const pedidosMaterial = [
+    {
+      pedidoId: 'MAT-2026-011',
+      timestamp: '2026-12-05T18:20:00',
+      stato: 'Solicitado',
+      allievo: 'Rossi Lorenzo',
+      sede: "Paso Pa'Lante",
+      telefono: '39000111001',
+      email: 'elena.demo@example.com',
+      resumenArticulos: 'Pack Protezioni Completas',
+      detalleTalles: 'Guantoni S · Calzari S · Paradenti',
+      quotaIndicativa: 85,
+      noteAllievo: 'Per esame dicembre',
+      noteInterne: ''
+    },
+    {
+      pedidoId: 'MAT-2026-012',
+      timestamp: '2026-12-06T10:15:00',
+      stato: 'Listo para entregar',
+      allievo: 'Bianchi Sofia',
+      sede: "Paso Pa'Lante",
+      telefono: '39000111003',
+      email: 'sofia.demo@example.com',
+      resumenArticulos: 'Maglietta CHS Nera (S)',
+      detalleTalles: 'Taglia S · Nero',
+      quotaIndicativa: 20,
+      noteAllievo: '',
+      noteInterne: 'Separada en bolso'
+    }
+  ];
+
+  return {
+    students,
+    cuotasAlumnos,
+    planesActivos,
+    cuentas,
+    compromisos,
+    movimientos,
+    pendingTrials,
+    presenze,
+    examen,
+    stock,
+    pedidosMaterial,
+    sessions: [],
+    processedReqs: {}
+  };
+}
+
+function getDb() {
+  let db = getDemoDbRaw();
+  if (!db) {
+    db = createInitialDb();
+    setDemoDbRaw(db);
+  } else if (!db.examen || !db.stock || !db.pedidosMaterial) {
+    const fresh = createInitialDb();
+    db.examen = db.examen || fresh.examen;
+    db.stock = db.stock || fresh.stock;
+    db.pedidosMaterial = db.pedidosMaterial || fresh.pedidosMaterial;
+    setDemoDbRaw(db);
+  }
+  return db;
+}
+
+function saveDb(db) {
+  setDemoDbRaw(db);
+}
+
+export function resetDemoDb() {
+  clearDemoDb();
+  return getDb();
+}
+
+function studentBelongsToGroup(student, groupId) {
+  const tokens = String(student.turno || '')
+    .split('+')
+    .map((s) => s.trim());
+  return tokens.includes(groupId);
+}
+
+function computeStreaks(db) {
+  const byStudent = {};
+  const ordered = [...db.presenze].sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+  for (const row of ordered) {
+    if (!row.id || row.id === 'PRUEBA') continue;
+    if (row.status === 'NO') {
+      byStudent[row.id] = (byStudent[row.id] || 0) + 1;
+    } else if (row.status === 'SÍ') {
+      byStudent[row.id] = 0;
+    }
+  }
+  return byStudent;
+}
+
+function computeMonthlyStats(db) {
+  const stats = {};
+  for (const row of db.presenze) {
+    if (!row.id || row.id === 'PRUEBA') continue;
+    if (!stats[row.id]) stats[row.id] = { present: 0, total: 0, pct: 100 };
+    stats[row.id].total += 1;
+    if (row.status === 'SÍ') stats[row.id].present += 1;
+  }
+  for (const id of Object.keys(stats)) {
+    const s = stats[id];
+    s.pct = s.total > 0 ? Math.round((s.present / s.total) * 100) : 100;
+  }
+  return stats;
+}
+
+function buildCuotasAlertas(db) {
+  const vencidos = [];
+  const esteMes = [];
+  const proximoMes = [];
+
+  const grupos = {};
+  for (const c of db.cuotasAlumnos) {
+    if (c.proximoCobro === 'Mensual' || c.estado === 'Inactivo') continue;
+    let diff = null;
+    if (c.proximoCobro === 'Nov 2026' || c.estado === 'Pendiente') diff = -1;
+    else if (c.proximoCobro === 'Dic 2026') diff = 0;
+    else if (c.proximoCobro === 'Ene 2027') diff = 1;
+    if (diff === null) continue;
+
+    const nombreGrupo = c.familia && c.familia !== '—' ? `Familia ${c.familia}` : c.alumno;
+    const key = `${nombreGrupo}|${c.proximoCobro}`;
+    if (!grupos[key]) {
+      grupos[key] = {
+        nombre: nombreGrupo,
+        dojang: c.dojang,
+        modalidad: c.modalidad,
+        cobro: c.proximoCobro,
+        diff,
+        alumnos: []
+      };
+    }
+    grupos[key].alumnos.push(String(c.alumno || '').split(' ')[0]);
+  }
+
+  for (const g of Object.values(grupos)) {
+    if (g.diff < 0) vencidos.push(g);
+    else if (g.diff === 0) esteMes.push(g);
+    else if (g.diff === 1) proximoMes.push(g);
+  }
+
+  return { vencidos, esteMes, proximoMes };
+}
+
+function totalDisponible(cuentas) {
+  return Number(cuentas['Cuenta ASD'] || 0) + Number(cuentas.Efectivo || 0) + Number(cuentas['Banco Personal'] || 0);
+}
+
+function computeExamenTotales(ex) {
+  const cands = ex?.candidatos || [];
+  const gastos = ex?.gastos || [];
+  const pagadosList = cands.filter((c) => c.pagado === 'SÍ');
+  const recaudado = pagadosList.reduce((acc, c) => acc + Number(c.total || 0), 0);
+  const totalGastos = gastos.reduce((acc, g) => acc + Number(g.costo || 0), 0);
+  return {
+    totalCandidatos: cands.length,
+    pagados: pagadosList.length,
+    pendientesPago: cands.length - pagadosList.length,
+    recaudado,
+    totalGastos,
+    neto: recaudado - totalGastos
+  };
+}
+
+function detectCuentaFromMetodo(metodo) {
+  if (metodo === 'Contanti') return 'Efectivo';
+  if (metodo === 'Conto ASD' || metodo === 'Bonifico') return 'Cuenta ASD';
+  if (metodo === 'Banco Personal') return 'Banco Personal';
+  return null; // "Recepción Gym" no suma a CAJA
+}
+
+function okResponse(action, reqId, data) {
+  return {
+    ok: true,
+    action,
+    reqId,
+    serverTime: new Date().toISOString(),
+    data
+  };
+}
+
+function errResponse(action, reqId, errorCode, error) {
+  return {
+    ok: false,
+    action,
+    reqId,
+    errorCode,
+    error
+  };
+}
+
+export function handleMockApi(action, payload = {}, reqId = '', token = '') {
+  const db = getDb();
+
+  if (action === 'PWA_LOGIN') {
+    const pin = String(payload?.pin || '').trim();
+    if (pin !== '1234') {
+      return errResponse(action, reqId, 'INVALID_PIN', 'PIN incorrecto (en Modo Demo es 1234).');
+    }
+    const newToken = 'demo-tok-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    db.sessions.push({ token: newToken, expiresAt });
+    saveDb(db);
+    return okResponse(action, reqId, { token: newToken, expiresAt });
+  }
+
+  const validSession = db.sessions.find((s) => s.token === token && new Date(s.expiresAt).getTime() > Date.now());
+  if (!validSession) {
+    return errResponse(action, reqId, 'AUTH_EXPIRED', 'Sesión expirada o inválida.');
+  }
+
+  if (action === 'PWA_LOGOUT') {
+    db.sessions = db.sessions.filter((s) => s.token !== token);
+    saveDb(db);
+    return okResponse(action, reqId, { revoked: true });
+  }
+
+  const writeActions = new Set([
+    'PWA_SAVE_ATTENDANCE',
+    'PWA_CAJA_MOVEMENT',
+    'PWA_CAJA_SET_EXACT',
+    'PWA_REGISTER_ABBONAMENTO',
+    'PWA_UPSERT_STUDENT',
+    'PWA_PROVA_UPDATE_STATUS',
+    'PWA_EXAM_UPDATE_CANDIDATE',
+    'PWA_EXAM_SAVE_EXPENSE',
+    'PWA_STOCK_UPDATE',
+    'PWA_MATERIAL_UPDATE_STATUS',
+    'PWA_CAJA_EDIT_MOVEMENT',
+    'PWA_CAJA_DELETE_MOVEMENT',
+    'PWA_EXAM_ADD_CANDIDATE'
+  ]);
+
+  if (writeActions.has(action) && reqId && db.processedReqs[reqId]) {
+    return db.processedReqs[reqId];
+  }
+
+  let res;
+
+  if (action === 'PWA_GET_ATTENDANCE') {
+    const serverDate = payload.dateStr || todayIsoRome();
+    const suggestedGroupId = suggestGroupId(serverDate);
+    const targetGroupId = payload.groupId || suggestedGroupId;
+    const streaks = computeStreaks(db);
+    const monthlyStats = computeMonthlyStats(db);
+
+    const rosterByGroup = {};
+    for (const g of ATTENDANCE_GROUPS) {
+      rosterByGroup[g.id] = db.students
+        .filter((s) => s.stato === 'Attivo' && studentBelongsToGroup(s, g.id))
+        .map((s) => ({
+          id: s.id,
+          name: s.cognomeNome,
+          nomeBreve: s.nomeBreve,
+          belt: s.grado,
+          turnoAmbiguo: String(s.turno || '').includes('+')
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    const cuotaAlertsByStudent = {};
+    for (const c of db.cuotasAlumnos) {
+      if (c.estado === 'Pendiente' || c.proximoCobro === 'Nov 2026') {
+        cuotaAlertsByStudent[c.id] = { status: c.estado, proximoCobro: c.proximoCobro, level: 'vencida' };
+      } else if (c.proximoCobro === 'Dic 2026') {
+        cuotaAlertsByStudent[c.id] = { status: c.estado, proximoCobro: c.proximoCobro, level: 'mes' };
+      }
+    }
+
+    const sessionRecords = db.presenze
+      .filter((r) => r.dateStr === serverDate && r.groupId === targetGroupId)
+      .map((r) => ({ id: r.id, name: r.name, status: r.status, note: r.note }));
+
+    res = okResponse(action, reqId, {
+      serverDate,
+      dateStr: serverDate,
+      groupId: targetGroupId,
+      suggestedGroupId,
+      groups: ATTENDANCE_GROUPS,
+      rosterByGroup,
+      sessionRecords,
+      streaks,
+      monthlyStats,
+      cuotaAlertsByStudent,
+      pendingTrials: db.pendingTrials
+        .filter((t) => t.stato === 'Prenotata')
+        .map((t) => ({
+          provaId: t.provaId,
+          nome: t.nomeAllievo,
+          sede: t.sedeScelta,
+          turno: t.turnoOrario,
+          groupId: t.sedeScelta === 'Gold Star Gym' ? 'GSG_KIDS' : 'PPL_KIDS',
+          telefono: t.telefono,
+          fasciaEta: t.fasciaEta
+        }))
+    });
+  } else if (action === 'PWA_SAVE_ATTENDANCE') {
+    const { dateStr, groupId, records = [], classNote = '' } = payload;
+    if (!dateStr || !groupId) {
+      return errResponse(action, reqId, 'VALIDATION_ERROR', 'Falta fecha o turno.');
+    }
+
+    db.presenze = db.presenze.filter((r) => !(r.dateStr === dateStr && r.groupId === groupId));
+    for (const rec of records) {
+      db.presenze.push({
+        dateStr,
+        groupId,
+        id: rec.id || 'PRUEBA',
+        name: rec.name,
+        status: rec.status,
+        note: rec.note || classNote || 'PWA Instructor'
+      });
+
+      if (rec.status === 'PRUEBA') {
+        const trial = db.pendingTrials.find(
+          (t) => t.stato === 'Prenotata' && t.nomeAllievo.toLowerCase() === String(rec.name || '').toLowerCase()
+        );
+        if (trial) trial.stato = 'Provato';
+      }
+    }
+
+    res = okResponse(action, reqId, {
+      savedCount: records.length,
+      dateStr,
+      groupId,
+      updatedStreaks: computeStreaks(db)
+    });
+  } else if (action === 'PWA_GET_CAJA') {
+    const limit = Number(payload.limitMovements || 40);
+    res = okResponse(action, reqId, {
+      cuentas: { ...db.cuentas },
+      totalDisponible: totalDisponible(db.cuentas),
+      compromisos: db.compromisos,
+      movimientos: db.movimientos.slice(0, limit),
+      planesActivos: db.planesActivos,
+      cuotasAlertas: buildCuotasAlertas(db),
+      cuotasAlumnos: db.cuotasAlumnos
+    });
+  } else if (action === 'PWA_CAJA_MOVEMENT') {
+    const { tipo, cuenta, monto, concepto, metodo, alumnoId = 'CAJA', sede = 'Arezzo', mesCompetencia = 'Diciembre 2026' } = payload;
+    const numericMonto = Math.abs(Number(monto || 0));
+    if (!numericMonto || !concepto || !cuenta) {
+      return errResponse(action, reqId, 'VALIDATION_ERROR', 'Completá monto, cuenta y concepto.');
+    }
+    const signedImporte = tipo === 'GASTO' ? -numericMonto : numericMonto;
+    db.cuentas[cuenta] = Number(db.cuentas[cuenta] || 0) + signedImporte;
+    db.cuentas.updatedAt = nowFormattedIt();
+
+    const student = db.students.find((s) => s.id === alumnoId);
+    const movement = {
+      row: db.movimientos.length + 12,
+      fecha: nowFormattedIt(),
+      alumnoId: alumnoId || 'CAJA',
+      alumno: student ? student.cognomeNome : '—',
+      sede,
+      tipo: `${tipo}: ${concepto}`,
+      importe: signedImporte,
+      metodo: metodo || cuenta,
+      detalle: concepto,
+      mesCompetencia
+    };
+    db.movimientos.unshift(movement);
+
+    res = okResponse(action, reqId, {
+      cuentas: { ...db.cuentas },
+      totalDisponible: totalDisponible(db.cuentas),
+      movement
+    });
+  } else if (action === 'PWA_CAJA_SET_EXACT') {
+    const { cuenta, saldoReal, nota = '' } = payload;
+    const realNum = Number(saldoReal);
+    if (!cuenta || Number.isNaN(realNum)) {
+      return errResponse(action, reqId, 'VALIDATION_ERROR', 'Cuenta o saldo inválido.');
+    }
+    const prev = Number(db.cuentas[cuenta] || 0);
+    const diff = realNum - prev;
+    db.cuentas[cuenta] = realNum;
+    db.cuentas.updatedAt = nowFormattedIt();
+
+    const movement = {
+      row: db.movimientos.length + 12,
+      fecha: nowFormattedIt(),
+      alumnoId: 'CAJA',
+      alumno: '—',
+      sede: 'Arezzo',
+      tipo: `AJUSTE ARQUEO: ${cuenta}`,
+      importe: diff,
+      metodo: cuenta,
+      detalle: nota || `Arqueo de ${prev}€ a ${realNum}€`,
+      mesCompetencia: 'Diciembre 2026'
+    };
+    db.movimientos.unshift(movement);
+
+    res = okResponse(action, reqId, {
+      cuentas: { ...db.cuentas },
+      totalDisponible: totalDisponible(db.cuentas),
+      movement
+    });
+  } else if (action === 'PWA_REGISTER_ABBONAMENTO') {
+    const { alumnoId, planCode, tier = 'ind', metodo, montoCustom, dobokSize = '', notas = '' } = payload;
+    const student = db.students.find((s) => s.id === alumnoId);
+    const plan = db.planesActivos.find((p) => p.codigo === planCode);
+    if (!student || !plan) {
+      return errResponse(action, reqId, 'NOT_FOUND', 'Alumno o plan no encontrado.');
+    }
+
+    const tierPrice =
+      tier === 'fam3' ? plan.precioFam3 : tier === 'fam2' ? plan.precioFam2 : plan.precioInd;
+    const total = montoCustom !== undefined && montoCustom !== '' ? Number(montoCustom) : tierPrice;
+
+    const dobokRegistered =
+      (plan.incluyeDobok === true || String(plan.incluyeDobok || '').toLowerCase().startsWith('s')) &&
+      Number(plan.parteDobok) > 0;
+    if (dobokRegistered) {
+      const parteDobok = Math.min(Number(plan.parteDobok), total);
+      const parteCuota = Math.max(0, total - parteDobok);
+      const sizeTxt = dobokSize ? `Talle ${dobokSize}` : 'Talle a definir';
+      db.movimientos.unshift({
+        row: db.movimientos.length + 12,
+        fecha: nowFormattedIt(),
+        alumnoId: student.id,
+        alumno: student.cognomeNome,
+        sede: student.sede,
+        tipo: `DOBOK: ${plan.nombreIt}`,
+        importe: parteDobok,
+        metodo,
+        detalle: `Stock In Arrivo +1 (${sizeTxt}) · ${notas || 'Pack'}`,
+        mesCompetencia: 'Diciembre 2026'
+      });
+      db.movimientos.unshift({
+        row: db.movimientos.length + 13,
+        fecha: nowFormattedIt(),
+        alumnoId: student.id,
+        alumno: student.cognomeNome,
+        sede: student.sede,
+        tipo: `ABBONAMENTO: ${plan.nombreIt} (Cuota)`,
+        importe: parteCuota,
+        metodo,
+        detalle: notas || 'Registro PWA',
+        mesCompetencia: 'Diciembre 2026'
+      });
+    } else {
+      db.movimientos.unshift({
+        row: db.movimientos.length + 12,
+        fecha: nowFormattedIt(),
+        alumnoId: student.id,
+        alumno: student.cognomeNome,
+        sede: student.sede,
+        tipo: `${plan.tipo === 'Federativo' ? 'FEDERATIVO' : 'ABBONAMENTO'}: ${plan.nombreIt}`,
+        importe: total,
+        metodo,
+        detalle: notas || 'Registro PWA',
+        mesCompetencia: 'Diciembre 2026'
+      });
+    }
+
+    const targetCuenta = detectCuentaFromMetodo(metodo);
+    if (targetCuenta) {
+      db.cuentas[targetCuenta] = Number(db.cuentas[targetCuenta] || 0) + total;
+      db.cuentas.updatedAt = nowFormattedIt();
+    }
+
+    let cuotaRow = db.cuotasAlumnos.find((c) => c.id === student.id);
+    if (plan.meses > 0 && plan.tipo !== 'Federativo') {
+      const nextLabel = plan.meses >= 6 ? 'Jun 2027' : plan.meses >= 3 ? 'Mar 2027' : 'Ene 2027';
+      const paidLabel = plan.meses >= 6 ? 'May 2027' : plan.meses >= 3 ? 'Feb 2027' : 'Dic 2026';
+      if (!cuotaRow) {
+        cuotaRow = {
+          id: student.id,
+          alumno: student.cognomeNome,
+          dojang: student.sede,
+          familia: '—',
+          modalidad: plan.nombreIt,
+          cuotaMensual: Math.round(total / plan.meses),
+          pagadoHasta: paidLabel,
+          proximoCobro: nextLabel,
+          estado: 'Activo'
+        };
+        db.cuotasAlumnos.push(cuotaRow);
+      } else {
+        cuotaRow.modalidad = plan.nombreIt;
+        cuotaRow.pagadoHasta = paidLabel;
+        cuotaRow.proximoCobro = nextLabel;
+        cuotaRow.estado = 'Activo';
+      }
+      student.statoQuota = 'Al día';
+    }
+
+    res = okResponse(action, reqId, {
+      cuentas: { ...db.cuentas },
+      totalDisponible: totalDisponible(db.cuentas),
+      cuotaRow,
+      dobokRegistered
+    });
+  } else if (action === 'PWA_GET_STUDENTS') {
+    const includeInactive = Boolean(payload.includeInactive);
+    const cuotaMap = Object.fromEntries(db.cuotasAlumnos.map((c) => [c.id, c]));
+
+    const list = db.students
+      .filter((s) => includeInactive || s.stato !== 'Inattivo')
+      .map((s) => {
+        const cuota = cuotaMap[s.id];
+        return {
+          id: s.id,
+          cognomeNome: s.cognomeNome,
+          nomeBreve: s.nomeBreve,
+          sede: s.sede,
+          turno: s.turno,
+          turnoAmbiguo: String(s.turno || '').includes('+'),
+          grado: s.grado,
+          stato: s.stato,
+          modalitaPagamento: s.modalitaPagamento,
+          cellulare: s.cellulare,
+          certificatoMedico: s.certificatoMedico,
+          certOk: s.certOk,
+          tesseramentoUisp: s.tesseramentoUisp,
+          passaportoSportivo: s.passaportoSportivo,
+          cuotaEstado: cuota?.estado || s.statoQuota,
+          cuotaProximoCobro: cuota?.proximoCobro || '—',
+          asdSemaforo:
+            s.asdSemaforo && s.asdSemaforo.tesseraOk && s.asdSemaforo.certOk && s.asdSemaforo.ammissioneOk
+              ? 'ok'
+              : s.asdSemaforo
+                ? 'pending'
+                : 'unknown'
+        };
+      });
+
+    res = okResponse(action, reqId, {
+      students: list,
+      pendingTrials: db.pendingTrials,
+      asdSemaforoCachedAt: new Date().toISOString()
+    });
+  } else if (action === 'PWA_GET_STUDENT_DETAIL') {
+    const s = db.students.find((item) => item.id === payload.id);
+    if (!s) {
+      return errResponse(action, reqId, 'NOT_FOUND', 'Alumno no encontrado.');
+    }
+    const cuota = db.cuotasAlumnos.find((c) => c.id === s.id) || null;
+    const streaks = computeStreaks(db);
+    const recentPresenze = db.presenze
+      .filter((p) => p.id === s.id)
+      .slice(-15)
+      .reverse()
+      .map((p) => ({
+        data: p.dateStr,
+        sede: s.sede,
+        turno: p.groupId,
+        presente: p.status,
+        note: p.note || ''
+      }));
+    const recentMovimenti = db.movimientos
+      .filter((m) => m.alumnoId === s.id)
+      .slice(0, 10);
+
+    const asdOk = s.asdSemaforo && s.asdSemaforo.tesseraOk && s.asdSemaforo.certOk && s.asdSemaforo.ammissioneOk;
+    res = okResponse(action, reqId, {
+      student: { ...s },
+      cuota,
+      absStreak: streaks[s.id] || 0,
+      recentPresenze,
+      recentMovimenti,
+      asdStatus: {
+        status: asdOk ? 'ok' : 'pending',
+        tesseraOk: Boolean(s.asdSemaforo?.tesseraOk),
+        certOk: Boolean(s.asdSemaforo?.certOk),
+        ammissioneOk: Boolean(s.asdSemaforo?.ammissioneOk),
+        motivo: asdOk ? '' : 'pendiente revisión',
+        certDriveUrl: '',
+        domandaPdfUrl: ''
+      }
+    });
+  } else if (action === 'PWA_UPSERT_STUDENT') {
+    const { mode, id, fields = {} } = payload;
+    if (!fields.cognomeNome || !fields.sede) {
+      return errResponse(action, reqId, 'VALIDATION_ERROR', 'Nombre y sede son obligatorios.');
+    }
+
+    let student;
+    if (mode === 'CREATE') {
+      const maxNum = db.students.reduce((acc, s) => {
+        const n = parseInt(String(s.id).replace('AR-', ''), 10);
+        return Number.isNaN(n) ? acc : Math.max(acc, n);
+      }, 0);
+      const newId = `AR-${String(maxNum + 1).padStart(3, '0')}`;
+      student = {
+        id: newId,
+        cognomeNome: fields.cognomeNome,
+        nomeBreve: fields.nomeBreve || fields.cognomeNome.split(' ')[0],
+        sede: fields.sede,
+        turno: fields.turno || 'PPL_KIDS',
+        grado: fields.grado || '10° Kup (Bianca)',
+        stato: fields.stato || 'Attivo',
+        modalitaPagamento: fields.modalitaPagamento || 'Mensual',
+        dataDiNascita: fields.dataDiNascita || '',
+        eta: fields.eta || '',
+        codiceFiscale: fields.codiceFiscale || '',
+        cellulare: fields.cellulare || '',
+        contattoEmergenza: fields.contattoEmergenza || '',
+        saluteNoteMediche: fields.saluteNoteMediche || '',
+        indirizzo: fields.indirizzo || '',
+        certificatoMedico: fields.certificatoMedico || 'Da consegnare',
+        tesseramentoUisp: fields.tesseramentoUisp || 'In attesa',
+        statoQuota: 'Nuovo iscritto',
+        noteFamiglia: fields.noteFamiglia || '',
+        passaportoSportivo: fields.passaportoSportivo || 'Da richiedere',
+        certOk: String(fields.certificatoMedico || '').toLowerCase().includes('consegnato') ||
+                String(fields.certificatoMedico || '').toLowerCase().includes('esente'),
+        asdSemaforo: { tesseraOk: false, certOk: false, ammissioneOk: false }
+      };
+      db.students.push(student);
+    } else {
+      student = db.students.find((s) => s.id === id);
+      if (!student) {
+        return errResponse(action, reqId, 'NOT_FOUND', 'Alumno no encontrado para actualizar.');
+      }
+      Object.assign(student, fields);
+      student.certOk =
+        String(student.certificatoMedico || '').toLowerCase().includes('consegnato') ||
+        String(student.certificatoMedico || '').toLowerCase().includes('esente');
+    }
+
+    res = okResponse(action, reqId, { student });
+  } else if (action === 'PWA_PROVA_UPDATE_STATUS') {
+    const { provaId, stato, noteInterne } = payload;
+    const prova = db.pendingTrials.find((p) => p.provaId === provaId);
+    if (!prova) {
+      return errResponse(action, reqId, 'NOT_FOUND', 'Prueba no encontrada.');
+    }
+    if (stato) prova.stato = stato;
+    if (noteInterne !== undefined) prova.noteInterne = noteInterne;
+    res = okResponse(action, reqId, { prova });
+  } else if (action === 'PWA_GET_EXAMEN') {
+    const ex = db.examen;
+    const totales = computeExamenTotales(ex);
+    res = okResponse(action, reqId, {
+      evento: ex.evento,
+      gastos: ex.gastos,
+      candidatos: ex.candidatos,
+      totales
+    });
+  } else if (action === 'PWA_EXAM_UPDATE_CANDIDATE') {
+    const { idAlumno, fields = {} } = payload;
+    const cand = db.examen.candidatos.find((c) => c.idAlumno === idAlumno);
+    if (!cand) {
+      return errResponse(action, reqId, 'NOT_FOUND', 'Candidato no encontrado.');
+    }
+    if (fields.firmaCartacea !== undefined && cand.hasDomanda === false) {
+      return errResponse(action, reqId, 'NOT_FOUND', 'No existe Domanda en ESAME_DOMANDE_PRIV para ' + idAlumno);
+    }
+    Object.assign(cand, fields);
+    cand.total =
+      Number(db.examen.evento.tarifaExamen || 50) +
+      (cand.passaporto === 'SÍ' ? Number(db.examen.evento.tarifaPassaporto || 30) : 0);
+    res = okResponse(action, reqId, {
+      candidato: { ...cand },
+      totales: computeExamenTotales(db.examen)
+    });
+  } else if (action === 'PWA_EXAM_SAVE_EXPENSE') {
+    const { mode, row, concepto, categoria = 'General', costo = 0, notas = '' } = payload;
+    if (mode === 'DELETE') {
+      db.examen.gastos = db.examen.gastos.filter((g) => Number(g.row) !== Number(row));
+    } else {
+      const numCosto = Math.abs(Number(costo || 0));
+      if (!concepto || !(numCosto > 0)) {
+        return errResponse(action, reqId, 'VALIDATION_ERROR', 'Concepto y costo son obligatorios.');
+      }
+      const nextRow = db.examen.gastos.reduce((acc, g) => Math.max(acc, Number(g.row) || 4), 4) + 1;
+      db.examen.gastos.push({ row: nextRow, concepto, categoria, costo: numCosto, notas });
+    }
+    res = okResponse(action, reqId, {
+      gastos: db.examen.gastos,
+      totales: computeExamenTotales(db.examen)
+    });
+  } else if (action === 'PWA_GET_STOCK') {
+    const includeArchived = Boolean(payload && payload.includeArchived);
+    const items = db.stock
+      .filter((item) => {
+        if (includeArchived) return true;
+        const n = String(item.asignadoNota || '').toLowerCase();
+        return !n.includes('consegnato') && !n.includes('uso personale') && !n.includes('tarifa');
+      })
+      .map((item) => ({ ...item, precio: item.precio !== undefined ? String(item.precio) : '' }));
+    res = okResponse(action, reqId, {
+      items,
+      pedidos: db.pedidosMaterial
+    });
+  } else if (action === 'PWA_STOCK_UPDATE') {
+    const { mode = 'UPDATE', row, articulo, categoria = 'Dobok', disponible = 0, inArrivo = 0, asignadoNota = '', precio = '' } = payload;
+    if (mode === 'CREATE') {
+      if (!articulo) return errResponse(action, reqId, 'VALIDATION_ERROR', 'Artículo obligatorio.');
+      const nextRow = db.stock.reduce((acc, s) => Math.max(acc, Number(s.row) || 1), 1) + 1;
+      const item = {
+        row: nextRow,
+        articulo,
+        categoria,
+        disponible: Math.max(0, Number(disponible || 0)),
+        inArrivo: Math.max(0, Number(inArrivo || 0)),
+        asignadoNota,
+        precio: precio !== undefined && precio !== null ? String(precio) : ''
+      };
+      db.stock.push(item);
+      res = okResponse(action, reqId, { item });
+    } else {
+      const item = db.stock.find((s) => Number(s.row) === Number(row));
+      if (!item) return errResponse(action, reqId, 'NOT_FOUND', 'Artículo no encontrado.');
+      if (payload.articulo !== undefined) item.articulo = payload.articulo;
+      if (payload.categoria !== undefined) item.categoria = payload.categoria;
+      if (payload.disponible !== undefined) item.disponible = Math.max(0, Number(payload.disponible));
+      if (payload.inArrivo !== undefined) item.inArrivo = Math.max(0, Number(payload.inArrivo));
+      if (payload.asignadoNota !== undefined) item.asignadoNota = payload.asignadoNota;
+      if (payload.precio !== undefined) item.precio = payload.precio === null ? '' : String(payload.precio);
+      res = okResponse(action, reqId, { item: { ...item, precio: String(item.precio ?? '') } });
+    }
+  } else if (action === 'PWA_MATERIAL_UPDATE_STATUS') {
+    const { pedidoId, stato, noteInterne } = payload;
+    const ped = db.pedidosMaterial.find((p) => p.pedidoId === pedidoId);
+    if (!ped) return errResponse(action, reqId, 'NOT_FOUND', 'Pedido no encontrado.');
+    if (stato) ped.stato = stato;
+    if (noteInterne !== undefined) ped.noteInterne = noteInterne;
+    res = okResponse(action, reqId, { pedido: ped });
+  } else if (action === 'PWA_GET_HOY') {
+    const serverDate = todayIsoRome();
+    const sugId = suggestGroupId(serverDate);
+    const sugGrp = ATTENDANCE_GROUPS.find((g) => g.id === sugId) || ATTENDANCE_GROUPS[0];
+    const cuo = buildCuotasAlertas(db);
+    const totEx = computeExamenTotales(db.examen);
+    res = okResponse(action, reqId, {
+      serverDate,
+      suggestedGroup: { id: sugGrp.id, label: sugGrp.label, sede: sugGrp.sede },
+      birthdaysToday: [
+        { id: 'AR-001', nome: 'Rossi Lorenzo', eta: 9, sede: "Paso Pa'Lante", cellulare: '39000111001' }
+      ],
+      calendarToday: [
+        { title: 'Clase Kids — Paso Pa\'Lante', start: '17:30', end: '18:30', location: "Paso Pa'Lante" },
+        { title: 'Clase Ragazzi — Paso Pa\'Lante', start: '18:30', end: '19:30', location: "Paso Pa'Lante" }
+      ],
+      cajaResumen: {
+        totalDisponible: totalDisponible(db.cuentas),
+        efectivo: Number(db.cuentas.Efectivo || 0),
+        banco: Number(db.cuentas['Banco Personal'] || 0),
+        asd: Number(db.cuentas['Cuenta ASD'] || 0)
+      },
+      cuotasCounts: {
+        vencidos: cuo.vencidos.length,
+        esteMes: cuo.esteMes.length,
+        proximoMes: cuo.proximoMes.length
+      },
+      pendingTrialsCount: db.pendingTrials.filter((t) => t.stato === 'Prenotata').length,
+      nextExamen: db.examen?.evento
+        ? {
+            fecha: db.examen.evento.fecha,
+            evento: db.examen.evento.evento,
+            sede: db.examen.evento.sede,
+            pagados: totEx.pagados,
+            totalCandidatos: totEx.totalCandidatos
+          }
+        : null
+    });
+  } else if (action === 'PWA_CAJA_EDIT_MOVEMENT') {
+    const { row, origFecha, origTipo, tipo, importe, metodo, detalle, adjustCaja = true } = payload;
+    const mov = db.movimientos.find((m) => Number(m.row) === Number(row));
+    if (!mov) return errResponse(action, reqId, 'NOT_FOUND', 'Movimiento no encontrado.');
+    if ((origFecha && mov.fecha !== origFecha) || (origTipo && mov.tipo !== origTipo)) {
+      return errResponse(action, reqId, 'CONFLICT', 'El movimiento cambió en la planilla. Actualizá primero.');
+    }
+    const oldImporte = Number(mov.importe || 0);
+    const oldCuenta = detectCuentaFromMetodo(mov.metodo);
+    if (adjustCaja && oldCuenta) {
+      db.cuentas[oldCuenta] = Number(db.cuentas[oldCuenta] || 0) - oldImporte;
+    }
+    if (tipo !== undefined) mov.tipo = tipo;
+    if (importe !== undefined) mov.importe = Number(importe);
+    if (metodo !== undefined) mov.metodo = metodo;
+    if (detalle !== undefined) mov.detalle = detalle;
+    const newCuenta = detectCuentaFromMetodo(mov.metodo);
+    if (adjustCaja && newCuenta) {
+      db.cuentas[newCuenta] = Number(db.cuentas[newCuenta] || 0) + Number(mov.importe || 0);
+      db.cuentas.updatedAt = nowFormattedIt();
+    }
+    res = okResponse(action, reqId, {
+      cuentas: { ...db.cuentas },
+      totalDisponible: totalDisponible(db.cuentas),
+      movement: { ...mov }
+    });
+  } else if (action === 'PWA_CAJA_DELETE_MOVEMENT') {
+    const { row, origFecha, origTipo, adjustCaja = true } = payload;
+    const idx = db.movimientos.findIndex((m) => Number(m.row) === Number(row));
+    if (idx === -1) return errResponse(action, reqId, 'NOT_FOUND', 'Movimiento no encontrado.');
+    const mov = db.movimientos[idx];
+    if ((origFecha && mov.fecha !== origFecha) || (origTipo && mov.tipo !== origTipo)) {
+      return errResponse(action, reqId, 'CONFLICT', 'El movimiento cambió en la planilla.');
+    }
+    if (adjustCaja) {
+      const acc = detectCuentaFromMetodo(mov.metodo);
+      if (acc) {
+        db.cuentas[acc] = Number(db.cuentas[acc] || 0) - Number(mov.importe || 0);
+        db.cuentas.updatedAt = nowFormattedIt();
+      }
+    }
+    db.movimientos.splice(idx, 1);
+    res = okResponse(action, reqId, {
+      cuentas: { ...db.cuentas },
+      totalDisponible: totalDisponible(db.cuentas),
+      deletedRow: Number(row)
+    });
+  } else if (action === 'PWA_EXAM_ADD_CANDIDATE') {
+    const { idAlumno, grupo, gradoAspira } = payload;
+    const st = db.students.find((s) => s.id === idAlumno);
+    if (!st) return errResponse(action, reqId, 'NOT_FOUND', 'Alumno no encontrado.');
+    if (db.examen.candidatos.some((c) => c.idAlumno === idAlumno)) {
+      return errResponse(action, reqId, 'ALREADY_EXISTS', 'El alumno ya está inscripto en el examen.');
+    }
+    let resolvedPassaporto;
+    if (payload.passaporto === undefined || payload.passaporto === null || payload.passaporto === '') {
+      resolvedPassaporto = String(st.passaportoSportivo || '').toLowerCase().includes('richiedere') ? 'SÍ' : 'NO';
+    } else if (typeof payload.passaporto === 'boolean') {
+      resolvedPassaporto = payload.passaporto ? 'SÍ' : 'NO';
+    } else {
+      const s = String(payload.passaporto).trim().toUpperCase();
+      resolvedPassaporto = s === 'SÍ' || s === 'SI' || s === 'TRUE' || s === '1' ? 'SÍ' : 'NO';
+    }
+    const turnoLow = String(st.turno || '').toLowerCase();
+    const resolvedGrupo =
+      String(grupo || '').trim() ||
+      (turnoLow.includes('kid') || turnoLow.includes('cadett') ? '1° Grupo (19:30)' : '2° Grupo (20:30)');
+    const total =
+      Number(db.examen.evento.tarifaExamen || 50) +
+      (resolvedPassaporto === 'SÍ' ? Number(db.examen.evento.tarifaPassaporto || 30) : 0);
+    const candidato = {
+      idAlumno: st.id,
+      alumno: st.cognomeNome,
+      sede: st.sede,
+      grupo: resolvedGrupo,
+      gradoActual: st.grado,
+      gradoAspira: gradoAspira || 'Siguiente grado',
+      planilla: 'NO',
+      pagado: 'NO',
+      passaporto: resolvedPassaporto,
+      total,
+      seguroUisp: 'OK',
+      aprobado: 'Pendiente',
+      firmaCartacea: 'NO',
+      hasDomanda: false,
+      notas: ''
+    };
+    db.examen.candidatos.push(candidato);
+    res = okResponse(action, reqId, {
+      candidato,
+      totales: computeExamenTotales(db.examen)
+    });
+  } else {
+    return errResponse(action, reqId, 'UNKNOWN_ACTION', `Acción no soportada: ${action}`);
+  }
+
+  if (writeActions.has(action) && reqId) {
+    db.processedReqs[reqId] = res;
+    const keys = Object.keys(db.processedReqs);
+    if (keys.length > 100) {
+      delete db.processedReqs[keys[0]];
+    }
+  }
+
+  saveDb(db);
+  return res;
+}
