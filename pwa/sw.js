@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chs-instructor-pwa-v10c';
+const CACHE_NAME = 'chs-instructor-pwa-v11';
 
 const APP_SHELL = [
   './',

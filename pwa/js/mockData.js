@@ -458,6 +458,7 @@ function createInitialDb() {
   const pendingTrials = [
     {
       provaId: 'PRV-2026-014',
+      timestamp: `${today}T11:20:00`,
       stato: 'Prenotata',
       perChi: 'Minorenne',
       nomeAllievo: 'De Luca Gabriele',
@@ -472,6 +473,7 @@ function createInitialDb() {
     },
     {
       provaId: 'PRV-2026-015',
+      timestamp: `${today}T14:05:00`,
       stato: 'Prenotata',
       perChi: 'Minorenne',
       nomeAllievo: 'Santoro Beatrice',
@@ -486,6 +488,7 @@ function createInitialDb() {
     },
     {
       provaId: 'PRV-2026-016',
+      timestamp: '2026-12-04T18:30:00',
       stato: 'Provato',
       perChi: 'Maggiorenne',
       nomeAllievo: 'Pellegrini Marco',
@@ -497,6 +500,51 @@ function createInitialDb() {
       genitoreTutore: '',
       note: 'Interessato a iscrizione gennaio',
       noteInterne: 'Enviar link iscrizione_form'
+    },
+    {
+      provaId: 'PRV-2026-013',
+      timestamp: '2026-12-03T17:10:00',
+      stato: 'Iscritto ✅',
+      perChi: 'Minorenne',
+      nomeAllievo: 'Ferri Giulia',
+      eta: '8',
+      fasciaEta: 'Bambini 7-10',
+      sedeScelta: 'Panta Sport',
+      turnoOrario: 'Mar/Gio 17:30',
+      telefono: '39000222004',
+      genitoreTutore: 'Madre Chiara',
+      note: 'Open Day dicembre',
+      noteInterne: 'Inscripta con Pack Base'
+    },
+    {
+      provaId: 'PRV-2026-012',
+      timestamp: '2026-12-01T16:40:00',
+      stato: 'Iscritto ✅',
+      perChi: 'Minorenne',
+      nomeAllievo: 'Marino Edoardo',
+      eta: '10',
+      fasciaEta: 'Bambini 7-10',
+      sedeScelta: 'Gold Star Gym',
+      turnoOrario: 'Lun/Mer 17:00',
+      telefono: '39000222005',
+      genitoreTutore: 'Padre Luca',
+      note: 'Vio volante en zona Saione',
+      noteInterne: 'Inscripto Mensile'
+    },
+    {
+      provaId: 'PRV-2026-011',
+      timestamp: '2026-11-29T10:50:00',
+      stato: 'Provato',
+      perChi: 'Maggiorenne',
+      nomeAllievo: 'Serra Matteo',
+      eta: '22',
+      fasciaEta: 'Adulti 15+',
+      sedeScelta: 'Gold Star Gym',
+      turnoOrario: 'Mar/Gio 19:30',
+      telefono: '39000222006',
+      genitoreTutore: '',
+      note: 'Vio afiche cercano gimnasio',
+      noteInterne: 'Pendiente confirmar horario'
     }
   ];
 
@@ -735,6 +783,31 @@ function createInitialDb() {
         { lat: 43.4598, lng: 11.8768, nota: 'Parque Giotto', volantes: 55, afiches: 2 }
       ],
       syncStatus: 'synced'
+    },
+    {
+      id: 'VOL-DEMO-03',
+      fecha: '2026-11-28',
+      inicio: '2026-11-28T15:40:00',
+      fin: '2026-11-28T16:25:00',
+      duracionMin: 45,
+      distanciaKm: 1.9,
+      volantes: 120,
+      afiches: 5,
+      tipoObjetivo: 'escuela',
+      objetivo: 'Gold Star Gym',
+      zona: 'Saione / Viale Mecenate',
+      notas: 'Comercios y paradas de bus cerca del gym.',
+      puntos: [
+        [43.4675, 11.8705],
+        [43.4682, 11.8719],
+        [43.4691, 11.8732],
+        [43.4684, 11.8746],
+        [43.4671, 11.8731]
+      ],
+      pines: [
+        { lat: 43.4682, lng: 11.8719, nota: 'Via Fiorentina', volantes: 70, afiches: 3 }
+      ],
+      syncStatus: 'synced'
     }
   ];
 
@@ -954,6 +1027,8 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     'PWA_CAJA_EDIT_MOVEMENT',
     'PWA_CAJA_DELETE_MOVEMENT',
     'PWA_EXAM_ADD_CANDIDATE',
+    'PWA_EXAM_UPDATE_CONFIG',
+    'PWA_EXAM_CLOSE_AND_PROMOTE',
     'PWA_AI_EXECUTE',
     'PWA_VOLANTEO_SAVE'
   ]);
@@ -1691,6 +1766,173 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     res = okResponse(action, reqId, {
       route: savedRoute,
       totalRoutes: db.volanteo.length
+    });
+  } else if (action === 'PWA_EXAM_UPDATE_CONFIG') {
+    const allowed = ['fecha', 'evento', 'sede', 'tarifaExamen', 'tarifaPassaporto', 'estado', 'gruppiOrari', 'scadenzaIscrizioni', 'notePubbliche'];
+    for (const k of allowed) {
+      if (payload[k] !== undefined) {
+        db.examen.evento[k] = k === 'tarifaExamen' || k === 'tarifaPassaporto' ? Number(payload[k] || 0) : String(payload[k]);
+      }
+    }
+    const tEx = Number(db.examen.evento.tarifaExamen ?? 50);
+    const tPass = Number(db.examen.evento.tarifaPassaporto ?? 30);
+    for (const c of db.examen.candidatos) {
+      c.total = tEx + (c.passaporto === 'SÍ' ? tPass : 0);
+    }
+    res = okResponse(action, reqId, {
+      evento: { ...db.examen.evento },
+      totales: computeExamenTotales(db.examen)
+    });
+  } else if (action === 'PWA_EXAM_CLOSE_AND_PROMOTE') {
+    if (payload.confirm !== true) {
+      return errResponse(action, reqId, 'VALIDATION_ERROR', 'Confirmación explícita requerida para cerrar el examen.');
+    }
+    if (db.examen.evento.estado === 'Cerrado') {
+      return errResponse(action, reqId, 'CONFLICT', 'El examen ya se encuentra Cerrado.');
+    }
+    const promotedList = [];
+    const stockUpdated = [];
+    for (const cand of db.examen.candidatos) {
+      if (cand.aprobado !== 'SÍ') continue;
+      const stu = db.students.find((s) => s.id === cand.idAlumno);
+      const prev = stu ? stu.grado : cand.gradoActual;
+      if (stu) stu.grado = cand.gradoAspira;
+      promotedList.push({
+        idAlumno: cand.idAlumno,
+        alumno: cand.alumno,
+        fromGrado: prev,
+        toGrado: cand.gradoAspira
+      });
+      const colorToken = String(cand.gradoAspira || '').match(/\(([^)]+)\)/)?.[1]?.split('/')[0]?.trim().toLowerCase() || '';
+      if (colorToken) {
+        const beltItem = db.stock.find(
+          (it) => String(it.categoria || '').toLowerCase() === 'cinture' &&
+            String(it.articulo || '').toLowerCase().includes(colorToken) &&
+            Number(it.disponible || 0) > 0
+        );
+        if (beltItem) {
+          beltItem.disponible = Math.max(0, Number(beltItem.disponible) - 1);
+          stockUpdated.push(beltItem.articulo);
+        }
+      }
+    }
+    db.examen.evento.estado = 'Cerrado';
+    res = okResponse(action, reqId, {
+      promotedCount: promotedList.length,
+      promotedList,
+      stockUpdated,
+      evento: { ...db.examen.evento },
+      totales: computeExamenTotales(db.examen)
+    });
+  } else if (action === 'PWA_GET_VOLANTEO_ANALYTICS') {
+    const windowDays = Math.max(1, Math.min(90, Number(payload.windowDays || 14)));
+    const rList = db.volanteo || [];
+    const tList = db.pendingTrials || [];
+    const parseMs = (raw) => {
+      const m = String(raw || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+      return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+    };
+    const normSede = (raw) => {
+      const s = String(raw || '').toLowerCase();
+      if (s.includes('panta')) return 'Panta Sport';
+      if (s.includes('gold')) return 'Gold Star Gym';
+      if (s.includes('paso')) return "Paso Pa'Lante";
+      return 'Eventos / Otras';
+    };
+    const clsTrial = (st) => {
+      const s = String(st || '').toLowerCase();
+      if (s.includes('iscritt')) return 'iscritto';
+      if (s.includes('provat')) return 'provato';
+      return 'prenotata';
+    };
+
+    const baseSedes = ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym'];
+    const sedeMap = new Map(
+      baseSedes.map((sede) => [sede, { sede, routes: 0, volantes: 0, afiches: 0, trials: 0, provati: 0, iscritti: 0 }])
+    );
+    const getBucket = (sede) => {
+      if (!sedeMap.has(sede)) sedeMap.set(sede, { sede, routes: 0, volantes: 0, afiches: 0, trials: 0, provati: 0, iscritti: 0 });
+      return sedeMap.get(sede);
+    };
+
+    let totalVolantes = 0;
+    let totalAfiches = 0;
+    let totalKm = 0;
+    for (const r of rList) {
+      totalVolantes += Number(r.volantes || 0);
+      totalAfiches += Number(r.afiches || 0);
+      totalKm += Number(r.distanciaKm || 0);
+      const key = r.tipoObjetivo === 'evento' || r.objetivo === 'Todas las sedes' ? 'Eventos / Otras' : normSede(r.objetivo);
+      const b = getBucket(key);
+      b.routes += 1;
+      b.volantes += Number(r.volantes || 0);
+      b.afiches += Number(r.afiches || 0);
+    }
+
+    let prenotate = 0;
+    let provati = 0;
+    let iscritti = 0;
+    for (const t of tList) {
+      const c = clsTrial(t.stato);
+      if (c === 'iscritto') iscritti += 1;
+      else if (c === 'provato') provati += 1;
+      else prenotate += 1;
+      const b = getBucket(normSede(t.sedeScelta));
+      b.trials += 1;
+      if (c === 'provato') b.provati += 1;
+      if (c === 'iscritto') b.iscritti += 1;
+    }
+
+    const totalTrials = tList.length;
+    const dayMs = 86400000;
+    const routeImpact = [...rList]
+      .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')))
+      .slice(0, 10)
+      .map((r) => {
+        const rMs = parseMs(r.fecha || r.inicio);
+        const isGlobal = r.tipoObjetivo === 'evento' || r.objetivo === 'Todas las sedes';
+        const rSede = normSede(r.objetivo);
+        let trialsInWindow = 0;
+        let iscrittiInWindow = 0;
+        if (rMs !== null) {
+          const endMs = rMs + windowDays * dayMs;
+          for (const t of tList) {
+            const tMs = parseMs(t.timestamp);
+            if (tMs === null || tMs < rMs || tMs > endMs) continue;
+            if (!isGlobal && normSede(t.sedeScelta) !== rSede) continue;
+            trialsInWindow += 1;
+            if (clsTrial(t.stato) === 'iscritto') iscrittiInWindow += 1;
+          }
+        }
+        return {
+          id: r.id,
+          fecha: r.fecha,
+          objetivo: r.objetivo,
+          zona: r.zona || '',
+          volantes: Number(r.volantes || 0),
+          afiches: Number(r.afiches || 0),
+          trialsInWindow,
+          iscrittiInWindow
+        };
+      });
+
+    res = okResponse(action, reqId, {
+      windowDays,
+      summary: {
+        totalRoutes: rList.length,
+        totalVolantes,
+        totalAfiches,
+        totalKm: Math.round(totalKm * 100) / 100,
+        totalTrials,
+        prenotate,
+        provati,
+        iscritti,
+        volantesPorPrueba: totalTrials > 0 ? Math.round((totalVolantes / totalTrials) * 10) / 10 : null,
+        conversionPct: totalTrials > 0 ? Math.round((iscritti / totalTrials) * 100) : 0
+      },
+      bySede: [...sedeMap.values()].filter((s) => baseSedes.includes(s.sede) || s.routes > 0 || s.trials > 0),
+      routeImpact,
+      updatedAt: nowFormattedIt()
     });
   } else {
     return errResponse(action, reqId, 'UNKNOWN_ACTION', `Acción no soportada: ${action}`);

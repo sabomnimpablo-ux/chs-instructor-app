@@ -162,12 +162,158 @@ function latLngToWorld(lat, lng, zoom) {
   return [x, y];
 }
 
+function parseDateOnlyMs(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+  }
+  const itMatch = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (itMatch) {
+    return Date.UTC(Number(itMatch[3]), Number(itMatch[2]) - 1, Number(itMatch[1]));
+  }
+  const parsed = Date.parse(s);
+  if (!Number.isFinite(parsed)) return null;
+  const d = new Date(parsed);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
+
+function normalizeSedeImpact(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (s.includes('panta')) return 'Panta Sport';
+  if (s.includes('gold')) return 'Gold Star Gym';
+  if (s.includes('paso')) return "Paso Pa'Lante";
+  return 'Eventos / Otras';
+}
+
+function classifyTrialStatus(statoRaw) {
+  const s = String(statoRaw || '').toLowerCase();
+  if (s.includes('iscritt')) return 'iscritto';
+  if (s.includes('provat')) return 'provato';
+  return 'prenotata';
+}
+
+function computeLocalVolanteoAnalytics(routeList, trialsList, windowDays = 14) {
+  const routesSafe = Array.isArray(routeList) ? routeList : [];
+  const trialsSafe = Array.isArray(trialsList) ? trialsList : [];
+
+  const totalRoutes = routesSafe.length;
+  const totalVolantes = routesSafe.reduce((s, r) => s + Number(r.volantes || 0), 0);
+  const totalAfiches = routesSafe.reduce((s, r) => s + Number(r.afiches || 0), 0);
+  const totalKm = Math.round(routesSafe.reduce((s, r) => s + Number(r.distanciaKm || 0), 0) * 100) / 100;
+
+  let prenotate = 0;
+  let provati = 0;
+  let iscritti = 0;
+  const sedeMap = new Map();
+  const baseSedes = ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym'];
+  for (const sede of baseSedes) {
+    sedeMap.set(sede, { sede, routes: 0, volantes: 0, afiches: 0, trials: 0, provati: 0, iscritti: 0 });
+  }
+  const ensureSede = (name) => {
+    if (!sedeMap.has(name)) {
+      sedeMap.set(name, { sede: name, routes: 0, volantes: 0, afiches: 0, trials: 0, provati: 0, iscritti: 0 });
+    }
+    return sedeMap.get(name);
+  };
+
+  for (const r of routesSafe) {
+    const sedeKey =
+      r.tipoObjetivo === 'evento' || r.objetivo === 'Todas las sedes'
+        ? 'Eventos / Otras'
+        : normalizeSedeImpact(r.objetivo);
+    const bucket = ensureSede(sedeKey);
+    bucket.routes += 1;
+    bucket.volantes += Number(r.volantes || 0);
+    bucket.afiches += Number(r.afiches || 0);
+  }
+
+  for (const t of trialsSafe) {
+    const cls = classifyTrialStatus(t.stato);
+    if (cls === 'iscritto') iscritti += 1;
+    else if (cls === 'provato') provati += 1;
+    else prenotate += 1;
+
+    const sedeKey = normalizeSedeImpact(t.sedeScelta || t.sede);
+    const bucket = ensureSede(sedeKey);
+    bucket.trials += 1;
+    if (cls === 'provato') bucket.provati += 1;
+    if (cls === 'iscritto') bucket.iscritti += 1;
+  }
+
+  const totalTrials = trialsSafe.length;
+  const volantesPorPrueba = totalTrials > 0 ? Math.round((totalVolantes / totalTrials) * 10) / 10 : null;
+  const conversionPct = totalTrials > 0 ? Math.round((iscritti / totalTrials) * 100) : 0;
+
+  const dayMs = 86400000;
+  const sortedRoutes = [...routesSafe].sort((a, b) =>
+    String(b.fecha || b.inicio || '').localeCompare(String(a.fecha || a.inicio || ''))
+  );
+
+  const routeImpact = sortedRoutes.slice(0, 10).map((r) => {
+    const rMs = parseDateOnlyMs(r.fecha || r.inicio);
+    const isGlobal = r.tipoObjetivo === 'evento' || r.objetivo === 'Todas las sedes';
+    const rSede = normalizeSedeImpact(r.objetivo);
+    let trialsInWindow = 0;
+    let iscrittiInWindow = 0;
+
+    if (rMs !== null) {
+      const endMs = rMs + windowDays * dayMs;
+      for (const t of trialsSafe) {
+        const tMs = parseDateOnlyMs(t.timestamp || t.fecha || t.data);
+        if (tMs === null || tMs < rMs || tMs > endMs) continue;
+        if (!isGlobal && normalizeSedeImpact(t.sedeScelta || t.sede) !== rSede) continue;
+        trialsInWindow += 1;
+        if (classifyTrialStatus(t.stato) === 'iscritto') iscrittiInWindow += 1;
+      }
+    }
+
+    return {
+      id: r.id,
+      fecha: r.fecha || '',
+      objetivo: r.objetivo || 'Campaña',
+      zona: r.zona || '',
+      volantes: Number(r.volantes || 0),
+      afiches: Number(r.afiches || 0),
+      trialsInWindow,
+      iscrittiInWindow
+    };
+  });
+
+  const bySede = [...sedeMap.values()].filter(
+    (s) => baseSedes.includes(s.sede) || s.routes > 0 || s.trials > 0
+  );
+
+  return {
+    windowDays,
+    summary: {
+      totalRoutes,
+      totalVolantes,
+      totalAfiches,
+      totalKm,
+      totalTrials,
+      prenotate,
+      provati,
+      iscritti,
+      volantesPorPrueba,
+      conversionPct
+    },
+    bySede,
+    routeImpact,
+    updatedAt: new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })
+  };
+}
+
 export async function renderVolanteoView(container, ctx) {
   let subTab = 'grabar';
   let filterCamp = 'all';
   let routes = getVolanteoRoutes();
   let selectedRouteId = routes[0]?.id || null;
   let showAllStreets = true;
+  let analytics = getModuleCache('volanteo_analytics')?.data || null;
+  let analyticsNotice = '';
+  let analyticsLoading = false;
   let destroyed = false;
 
   const savedDraft = getVolanteoDraft();
@@ -879,6 +1025,128 @@ export async function renderVolanteoView(container, ctx) {
     });
   }
 
+  function renderImpactoHtml() {
+    if (analyticsLoading && !analytics) {
+      return `<div class="card"><div class="loading-state">Calculando impacto Volanteo vs Clases de Prueba...</div></div>`;
+    }
+    const model =
+      analytics ||
+      computeLocalVolanteoAnalytics(routes, getModuleCache('students')?.data?.pendingTrials || [], 14);
+    const sum = model.summary || {};
+    const bySede = Array.isArray(model.bySede) ? model.bySede : [];
+    const routeImpact = Array.isArray(model.routeImpact) ? model.routeImpact : [];
+    const winDays = Number(model.windowDays || 14);
+    const maxVol = Math.max(1, ...bySede.map((s) => Number(s.volantes || 0)));
+    const maxTrials = Math.max(1, ...bySede.map((s) => Number(s.trials || 0)));
+
+    return `
+      ${analyticsNotice ? `<div class="alert-box alert-blue" style="margin-bottom:12px;">${esc(analyticsNotice)}</div>` : ''}
+
+      <div class="card dobok-accent">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <h3 class="card-title">Embudo Volanteo → Pruebas</h3>
+            <p class="card-sub">${Number(sum.totalRoutes || 0)} rutas · ${Number(sum.totalKm || 0).toFixed(1)} km${model.updatedAt ? ` · Act. ${esc(model.updatedAt)}` : ''}</p>
+          </div>
+          <button type="button" id="vol-refresh-impact-btn" class="btn btn-outline btn-sm" ${analyticsLoading ? 'disabled' : ''}>
+            ${analyticsLoading ? '...' : 'Actualizar'}
+          </button>
+        </div>
+
+        <div class="kv-grid">
+          <div class="kv-item">
+            <small>Volantes / Afiches</small>
+            <strong>${Number(sum.totalVolantes || 0)} vol · ${Number(sum.totalAfiches || 0)} af</strong>
+          </div>
+          <div class="kv-item">
+            <small>Pruebas registradas</small>
+            <strong>${Number(sum.totalTrials || 0)} (${Number(sum.prenotate || 0)}/${Number(sum.provati || 0)}/${Number(sum.iscritti || 0)})</strong>
+          </div>
+          <div class="kv-item">
+            <small>Eficiencia</small>
+            <strong>${sum.volantesPorPrueba !== null && sum.volantesPorPrueba !== undefined ? `${sum.volantesPorPrueba} vol/prueba` : '—'}</strong>
+          </div>
+          <div class="kv-item">
+            <small>Conversión a Inscripto</small>
+            <strong>${Number(sum.conversionPct || 0)} % (${Number(sum.iscritti || 0)}/${Number(sum.totalTrials || 0)})</strong>
+          </div>
+        </div>
+        <div class="hint" style="margin-top:8px;">Desglose pruebas: Prenotata / Provato / Iscritto.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:6px;">
+          <h3 class="card-title">Rendimiento por Sede</h3>
+          <span class="badge badge-gray">${bySede.length}</span>
+        </div>
+        ${
+          bySede.length
+            ? bySede
+                .map((s) => {
+                  const volPct = Math.round((Number(s.volantes || 0) / maxVol) * 100);
+                  const trPct = Math.round((Number(s.trials || 0) / maxTrials) * 100);
+                  return `
+                  <div class="impact-bar-row">
+                    <div class="impact-bar-head">
+                      <strong>${esc(s.sede)}</strong>
+                      <span class="hint">${Number(s.volantes || 0)} vol · ${Number(s.trials || 0)} pr. (${Number(s.iscritti || 0)} inscr.)</span>
+                    </div>
+                    <div class="impact-bar-track" title="Volantes">
+                      <div class="impact-bar-fill" style="width:${volPct}%;"></div>
+                    </div>
+                    <div class="impact-bar-track" title="Pruebas">
+                      <div class="impact-bar-fill green" style="width:${trPct}%;"></div>
+                    </div>
+                  </div>
+                `;
+                })
+                .join('')
+            : `<div class="empty-state">Sin datos por sede todavía.</div>`
+        }
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:6px;">
+          <div>
+            <h3 class="card-title">Impacto por Recorrido</h3>
+            <p class="card-sub">Pruebas ingresadas dentro de los +${winDays} días</p>
+          </div>
+          <span class="badge badge-blue">${routeImpact.length}</span>
+        </div>
+        ${
+          routeImpact.length
+            ? routeImpact
+                .map(
+                  (r) => `
+                  <div class="list-item">
+                    <div>
+                      <strong>${esc(r.objetivo)}</strong>
+                      <div class="hint">${esc(r.fecha)}${r.zona ? ` · ${esc(r.zona)}` : ''} · ${Number(r.volantes || 0)} vol</div>
+                    </div>
+                    <div style="text-align:right;flex-shrink:0;">
+                      <span class="badge ${r.trialsInWindow > 0 ? 'badge-green' : 'badge-gray'}">
+                        +${Number(r.trialsInWindow || 0)} prueba${r.trialsInWindow === 1 ? '' : 's'}
+                      </span>
+                      ${
+                        Number(r.iscrittiInWindow || 0) > 0
+                          ? `<div class="hint" style="margin-top:2px;">${Number(r.iscrittiInWindow)} inscr.</div>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+                `
+                )
+                .join('')
+            : `<div class="empty-state">Todavía no hay recorridos para cruzar.</div>`
+        }
+      </div>
+
+      <button type="button" id="vol-ask-ia-btn" class="btn btn-primary btn-lg" style="width:100%;">
+        Analizar resultados con Asistente IA
+      </button>
+    `;
+  }
+
   function render() {
     if (destroyed) return;
     const filtered = getFilteredRoutes();
@@ -904,8 +1172,9 @@ export async function renderVolanteoView(container, ctx) {
 
       <div class="subtabs">
         <button type="button" class="subtab-btn ${subTab === 'grabar' ? 'active' : ''}" data-vol-tab="grabar">Grabar</button>
-        <button type="button" class="subtab-btn ${subTab === 'mapa' ? 'active' : ''}" data-vol-tab="mapa">Mapa & Replay</button>
+        <button type="button" class="subtab-btn ${subTab === 'mapa' ? 'active' : ''}" data-vol-tab="mapa">Mapa</button>
         <button type="button" class="subtab-btn ${subTab === 'historial' ? 'active' : ''}" data-vol-tab="historial">Historial (${filtered.length})</button>
+        <button type="button" class="subtab-btn ${subTab === 'impacto' ? 'active' : ''}" data-vol-tab="impacto">Impacto</button>
       </div>
 
       ${
@@ -1071,7 +1340,8 @@ export async function renderVolanteoView(container, ctx) {
               : ''
           }
         `
-            : `
+            : subTab === 'historial'
+              ? `
           <div class="card">
             <div style="display:flex;gap:8px;">
               <label class="btn btn-primary btn-sm" style="flex:1;cursor:pointer;">
@@ -1125,6 +1395,7 @@ export async function renderVolanteoView(container, ctx) {
               : `<div class="card"><div class="empty-state">Todavía no hay recorridos para este filtro.</div></div>`
           }
         `
+              : renderImpactoHtml()
       }
     `;
 
@@ -1143,6 +1414,11 @@ export async function renderVolanteoView(container, ctx) {
         stopReplay();
         subTab = btn.getAttribute('data-vol-tab');
         if (subTab === 'mapa') centerMapOnRoute(activeRoute);
+        if (subTab === 'impacto') {
+          render();
+          loadAnalytics(false);
+          return;
+        }
         render();
       });
     });
@@ -1406,6 +1682,45 @@ export async function renderVolanteoView(container, ctx) {
         });
       });
     }
+
+    if (subTab === 'impacto') {
+      container.querySelector('#vol-refresh-impact-btn')?.addEventListener('click', () => {
+        playTap();
+        loadAnalytics(true);
+      });
+      container.querySelector('#vol-ask-ia-btn')?.addEventListener('click', () => {
+        playTap();
+        ctx.navigateTo?.('ia');
+      });
+    }
+  }
+
+  async function loadAnalytics(showToast = false) {
+    if (analyticsLoading) return;
+    analyticsLoading = true;
+    if (subTab === 'impacto') render();
+    try {
+      const res = await callApi('PWA_GET_VOLANTEO_ANALYTICS', { windowDays: 14 });
+      analytics = res?.data || null;
+      analyticsNotice = '';
+      if (analytics) setModuleCache('volanteo_analytics', analytics);
+      if (showToast) ctx.toast('Analítica actualizada.', 'ok');
+    } catch (err) {
+      const cachedTrials = getModuleCache('students')?.data?.pendingTrials || [];
+      if (!analytics || err.errorCode === 'UNKNOWN_ACTION' || err.isNetworkError) {
+        analytics = computeLocalVolanteoAnalytics(routes, cachedTrials, 14);
+      }
+      if (err.errorCode === 'UNKNOWN_ACTION') {
+        analyticsNotice = 'Mostrando cruce local: activá gas_bot v8.16 en Segretaria para cruzar todas las pruebas de PROVE_PRENOTATE en vivo.';
+      } else if (err.isNetworkError) {
+        analyticsNotice = 'Sin señal: mostrando cruce estimado con rutas y caché local.';
+      } else {
+        analyticsNotice = err.message || 'No se pudo cargar la analítica remota.';
+      }
+    } finally {
+      analyticsLoading = false;
+      if (subTab === 'impacto') render();
+    }
   }
 
   async function loadRemote(showToast = false) {
@@ -1426,7 +1741,10 @@ export async function renderVolanteoView(container, ctx) {
   await loadRemote(false);
 
   return {
-    refresh: () => loadRemote(true),
+    refresh: async () => {
+      await loadRemote(true);
+      if (subTab === 'impacto') await loadAnalytics(true);
+    },
     destroy: () => {
       destroyed = true;
       stopReplay();

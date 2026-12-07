@@ -1157,3 +1157,95 @@ html, body {
   color: #F8FAFC;
   border-color: rgba(245, 158, 11, 0.35);
 }
+
+/* SUBTABS */
+.subtabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.subtab-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 4px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.subtab-btn.active {
+  background: var(--primary);
+  color: var(--primary-text);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+
+/* ANALÍTICA IMPACTO VOLANTEO */
+.impact-bar-row {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.impact-bar-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.impact-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.84rem;
+}
+
+.impact-bar-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.impact-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.impact-bar-fill.green {
+  background: var(--green);
+}
+
+/* CONFIRMACIÓN CRÍTICA EN SALA */
+.confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+.confirm-check input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}

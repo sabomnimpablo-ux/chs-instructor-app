@@ -1,4 +1,4 @@
-import { callApi } from '../api.js';
+import { callApi, isOfflineEffective } from '../api.js';
 import { executeOrQueue } from '../offlineQueue.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap, playToggle, playCash, playSuccess, playError } from '../sound.js';
@@ -52,6 +52,9 @@ export async function renderExamenView(container, ctx) {
     const tot = data.totales || {};
     const cands = data.candidatos || [];
     const gastos = data.gastos || [];
+    const aprobados = cands.filter((c) => c.aprobado === 'SÍ');
+    const noAprobados = cands.filter((c) => c.aprobado === 'NO');
+    const pendientesRes = cands.filter((c) => c.aprobado !== 'SÍ' && c.aprobado !== 'NO');
 
     container.innerHTML = `
       <div class="card hero-card">
@@ -60,7 +63,10 @@ export async function renderExamenView(container, ctx) {
             <div class="hero-label">${esc(ev.fecha || '—')} · ${esc(ev.sede || '—')}</div>
             <h3 style="margin:4px 0 6px;font-size:1.1rem;">${esc(ev.evento || 'Sin evento activo')}</h3>
           </div>
-          <span class="badge ${ev.estado === 'Abierto' ? 'badge-green' : 'badge-gray'}">${esc(ev.estado || '—')}</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="badge ${ev.estado === 'Abierto' ? 'badge-green' : 'badge-gray'}">${esc(ev.estado || '—')}</span>
+            <button type="button" id="ex-edit-config" class="btn btn-outline btn-sm" style="background:rgba(255,255,255,0.1);color:#F8FAFC;border-color:rgba(255,255,255,0.22);">Config.</button>
+          </div>
         </div>
         <div class="accounts-grid">
           <div class="account-box">
@@ -76,6 +82,22 @@ export async function renderExamenView(container, ctx) {
             <strong>${fmtEur(tot.neto)}</strong>
           </div>
         </div>
+      </div>
+
+      <div class="card dobok-accent">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div>
+            <h3 class="card-title">Cierre y Promoción en Sala</h3>
+            <p class="card-sub">${aprobados.length} aprob. · ${noAprobados.length} no aprob. · ${pendientesRes.length} pend.</p>
+          </div>
+          <span class="badge ${ev.estado === 'Cerrado' ? 'badge-green' : 'badge-gold'}">${ev.estado === 'Cerrado' ? 'Cerrado' : 'En curso'}</span>
+        </div>
+        ${
+          ev.estado === 'Cerrado'
+            ? `<div class="badge badge-green" style="margin-bottom:6px;">Examen cerrado · Promociones aplicadas</div>
+               <p class="hint" style="margin:0;">Si necesitás reabrirlo o editar fechas/tarifas, usá el botón <strong>Config.</strong> arriba.</p>`
+            : `<button type="button" id="ex-close-promote" class="btn btn-primary" style="width:100%;">Cerrar y Promover Examen</button>`
+        }
       </div>
 
       <div class="card">
@@ -191,6 +213,16 @@ export async function renderExamenView(container, ctx) {
       openAddCandidateModal();
     });
 
+    container.querySelector('#ex-edit-config')?.addEventListener('click', () => {
+      playTap();
+      openEditConfigModal();
+    });
+
+    container.querySelector('#ex-close-promote')?.addEventListener('click', () => {
+      playTap();
+      openClosePromoteModal();
+    });
+
     container.querySelectorAll('[data-del-gasto]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const row = Number(btn.getAttribute('data-del-gasto'));
@@ -278,6 +310,190 @@ export async function renderExamenView(container, ctx) {
             });
           });
         });
+      });
+    });
+  }
+
+  function openEditConfigModal() {
+    const ev = data?.evento || {};
+    const html = `
+      <form id="ex-cfg-form" class="form-stack">
+        <div class="grid-2">
+          <div class="field">
+            <label for="ex-cfg-fecha">Fecha del examen</label>
+            <input id="ex-cfg-fecha" type="date" value="${esc(ev.fecha || '')}" required>
+          </div>
+          <div class="field">
+            <label for="ex-cfg-estado">Estado</label>
+            <select id="ex-cfg-estado">
+              <option value="Abierto" ${ev.estado === 'Abierto' ? 'selected' : ''}>Abierto</option>
+              <option value="Cerrado" ${ev.estado === 'Cerrado' ? 'selected' : ''}>Cerrado</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="ex-cfg-evento">Nombre del evento</label>
+          <input id="ex-cfg-evento" type="text" value="${esc(ev.evento || '')}" required>
+        </div>
+        <div class="field">
+          <label for="ex-cfg-sede">Sede / Salón</label>
+          <input id="ex-cfg-sede" type="text" value="${esc(ev.sede || '')}" required>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="ex-cfg-tarifa">Tarifa Examen (€)</label>
+            <input id="ex-cfg-tarifa" type="number" step="0.01" min="0" value="${Number(ev.tarifaExamen ?? 50)}" required>
+          </div>
+          <div class="field">
+            <label for="ex-cfg-pass">Passaporto (€)</label>
+            <input id="ex-cfg-pass" type="number" step="0.01" min="0" value="${Number(ev.tarifaPassaporto ?? 30)}" required>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="ex-cfg-grupos">Grupos / Horarios</label>
+            <input id="ex-cfg-grupos" type="text" value="${esc(ev.gruppiOrari || '')}" placeholder="15:30 Bambini · 17:00 Adulti">
+          </div>
+          <div class="field">
+            <label for="ex-cfg-scadenza">Cierre inscripciones</label>
+            <input id="ex-cfg-scadenza" type="text" value="${esc(ev.scadenzaIscrizioni || '')}" placeholder="dd/MM/yyyy">
+          </div>
+        </div>
+        <div class="field">
+          <label for="ex-cfg-notas">Notas públicas</label>
+          <input id="ex-cfg-notas" type="text" value="${esc(ev.notePubbliche || '')}" placeholder="Dobok pulito, cintura e protezioni.">
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg">Guardar Configuración</button>
+      </form>
+    `;
+
+    ctx.openModal('Configuración del Examen', html, (modalEl) => {
+      modalEl.querySelector('#ex-cfg-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const payload = {
+          fecha: modalEl.querySelector('#ex-cfg-fecha').value.trim(),
+          estado: modalEl.querySelector('#ex-cfg-estado').value,
+          evento: modalEl.querySelector('#ex-cfg-evento').value.trim(),
+          sede: modalEl.querySelector('#ex-cfg-sede').value.trim(),
+          tarifaExamen: Number(modalEl.querySelector('#ex-cfg-tarifa').value || 0),
+          tarifaPassaporto: Number(modalEl.querySelector('#ex-cfg-pass').value || 0),
+          gruppiOrari: modalEl.querySelector('#ex-cfg-grupos').value.trim(),
+          scadenzaIscrizioni: modalEl.querySelector('#ex-cfg-scadenza').value.trim(),
+          notePubbliche: modalEl.querySelector('#ex-cfg-notas').value.trim()
+        };
+        try {
+          const res = await executeOrQueue('PWA_EXAM_UPDATE_CONFIG', payload, 'Config. Examen');
+          ctx.closeModal();
+          playSuccess();
+          if (res.queued) ctx.toast('Sin señal: configuración en cola offline.', 'warn');
+          else {
+            ctx.toast('Configuración del examen guardada.', 'ok');
+            await loadRemote();
+          }
+        } catch (err) {
+          playError();
+          ctx.toast(
+            err.errorCode === 'UNKNOWN_ACTION'
+              ? 'Configurar examen requiere gas_bot v8.16.'
+              : err.message,
+            'err'
+          );
+        }
+      });
+    });
+  }
+
+  function openClosePromoteModal() {
+    const ev = data?.evento || {};
+    const cands = data?.candidatos || [];
+    const aprobados = cands.filter((c) => c.aprobado === 'SÍ');
+    const pendientes = cands.filter((c) => c.aprobado !== 'SÍ' && c.aprobado !== 'NO');
+
+    const html = `
+      <div class="form-stack">
+        <p style="margin:0;"><strong>${esc(ev.evento || 'Examen')}</strong> · ${esc(ev.fecha || '')}</p>
+
+        ${
+          pendientes.length > 0
+            ? `<div class="alert-box alert-amber">Hay <strong>${pendientes.length}</strong> candidato(s) con resultado Pendiente: no serán promovidos al cerrar.</div>`
+            : ''
+        }
+
+        ${
+          aprobados.length > 0
+            ? `<div>
+                <div class="hint" style="margin-bottom:6px;">Ascensos a aplicar en <code>ALUNNI_AREZZO</code> (${aprobados.length}):</div>
+                <div style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:11px;padding:6px 10px;">
+                  ${aprobados
+                    .map(
+                      (c) => `
+                    <div class="list-item" style="padding:7px 0;">
+                      <div>
+                        <strong>${esc(c.alumno)}</strong>
+                        <div class="student-meta" style="margin-top:4px;">
+                          ${renderBeltBadge(c.gradoActual)}
+                          <span class="hint">→</span>
+                          ${renderBeltBadge(c.gradoAspira)}
+                        </div>
+                      </div>
+                    </div>`
+                    )
+                    .join('')}
+                </div>
+              </div>`
+            : `<div class="alert-box alert-blue">No hay alumnos marcados como <strong>Aprobado (SÍ)</strong>. Al confirmar se cerrará el evento sin promover cinturones.</div>`
+        }
+
+        <label class="confirm-check">
+          <input type="checkbox" id="ex-confirm-close-chk">
+          <span>Confirmo cerrar el examen y promover los cinturones aprobados en la planilla oficial.</span>
+        </label>
+
+        <button type="button" id="ex-confirm-close-btn" class="btn btn-danger btn-lg" disabled>
+          Confirmar Cierre y Promoción
+        </button>
+      </div>
+    `;
+
+    ctx.openModal('Cerrar y Promover Examen', html, (modalEl) => {
+      const chk = modalEl.querySelector('#ex-confirm-close-chk');
+      const btn = modalEl.querySelector('#ex-confirm-close-btn');
+
+      chk?.addEventListener('change', () => {
+        btn.disabled = !chk.checked;
+      });
+
+      btn?.addEventListener('click', async () => {
+        if (!chk.checked) return;
+        if (isOfflineEffective()) {
+          playError();
+          ctx.toast('El cierre y promoción requiere conexión activa.', 'err');
+          return;
+        }
+        playTap();
+        btn.disabled = true;
+        btn.textContent = 'Cerrando y promoviendo...';
+        try {
+          const res = await callApi('PWA_EXAM_CLOSE_AND_PROMOTE', {
+            fechaExamen: ev.fecha || '',
+            confirm: true
+          });
+          ctx.closeModal();
+          playSuccess();
+          const count = res?.data?.promotedCount ?? aprobados.length;
+          ctx.toast(`Examen cerrado. ${count} alumno(s) promovido(s).`, 'ok');
+          await loadRemote();
+        } catch (err) {
+          playError();
+          btn.disabled = false;
+          btn.textContent = 'Confirmar Cierre y Promoción';
+          ctx.toast(
+            err.errorCode === 'UNKNOWN_ACTION'
+              ? 'Cierre y promoción requieren gas_bot v8.16.'
+              : err.message || 'No se pudo cerrar el examen.',
+            'err'
+          );
+        }
       });
     });
   }
