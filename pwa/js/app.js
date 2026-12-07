@@ -27,7 +27,7 @@ import { renderMasView } from './views/mas.js';
 import { openHoyModal } from './views/hoy.js';
 
 const PWA_VERSION = 'v11';
-const BACKEND_VERSION = 'gas_bot v8.15+';
+const BACKEND_VERSION = 'gas_bot v8.16';
 
 const TAB_TITLES = {
   asistencia: 'Asistencia',

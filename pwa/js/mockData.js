@@ -1787,7 +1787,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     if (payload.confirm !== true) {
       return errResponse(action, reqId, 'VALIDATION_ERROR', 'Confirmación explícita requerida para cerrar el examen.');
     }
-    if (db.examen.evento.estado === 'Cerrado') {
+    if (String(db.examen.evento.estado || '').toLowerCase().includes('cerrad')) {
       return errResponse(action, reqId, 'CONFLICT', 'El examen ya se encuentra Cerrado.');
     }
     const promotedList = [];
@@ -1816,7 +1816,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
         }
       }
     }
-    db.examen.evento.estado = 'Cerrado';
+    db.examen.evento.estado = 'Cerrado ✅';
     res = okResponse(action, reqId, {
       promotedCount: promotedList.length,
       promotedList,

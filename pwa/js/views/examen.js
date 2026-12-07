@@ -52,6 +52,8 @@ export async function renderExamenView(container, ctx) {
     const tot = data.totales || {};
     const cands = data.candidatos || [];
     const gastos = data.gastos || [];
+    const isClosed = String(ev.estado || '').toLowerCase().includes('cerrad');
+    const isOpen = !isClosed && String(ev.estado || '').toLowerCase().includes('abiert');
     const aprobados = cands.filter((c) => c.aprobado === 'SÍ');
     const noAprobados = cands.filter((c) => c.aprobado === 'NO');
     const pendientesRes = cands.filter((c) => c.aprobado !== 'SÍ' && c.aprobado !== 'NO');
@@ -64,7 +66,7 @@ export async function renderExamenView(container, ctx) {
             <h3 style="margin:4px 0 6px;font-size:1.1rem;">${esc(ev.evento || 'Sin evento activo')}</h3>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
-            <span class="badge ${ev.estado === 'Abierto' ? 'badge-green' : 'badge-gray'}">${esc(ev.estado || '—')}</span>
+            <span class="badge ${isOpen ? 'badge-green' : 'badge-gray'}">${esc(ev.estado || '—')}</span>
             <button type="button" id="ex-edit-config" class="btn btn-outline btn-sm" style="background:rgba(255,255,255,0.1);color:#F8FAFC;border-color:rgba(255,255,255,0.22);">Config.</button>
           </div>
         </div>
@@ -90,10 +92,10 @@ export async function renderExamenView(container, ctx) {
             <h3 class="card-title">Cierre y Promoción en Sala</h3>
             <p class="card-sub">${aprobados.length} aprob. · ${noAprobados.length} no aprob. · ${pendientesRes.length} pend.</p>
           </div>
-          <span class="badge ${ev.estado === 'Cerrado' ? 'badge-green' : 'badge-gold'}">${ev.estado === 'Cerrado' ? 'Cerrado' : 'En curso'}</span>
+          <span class="badge ${isClosed ? 'badge-green' : 'badge-gold'}">${isClosed ? 'Cerrado' : 'En curso'}</span>
         </div>
         ${
-          ev.estado === 'Cerrado'
+          isClosed
             ? `<div class="badge badge-green" style="margin-bottom:6px;">Examen cerrado · Promociones aplicadas</div>
                <p class="hint" style="margin:0;">Si necesitás reabrirlo o editar fechas/tarifas, usá el botón <strong>Config.</strong> arriba.</p>`
             : `<button type="button" id="ex-close-promote" class="btn btn-primary" style="width:100%;">Cerrar y Promover Examen</button>`
@@ -316,6 +318,7 @@ export async function renderExamenView(container, ctx) {
 
   function openEditConfigModal() {
     const ev = data?.evento || {};
+    const isClosed = String(ev.estado || '').toLowerCase().includes('cerrad');
     const html = `
       <form id="ex-cfg-form" class="form-stack">
         <div class="grid-2">
@@ -326,8 +329,8 @@ export async function renderExamenView(container, ctx) {
           <div class="field">
             <label for="ex-cfg-estado">Estado</label>
             <select id="ex-cfg-estado">
-              <option value="Abierto" ${ev.estado === 'Abierto' ? 'selected' : ''}>Abierto</option>
-              <option value="Cerrado" ${ev.estado === 'Cerrado' ? 'selected' : ''}>Cerrado</option>
+              <option value="Abierto" ${!isClosed ? 'selected' : ''}>Abierto</option>
+              <option value="Cerrado" ${isClosed ? 'selected' : ''}>Cerrado</option>
             </select>
           </div>
         </div>

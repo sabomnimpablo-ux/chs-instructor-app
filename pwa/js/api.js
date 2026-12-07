@@ -83,11 +83,11 @@ export async function testLiveConnection(rawUrl) {
   try {
     data = await response.json();
   } catch (_) {
-    return { ok: false, message: 'La URL respondió HTML en vez de JSON. Verificá que sea la WebApp v8.15.' };
+    return { ok: false, message: 'La URL respondió HTML en vez de JSON. Verificá que sea la WebApp v8.16.' };
   }
 
   if (data && (data.errorCode === 'AUTH_EXPIRED' || data.ok === true)) {
-    return { ok: true, message: 'Backend v8.15 conectado (CORS OK).' };
+    return { ok: true, message: 'Backend v8.16 conectado (CORS OK).' };
   }
   return { ok: false, message: mapFriendlyApiError(data) };
 }
