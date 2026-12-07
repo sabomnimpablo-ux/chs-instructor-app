@@ -188,7 +188,7 @@ export async function renderMendozaView(container, ctx) {
           totalArgAlumnos: 0,
           totalArgSedes: 0
         };
-        notice = 'El WebApp /exec está en v8.14. Aplicá Contexto/pedido_endpoints_fase5_pwa.md en Segretaria para leer RETE_ARGENTINA y LIQUIDACION_MENDOZA_PABLO en vivo.';
+        notice = 'El WebApp /exec necesita gas_bot v8.15 para leer RETE_ARGENTINA y LIQUIDACION_MENDOZA_PABLO en vivo.';
       } else if (err.isNetworkError && data) {
         notice = 'Sin señal: mostrando último snapshot guardado en caché.';
       } else {

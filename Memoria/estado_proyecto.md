@@ -1,6 +1,6 @@
 # Estado del Proyecto — PWA CHS Instructor
 
-> **Última actualización:** 2026-12-06
+> **Última actualización:** 2026-12-07
 
 ## 1. Decisión arquitectónica (`2026-12-06`)
 - Se descartó **AppSheet** y se eligió una **PWA propia estática (€0)** conectada a `gas_bot` (`15_PWA_API.gs`).
@@ -8,7 +8,7 @@
 - **PWA ligera + fuente única:** Las tareas no tienen pestaña propia pesada; se consultan/agregan/completan desde **Chat IA** (`ADD_TASK` / `COMPLETE_TASK` sobre Drive `pendientes.md`), y las rutas de **Volanteo GPS** sincronizan hacia Google Sheets (`VOLANTEO_GPS`) para que Telegram, `Tablero.html`, Antigravity y `IA` consuman todo directo.
 
 ## 2. Estado del Frontend (`pwa/`)
-- **Estado:** Fase 5 publicada (`PWA v10`, Service Worker `chs-instructor-pwa-v10b`) en `https://chs-instructor.pages.dev` (deployment `8fb5b089-2fe8-4be9-bc77-4af2ccbec2ff`).
+- **Estado:** Producción en `https://chs-instructor.pages.dev` (`8fb5b089-2fe8-4be9-bc77-4af2ccbec2ff`, `PWA v10` / `chs-instructor-pwa-v10b`) operando en vivo contra `gas_bot v8.15`. Código local actualizado a **`PWA v10.1`** (`chs-instructor-pwa-v10c`, etiquetas `v8.15` + formateo `REGISTER_ABBONAMENTO` en Chat IA), listo para próximo deploy en Cloudflare Pages.
 - **Corrección `ERR_FAILED` en Android:** Eliminado `'./index.html'` de `APP_SHELL` (Cloudflare Pages devuelve `308 -> /`, y Android/Chrome rechaza respuestas cacheadas con `redirected: true` en navegaciones). `manifest.json` ahora usa `"start_url": "./"` y `sw.js` limpia respuestas con `cleanResponse()` y sirve `./` en `navigate`.
 - **Hardening y UX móvil:** `pwa/_headers`, meta `no-referrer`, botón **Copiar enlace rápido móvil (`#url=`)** y barra inferior de 5 accesos (`Lista`, `Caja`, `Info`, `IA`, `Más`).
 - **Validaciones realizadas:** Script `verify_pwa.mjs` (`node --check` en 18 JS, `APP_SHELL` 23 entradas, `manifest.json`, 0 secretos), verificación HTTPS en vivo y QA móvil (`390×844`) sobre `https://chs-instructor.pages.dev/index.html` (`0` errores de consola, `0` requests fallidos, mapa Esri sin marca de agua).
@@ -25,8 +25,7 @@
   - `stock.js` (inventario y pedidos de material)
 
 ## 3. Estado del Backend (`Segretaria\scripts\gas_bot\15_PWA_API.gs`)
-- **Fases 1, 2 y 3 en producción (`v8.14`, `@86`):** `22` endpoints activos sobre deployment fijo con `clasp`.
-- **Fase 5 especificada (`v8.15` pendiente en `Segretaria`):** Pedido listo en `Contexto/pedido_endpoints_fase5_pwa.md` para activar `PWA_AI_CHAT`, `PWA_AI_EXECUTE`, `PWA_GET_MENDOZA`, `PWA_GET_VOLANTEO` y `PWA_VOLANTEO_SAVE`.
+- **Fases 1, 2, 3 y 5 en producción (`v8.15`, `@87`):** `27` endpoints activos sobre deployment fijo con `clasp` (sumando `PWA_AI_CHAT`, `PWA_AI_EXECUTE`, `PWA_GET_MENDOZA`, `PWA_GET_VOLANTEO`, `PWA_VOLANTEO_SAVE` + bloque `VOLANTEO GPS RECIENTE` en `04_Gemini_IA.gs`), verificado en `Contexto/estado_endpoints_fase5_pwa.md`.
 
 ## 4. Arquitectura Antigravity (`2026-12-06`)
 - **Guardarraíles deterministas (`.agents/hooks.json`):** `PreToolUse` fail-closed en `.agents/hooks/pre_tool_guard.mjs` que bloquea escrituras fuera de `c:\Users\gilme\Desktop\App\` (Single Writer) e inserción de secretos/PII técnica.
@@ -36,8 +35,9 @@
 - [x] Pasar `Contexto/archivo/pedido_endpoints_fase3_pwa.md` al agente `Segretaria` y verificar recepción de `Contexto/estado_endpoints_fase3_pwa.md` (`v8.14`).
 - [x] Inicializar repositorio Git en `c:\Users\gilme\Desktop\App\` (`main`).
 - [x] Corregir `ERR_FAILED`, sumar **Chat IA**, **Mendoza**, **Volanteo GPS** y **Más**, y desplegar `PWA v10` en `https://chs-instructor.pages.dev` (`8fb5b089-2fe8-4be9-bc77-4af2ccbec2ff`).
-- [ ] Pedir a `Segretaria` implementar `Contexto/pedido_endpoints_fase5_pwa.md` (`gas_bot v8.15`) para conectar IA, Mendoza y Volanteo GPS en vivo con Sheets/Drive.
+- [x] Pedir a `Segretaria` implementar `Contexto/archivo/pedido_endpoints_fase5_pwa.md` (`gas_bot v8.15`, `@87`) para conectar IA, Mendoza y Volanteo GPS en vivo con Sheets/Drive (`Contexto/estado_endpoints_fase5_pwa.md`).
 - [ ] Reinstalar/actualizar acceso directo en el celular con `#url=` para tomar `"start_url": "./"` y probar en campo.
+- [ ] Publicar actualización cosmética `PWA v10.1` (`chs-instructor-pwa-v10c`) en Cloudflare Pages cuando convenga.
 
 ## 6. Roadmap Futuro (Fase 6+)
 - **Cierre y promoción de Exámenes** desde la PWA cuando se requiera en sala.

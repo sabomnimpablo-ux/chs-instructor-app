@@ -36,6 +36,11 @@ function describeAction(act) {
   if (act.tool === 'RECORD_ATTENDANCE') {
     return `Registrar asistencia: ${act.sede || ''} ${act.turno || act.groupId || ''} (${act.date || ''})`;
   }
+  if (act.tool === 'REGISTER_ABBONAMENTO') {
+    const plan = act.planCode || act.plan || 'Abono';
+    const amt = act.amount !== undefined && act.amount !== '' ? ` · ${act.amount} €` : '';
+    return `Registrar abono: ${act.studentName || ''} (${plan})${amt}`;
+  }
   return `${act.tool}`;
 }
 
@@ -235,7 +240,7 @@ export async function renderIaView(container, ctx) {
         playError();
         if (err.errorCode === 'UNKNOWN_ACTION') {
           backendNotice =
-            'Tu WebApp /exec está en v8.14. Pedile a Segretaria aplicar Contexto/pedido_endpoints_fase5_pwa.md (v8.15) para activar Chat IA en vivo; en Modo Demo podés probarlo ya.';
+            'Tu WebApp /exec necesita gas_bot v8.15 para activar Chat IA en vivo; en Modo Demo podés probarlo ya.';
           messages.push({
             id: 'a-err-' + Date.now(),
             role: 'assistant',
