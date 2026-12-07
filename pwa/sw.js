@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chs-instructor-pwa-v11b';
+const CACHE_NAME = 'chs-instructor-pwa-v12';
 
 const APP_SHELL = [
   './',
@@ -11,6 +11,7 @@ const APP_SHELL = [
   './js/mockData.js',
   './js/api.js',
   './js/offlineQueue.js',
+  './js/whatsapp.js',
   './js/views/asistencia.js',
   './js/views/caja.js',
   './js/views/info.js',
@@ -21,6 +22,7 @@ const APP_SHELL = [
   './js/views/mendoza.js',
   './js/views/volanteo.js',
   './js/views/mas.js',
+  './js/views/herramientas.js',
   './assets/CHS_web_optimized.png',
   './assets/icon-192.png',
   './assets/icon-512.png'

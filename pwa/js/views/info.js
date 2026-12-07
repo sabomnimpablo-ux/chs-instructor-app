@@ -4,6 +4,7 @@ import { getModuleCache, setModuleCache } from '../storage.js';
 import { PASSAPORTO_OPTIONS, SEDES } from '../mockData.js';
 import { playTap, playSuccess, playError } from '../sound.js';
 import { renderBeltBadge } from '../belts.js';
+import { buildChsMessage, openWhatsAppModal, waHref } from '../whatsapp.js';
 
 function esc(v) {
   return String(v ?? '')
@@ -15,13 +16,6 @@ function esc(v) {
 
 function normSede(v) {
   return String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-function waHref(phone, text = '') {
-  const digits = String(phone || '').replace(/\D+/g, '');
-  if (!digits) return '';
-  const q = text ? `?text=${encodeURIComponent(text)}` : '';
-  return `https://wa.me/${digits}${q}`;
 }
 
 function fmtEur(n) {
@@ -117,7 +111,10 @@ export async function renderInfoView(container, ctx) {
 
     return trials
       .map((t) => {
-        const wa = waHref(t.telefono, `Ciao! Ti scriviamo per la prova di Taekwon-Do di ${t.nomeAllievo}.`);
+        const wa = waHref(
+          t.telefono,
+          buildChsMessage('prueba', { nome: t.nomeAllievo, sede: t.sedeScelta, turno: t.turnoOrario })
+        );
         return `
           <div class="card">
             <div class="card-header">
@@ -159,7 +156,6 @@ export async function renderInfoView(container, ctx) {
 
     return students
       .map((s) => {
-        const wa = waHref(s.cellulare);
         return `
           <div class="card" style="padding:12px;">
             <div class="card-header" style="margin-bottom:6px;">
@@ -177,7 +173,7 @@ export async function renderInfoView(container, ctx) {
             </div>
             <div style="display:flex;gap:8px;">
               <button type="button" class="btn btn-primary btn-sm" style="flex:1;" data-open-detail="${esc(s.id)}">Ver Ficha Completa</button>
-              ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">WhatsApp</a>` : ''}
+              <button type="button" class="btn btn-outline btn-sm" data-wa-student="${esc(s.id)}">WhatsApp</button>
             </div>
           </div>
         `;
@@ -220,6 +216,20 @@ export async function renderInfoView(container, ctx) {
       btn.addEventListener('click', () => {
         playTap();
         openDetailModal(btn.getAttribute('data-open-detail'));
+      });
+    });
+
+    container.querySelectorAll('[data-wa-student]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        const id = btn.getAttribute('data-wa-student');
+        const st = (data?.students || []).find((x) => x.id === id);
+        if (!st) return;
+        const cuotaBad =
+          ['Vencida', 'Pendiente', 'Este mes'].includes(st.cuotaEstado) ||
+          st.cuotaProximoCobro === 'Nov 2026';
+        const autoTpl = !st.certOk ? 'certificado' : cuotaBad ? 'cuota' : 'faltas';
+        openWhatsAppModal(ctx, st, autoTpl);
       });
     });
 

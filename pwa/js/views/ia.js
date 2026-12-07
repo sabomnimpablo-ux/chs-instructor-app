@@ -70,6 +70,21 @@ export async function renderIaView(container, ctx) {
   let busy = false;
   let backendNotice = '';
   let destroyed = false;
+  let listening = false;
+  let recognition = null;
+  let voiceLang = 'es-AR';
+
+  function updateMicUi() {
+    const micBtn = container.querySelector('#ia-mic-btn');
+    if (micBtn) {
+      micBtn.className = `btn ${listening ? 'btn-danger is-listening' : 'btn-outline'} btn-sm mic-btn`;
+      micBtn.setAttribute('aria-pressed', listening ? 'true' : 'false');
+    }
+    const langBtn = container.querySelector('#ia-lang-btn');
+    if (langBtn) {
+      langBtn.textContent = voiceLang === 'it-IT' ? 'IT' : 'ES';
+    }
+  }
 
   ctx.setSubtitle?.(getConfig().mode === 'demo' ? 'Chat IA · Demo interactivo' : 'Gemini + Drive + Sheets');
 
@@ -116,7 +131,10 @@ export async function renderIaView(container, ctx) {
               <h3 class="card-title">Asistente IA · Dojang</h3>
               <p class="card-sub">${isDemo ? 'Modo Demo local (acciones simuladas)' : 'Conectado a 04_Gemini_IA + pendientes.md'}</p>
             </div>
-            <button type="button" id="ia-clear-btn" class="btn btn-outline btn-sm">Limpiar</button>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" id="ia-lang-btn" class="btn btn-outline btn-sm" title="Idioma de dictado">${voiceLang === 'it-IT' ? 'IT' : 'ES'}</button>
+              <button type="button" id="ia-clear-btn" class="btn btn-outline btn-sm">Limpiar</button>
+            </div>
           </div>
         </div>
 
@@ -132,6 +150,9 @@ export async function renderIaView(container, ctx) {
 
         <form id="ia-form" class="chat-composer">
           <input id="ia-input" type="text" placeholder="Ej: Anotá tarea comprar tizas..." autocomplete="off" ${busy ? 'disabled' : ''}>
+          <button type="button" id="ia-mic-btn" class="btn ${listening ? 'btn-danger is-listening' : 'btn-outline'} btn-sm mic-btn" aria-label="Dictar por voz" aria-pressed="${listening ? 'true' : 'false'}" ${busy ? 'disabled' : ''}>
+            <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          </button>
           <button type="submit" id="ia-send-btn" class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''}>
             ${busy ? '...' : 'Enviar'}
           </button>
@@ -141,6 +162,77 @@ export async function renderIaView(container, ctx) {
 
     const threadEl = container.querySelector('#ia-thread');
     if (threadEl) threadEl.scrollTop = threadEl.scrollHeight;
+
+    container.querySelector('#ia-lang-btn')?.addEventListener('click', () => {
+      playTap();
+      voiceLang = voiceLang === 'es-AR' ? 'it-IT' : 'es-AR';
+      updateMicUi();
+      ctx.toast(`Dictado en ${voiceLang === 'it-IT' ? 'Italiano' : 'Español'}.`, 'ok');
+    });
+
+    container.querySelector('#ia-mic-btn')?.addEventListener('click', () => {
+      playTap();
+      if (listening && recognition) {
+        try {
+          recognition.stop();
+        } catch (_) {}
+        return;
+      }
+      const SpeechRec =
+        typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+      if (!SpeechRec) {
+        ctx.toast('Tu navegador no soporta dictado directo; usá el micrófono del teclado.', 'warn');
+        return;
+      }
+
+      const input = container.querySelector('#ia-input');
+      const baseText = (input?.value || '').trim();
+      try {
+        recognition = new SpeechRec();
+        recognition.lang = voiceLang;
+        recognition.interimResults = true;
+        recognition.continuous = false;
+
+        recognition.onstart = () => {
+          listening = true;
+          updateMicUi();
+        };
+
+        recognition.onresult = (event) => {
+          let spoken = '';
+          for (let i = 0; i < event.results.length; i++) {
+            spoken += event.results[i][0]?.transcript || '';
+          }
+          const clean = spoken.trim();
+          const currentInput = container.querySelector('#ia-input');
+          if (currentInput) {
+            currentInput.value = baseText ? `${baseText} ${clean}`.trim() : clean;
+          }
+        };
+
+        recognition.onerror = (ev) => {
+          listening = false;
+          updateMicUi();
+          if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+            ctx.toast('Permiso de micrófono denegado en el navegador.', 'err');
+          } else if (ev?.error && ev.error !== 'aborted' && ev.error !== 'no-speech') {
+            ctx.toast('No se pudo transcribir el audio.', 'warn');
+          }
+        };
+
+        recognition.onend = () => {
+          listening = false;
+          updateMicUi();
+          container.querySelector('#ia-input')?.focus();
+        };
+
+        recognition.start();
+      } catch (_) {
+        listening = false;
+        updateMicUi();
+        ctx.toast('No se pudo iniciar el micrófono.', 'warn');
+      }
+    });
 
     container.querySelector('#ia-clear-btn')?.addEventListener('click', () => {
       playTap();
@@ -273,6 +365,11 @@ export async function renderIaView(container, ctx) {
     },
     destroy: () => {
       destroyed = true;
+      if (recognition) {
+        try {
+          recognition.abort();
+        } catch (_) {}
+      }
     }
   };
 }

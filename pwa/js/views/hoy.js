@@ -1,6 +1,7 @@
 import { callApi } from '../api.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap } from '../sound.js';
+import { buildChsMessage, waHref } from '../whatsapp.js';
 
 function esc(v) {
   return String(v ?? '')
@@ -16,11 +17,7 @@ function fmtEur(n) {
 }
 
 function waBirthdayHref(b) {
-  const digits = String(b.cellulare || '').replace(/\D+/g, '');
-  if (!digits) return '';
-  const first = String(b.nome || '').split(' ')[0] || '';
-  const msg = `Buon compleanno ${first}! Tanti auguri da tutto il Dojang Chul Hak San!`;
-  return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
+  return waHref(b.cellulare, buildChsMessage('cumpleanos', { nome: b.nome, sede: b.sede }));
 }
 
 function buildFallbackHoyFromCaches() {

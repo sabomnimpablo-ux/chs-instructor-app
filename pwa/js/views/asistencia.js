@@ -3,6 +3,7 @@ import { executeOrQueue } from '../offlineQueue.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap, playToggle, playSuccess, playError } from '../sound.js';
 import { renderBeltBadge } from '../belts.js';
+import { openWhatsAppModal, resolveStudentPhone } from '../whatsapp.js';
 
 function esc(v) {
   return String(v ?? '')
@@ -134,7 +135,7 @@ export async function renderAsistenciaView(container, ctx) {
                         ${renderBeltBadge(s.belt)}
                         ${mStat && mStat.total > 0 ? `<span class="badge badge-gray">${mStat.pct}% mes</span>` : ''}
                         ${s.turnoAmbiguo ? `<span class="badge badge-blue">Multi-turno</span>` : ''}
-                        ${streak >= 2 ? `<span class="badge badge-amber">⚠ ${streak} faltas seguidas</span>` : ''}
+                        ${streak >= 2 ? `<span class="badge badge-amber">⚠ ${streak} faltas seguidas</span><button type="button" class="btn btn-outline btn-sm wa-inline-btn" data-att-wa="${esc(s.id)}" data-att-name="${esc(s.name)}">WA</button>` : ''}
                         ${cuotaAlert ? `<span class="badge ${cuotaAlert.level === 'vencida' ? 'badge-red' : 'badge-amber'}">Cuota: ${esc(cuotaAlert.proximoCobro)}</span>` : ''}
                       </div>
                     </div>
@@ -207,6 +208,17 @@ export async function renderAsistenciaView(container, ctx) {
 
     container.querySelector('#att-note')?.addEventListener('input', (e) => {
       state.classNote = e.target.value;
+    });
+
+    container.querySelectorAll('[data-att-wa]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        playTap();
+        const id = btn.getAttribute('data-att-wa') || '';
+        const name = btn.getAttribute('data-att-name') || '';
+        const resolved = await resolveStudentPhone(id, name);
+        openWhatsAppModal(ctx, resolved, 'faltas');
+      });
     });
 
     container.querySelectorAll('[data-student-id]').forEach((el) => {

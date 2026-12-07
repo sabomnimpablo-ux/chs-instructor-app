@@ -2,6 +2,7 @@ import { callApi } from '../api.js';
 import { executeOrQueue } from '../offlineQueue.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap, playCash, playSuccess, playError } from '../sound.js';
+import { openWhatsAppModal, resolveStudentPhone } from '../whatsapp.js';
 
 function esc(v) {
   return String(v ?? '')
@@ -164,10 +165,17 @@ export async function renderCajaView(container, ctx) {
                   <strong>${esc(title)}${esc(integr)}</strong>
                   <div class="hint">${esc(a.dojang)}${mod} · Cobro: ${esc(cobro)}</div>
                 </div>
-                <button type="button" class="btn btn-primary btn-sm"
-                  data-quick-pay="${esc(a.id || '')}"
-                  data-alert-nombre="${esc(title)}"
-                  data-alert-dojang="${esc(a.dojang || '')}">Cobrar</button>
+                <div style="display:flex;gap:6px;flex-shrink:0;">
+                  <button type="button" class="btn btn-outline btn-sm"
+                    data-alert-wa="${esc(a.id || '')}"
+                    data-alert-nombre="${esc(title)}"
+                    data-alert-dojang="${esc(a.dojang || '')}"
+                    data-alert-cobro="${esc(cobro)}">WA</button>
+                  <button type="button" class="btn btn-primary btn-sm"
+                    data-quick-pay="${esc(a.id || '')}"
+                    data-alert-nombre="${esc(title)}"
+                    data-alert-dojang="${esc(a.dojang || '')}">Cobrar</button>
+                </div>
               </div>`;
             })
             .join('')}
@@ -210,6 +218,21 @@ export async function renderCajaView(container, ctx) {
     container.querySelector('#caja-btn-gasto')?.addEventListener('click', () => openMovementModal('GASTO'));
     container.querySelector('#caja-btn-cuota')?.addEventListener('click', () => openCuotaModal(''));
     container.querySelector('#caja-btn-arqueo')?.addEventListener('click', openArqueoModal);
+
+    container.querySelectorAll('[data-alert-wa]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        playTap();
+        const nombre = btn.getAttribute('data-alert-nombre') || '';
+        const cobro = btn.getAttribute('data-alert-cobro') || '';
+        const resolvedId = resolveStudentIdFromAlert(
+          btn.getAttribute('data-alert-wa'),
+          nombre,
+          btn.getAttribute('data-alert-dojang')
+        );
+        const resolved = await resolveStudentPhone(resolvedId, nombre);
+        openWhatsAppModal(ctx, { ...resolved, periodo: cobro }, 'cuota');
+      });
+    });
 
     container.querySelectorAll('[data-quick-pay]').forEach((btn) => {
       btn.addEventListener('click', () => {

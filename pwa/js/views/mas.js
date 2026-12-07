@@ -51,6 +51,22 @@ export async function renderMasView(container, ctx) {
         <div class="hub-desc">Red Argentina, eventos y liquidación ARS.</div>
         ${mzaAlum !== undefined ? `<span class="badge badge-blue">${mzaAlum} alum.</span>` : ''}
       </button>
+
+      <button type="button" class="hub-card" data-hub-nav="enlaces">
+        <div class="hub-icon">
+          <svg class="topbar-svg" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        </div>
+        <div class="hub-title">Enlaces y Tarjetas</div>
+        <div class="hub-desc">Formularios, tarjetas digitales y cumpleaños en 1 toque.</div>
+      </button>
+
+      <button type="button" class="hub-card" data-hub-nav="reportes">
+        <div class="hub-icon">
+          <svg class="topbar-svg" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+        </div>
+        <div class="hub-title">Reportes CSV</div>
+        <div class="hub-desc">Exportar Caja, Alumnos, Volanteo y resumen mensual.</div>
+      </button>
     </div>
 
     <div class="card">

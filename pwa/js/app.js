@@ -24,9 +24,10 @@ import { renderIaView } from './views/ia.js';
 import { renderMendozaView } from './views/mendoza.js';
 import { renderVolanteoView } from './views/volanteo.js';
 import { renderMasView } from './views/mas.js';
+import { renderEnlacesView, renderReportesView } from './views/herramientas.js';
 import { openHoyModal } from './views/hoy.js';
 
-const PWA_VERSION = 'v11';
+const PWA_VERSION = 'v12';
 const BACKEND_VERSION = 'gas_bot v8.16';
 
 const TAB_TITLES = {
@@ -38,7 +39,9 @@ const TAB_TITLES = {
   volanteo: 'Volanteo GPS',
   mendoza: 'Mendoza',
   examen: 'Exámenes',
-  stock: 'Stock'
+  stock: 'Stock',
+  enlaces: 'Enlaces y Tarjetas',
+  reportes: 'Reportes'
 };
 
 let currentTab = 'asistencia';
@@ -157,7 +160,7 @@ async function switchTab(tab) {
   currentTab = tab;
   topbarTitle.textContent = TAB_TITLES[tab] || 'CHS';
 
-  const masChildren = new Set(['mas', 'volanteo', 'examen', 'stock', 'mendoza']);
+  const masChildren = new Set(['mas', 'volanteo', 'examen', 'stock', 'mendoza', 'enlaces', 'reportes']);
   const navHighlight = masChildren.has(tab) ? 'mas' : tab;
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-tab') === navHighlight);
@@ -187,7 +190,7 @@ async function switchTab(tab) {
   };
 
   let targetEl = viewContainer;
-  if (tab === 'volanteo' || tab === 'examen' || tab === 'stock' || tab === 'mendoza') {
+  if (tab === 'volanteo' || tab === 'examen' || tab === 'stock' || tab === 'mendoza' || tab === 'enlaces' || tab === 'reportes') {
     viewContainer.innerHTML = `
       <div class="subview-backbar">
         <button type="button" id="subview-back-btn" class="btn btn-outline btn-sm">← Más</button>
@@ -218,6 +221,10 @@ async function switchTab(tab) {
     currentViewController = await renderMendozaView(targetEl, ctx);
   } else if (tab === 'examen') {
     currentViewController = await renderExamenView(targetEl, ctx);
+  } else if (tab === 'enlaces') {
+    currentViewController = await renderEnlacesView(targetEl, ctx);
+  } else if (tab === 'reportes') {
+    currentViewController = await renderReportesView(targetEl, ctx);
   } else {
     currentViewController = await renderStockView(targetEl, ctx);
   }
