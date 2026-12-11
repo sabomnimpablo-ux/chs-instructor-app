@@ -10,6 +10,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre_tool_guard.mjs",
+            "timeout": 10
+          }
+        ]
       }
     ]
   }

@@ -1,0 +1,100 @@
+import { getConfig, getSession } from './storage.js';
+
+export const DEFAULT_AREZZO_PROFILE = {
+  userId: 'arezzo',
+  displayName: 'Sabonim Pablo Gil',
+  role: 'director_ita',
+  danRank: 5,
+  formalAddress: 'vos',
+  locale: 'it-IT',
+  currency: 'EUR',
+  currencySymbol: '€',
+  studentIdPrefix: 'AR-',
+  timezone: 'Europe/Rome',
+  sedes: ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym'],
+  accounts: ['Efectivo', 'Banco Personal', 'Cuenta ASD'],
+  paymentMethods: ['Contanti', 'Conto ASD', 'Banco Personal', 'Bonifico', 'Recepción Gym'],
+  features: {
+    asistencia: true,
+    caja: true,
+    alumnos: true,
+    ia: true,
+    volanteo: true,
+    examen: true,
+    stock: true,
+    enlaces: true,
+    reportes: true,
+    asdCompliance: true,
+    dynamicGroups: false,
+    canChangePin: false,
+    canChangeHandle: false,
+    showSubscription: false,
+    mendozaRed: true,
+    redGlobal: false,
+    canManageInstructors: false,
+    instructorInviteLink: false,
+    studentPublicLinks: true,
+    bulkImportStudents: false,
+    catalogLocalEur: false,
+    feedbackInbox: false,
+    canManageFeedback: false,
+    canEditDojangProfile: false
+  },
+  networkView: {
+    tabTitle: 'Mendoza',
+    mode: 'mendoza_line'
+  }
+};
+
+export function getProfile() {
+  const session = getSession();
+  if (session && session.profile && typeof session.profile === 'object') {
+    return {
+      ...DEFAULT_AREZZO_PROFILE,
+      ...session.profile,
+      features: {
+        ...DEFAULT_AREZZO_PROFILE.features,
+        ...(session.profile.features || {})
+      },
+      networkView: {
+        ...DEFAULT_AREZZO_PROFILE.networkView,
+        ...(session.profile.networkView || {})
+      }
+    };
+  }
+  return DEFAULT_AREZZO_PROFILE;
+}
+
+export function isFeatureEnabled(key) {
+  const p = getProfile();
+  return Boolean(p.features && p.features[key]);
+}
+
+export function isUsted() {
+  return getProfile().formalAddress === 'usted';
+}
+
+export function getCurrencySymbol() {
+  return getProfile().currencySymbol || '€';
+}
+
+export function isArsProfile() {
+  return getProfile().currency === 'ARS';
+}
+
+export function formatMoney(amount, profileOpt = null) {
+  const p = profileOpt || getProfile();
+  const num = Number(amount || 0);
+  if (p.currency === 'ARS') {
+    const rounded = Math.round(num);
+    return `$ ${rounded.toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} ARS`;
+  }
+  return `${num.toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} €`;
+}
+
+export function isCloudflareBackendUrl(rawUrl) {
+  const cfg = getConfig();
+  if (!rawUrl && cfg.mode === 'demo') return false;
+  const clean = String(rawUrl || cfg.apiUrl || '').trim();
+  return /workers\.dev|chs-red-api/i.test(clean);
+}

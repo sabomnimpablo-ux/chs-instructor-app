@@ -1,4 +1,6 @@
 import { callApi } from '../api.js';
+import { tr } from '../i18n.js';
+import { formatMoney, getProfile, isUsted } from '../profile.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap } from '../sound.js';
 import { buildChsMessage, waHref } from '../whatsapp.js';
@@ -9,11 +11,6 @@ function esc(v) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-
-function fmtEur(n) {
-  const num = Number(n || 0);
-  return `${num.toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} €`;
 }
 
 function waBirthdayHref(b) {
@@ -36,17 +33,14 @@ function buildFallbackHoyFromCaches() {
     birthdaysToday: [],
     calendarToday: [],
     cajaResumen: {
-      totalDisponible: caja?.totalDisponible ?? 0,
-      efectivo: caja?.cuentas?.['Efectivo'] ?? 0,
-      banco: caja?.cuentas?.['Banco Personal'] ?? 0,
-      asd: caja?.cuentas?.['Cuenta ASD'] ?? 0
+      totalDisponible: caja?.totalDisponible ?? 0
     },
     cuotasCounts: {
       vencidos: (alertas.vencidos || []).length,
       esteMes: (alertas.esteMes || []).length,
       proximoMes: (alertas.proximoMes || []).length
     },
-    pendingTrialsCount: (stu?.pendingTrials || []).filter((t) => t.stato === 'Prenotata').length,
+    pendingTrialsCount: (stu?.pendingTrials || []).filter((t) => ['prenotata', 'reservada'].includes(String(t.stato || '').toLowerCase())).length,
     nextExamen: ex?.evento
       ? {
           fecha: ex.evento.fecha,
@@ -60,6 +54,8 @@ function buildFallbackHoyFromCaches() {
 }
 
 export async function openHoyModal(ctx) {
+  const profile = getProfile();
+  const usted = isUsted();
   let hoyData = getModuleCache('hoy')?.data || buildFallbackHoyFromCaches();
 
   function renderModalContent(data, note = '') {
@@ -72,40 +68,45 @@ export async function openHoyModal(ctx) {
 
     const html = `
       <div class="form-stack">
+        ${
+          usted
+            ? `<div class="alert-box alert-blue">Bienvenido, <strong>${esc(profile.displayName)}</strong>. Su resumen operativo de hoy:</div>`
+            : ''
+        }
         ${note ? `<div class="alert-box alert-amber">${esc(note)}</div>` : ''}
 
         <div class="card dobok-accent" style="margin-bottom:0;">
-          <div class="hero-label">Turno sugerido hoy (${esc(data.serverDate || '—')})</div>
+          <div class="hero-label">${tr('Turno sugerido hoy', 'Turno suggerito oggi')} (${esc(data.serverDate || '—')})</div>
           <strong style="display:block;font-size:1rem;margin:4px 0 10px;">
-            ${grp ? esc(grp.label) : 'Sin turno sugerido'}
+            ${grp ? esc(grp.label) : tr('Sin turno sugerido', 'Nessun turno suggerito')}
           </strong>
           <button type="button" id="hoy-go-lista" class="btn btn-primary btn-sm" style="width:100%;">
-            Ir a Tomar Lista
+            ${tr('Ir a Tomar Lista', 'Vai alle Presenze')}
           </button>
         </div>
 
         <div class="kv-grid">
           <button type="button" class="kv-item" id="hoy-go-caja" style="text-align:left;cursor:pointer;">
-            <small>Caja Disponible</small>
-            <strong>${fmtEur(caja.totalDisponible)}</strong>
+            <small>${tr('Caja Disponible', 'Cassa Disponibile')}</small>
+            <strong>${formatMoney(caja.totalDisponible)}</strong>
           </button>
           <button type="button" class="kv-item" id="hoy-go-cuotas" style="text-align:left;cursor:pointer;">
-            <small>Cuotas Alertas</small>
-            <strong>${Number(cuo.vencidos || 0)} venc. · ${Number(cuo.esteMes || 0)} mes</strong>
+            <small>${tr('Cuotas Alertas', 'Quote in Scadenza')}</small>
+            <strong>${Number(cuo.vencidos || 0)} ${tr('venc.', 'scad.')} · ${Number(cuo.esteMes || 0)} ${tr('mes', 'mese')}</strong>
           </button>
           <button type="button" class="kv-item" id="hoy-go-pruebas" style="text-align:left;cursor:pointer;">
-            <small>Pruebas Pendientes</small>
-            <strong>${Number(data.pendingTrialsCount || 0)} reservas</strong>
+            <small>${tr('Pruebas Pendientes', 'Prove in Attesa')}</small>
+            <strong>${Number(data.pendingTrialsCount || 0)} ${tr('reservas', 'prenotazioni')}</strong>
           </button>
           <button type="button" class="kv-item" id="hoy-go-examen" style="text-align:left;cursor:pointer;">
-            <small>Próximo Examen</small>
-            <strong>${nextEx ? `${esc(nextEx.fecha)} (${nextEx.pagados}/${nextEx.totalCandidatos})` : 'Sin fecha'}</strong>
+            <small>${tr('Próximo Examen', 'Prossimo Esame')}</small>
+            <strong>${nextEx ? `${esc(nextEx.fecha)} (${nextEx.pagados}/${nextEx.totalCandidatos})` : tr('Sin fecha', 'Da definire')}</strong>
           </button>
         </div>
 
         <div class="card" style="margin-bottom:0;">
           <div class="card-header" style="margin-bottom:6px;">
-            <h4 class="card-title">Cumpleaños de hoy (${bdays.length})</h4>
+            <h4 class="card-title">${tr('Cumpleaños de hoy', 'Compleanni di oggi')} (${bdays.length})</h4>
           </div>
           ${
             bdays.length
@@ -116,23 +117,23 @@ export async function openHoyModal(ctx) {
                     <div class="list-item" style="padding:6px 0;">
                       <div>
                         <strong>${esc(b.nome)}</strong>
-                        <div class="hint">${esc(b.sede)}${b.eta ? ` · ${b.eta} años` : ''}</div>
+                        <div class="hint">${esc(b.sede)}${b.eta ? ` · ${b.eta} ${tr('años', 'anni')}` : ''}</div>
                       </div>
-                      ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-success btn-sm">Saludar</a>` : ''}
+                      ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-success btn-sm">${tr('Saludar', 'Auguri')}</a>` : ''}
                     </div>`;
                   })
                   .join('')
-              : `<p class="hint" style="margin:0;">Hoy no hay cumpleaños registrados.</p>`
+              : `<p class="hint" style="margin:0;">${tr('Hoy no hay cumpleaños registrados.', 'Nessun compleanno registrato oggi.')}</p>`
           }
         </div>
 
-        <div class="card" style="margin-bottom:0;">
-          <div class="card-header" style="margin-bottom:6px;">
-            <h4 class="card-title">Agenda de hoy (${cal.length})</h4>
-          </div>
-          ${
-            cal.length
-              ? cal
+        ${
+          cal.length
+            ? `<div class="card" style="margin-bottom:0;">
+                <div class="card-header" style="margin-bottom:6px;">
+                  <h4 class="card-title">${tr('Agenda de hoy', 'Agenda di oggi')} (${cal.length})</h4>
+                </div>
+                ${cal
                   .map(
                     (ev) => `
                     <div class="list-item" style="padding:6px 0;">
@@ -142,19 +143,19 @@ export async function openHoyModal(ctx) {
                       </div>
                     </div>`
                   )
-                  .join('')
-              : `<p class="hint" style="margin:0;">Sin eventos adicionales en Calendar hoy.</p>`
-          }
-        </div>
+                  .join('')}
+              </div>`
+            : ''
+        }
 
         <div style="display:flex;gap:8px;">
-          <button type="button" id="hoy-go-ia" class="btn btn-outline btn-sm" style="flex:1;">Asistente IA</button>
-          <button type="button" id="hoy-go-volanteo" class="btn btn-outline btn-sm" style="flex:1;">Volanteo GPS</button>
+          <button type="button" id="hoy-go-ia" class="btn btn-outline btn-sm" style="flex:1;">${tr('Asistente IA', 'Assistente IA')}</button>
+          <button type="button" id="hoy-go-volanteo" class="btn btn-outline btn-sm" style="flex:1;">${tr('Volanteo GPS', 'Volantinaggio GPS')}</button>
         </div>
       </div>
     `;
 
-    ctx.openModal('Resumen de Hoy', html, (modalEl) => {
+    ctx.openModal(tr('Resumen de Hoy', 'Riepilogo di Oggi'), html, (modalEl) => {
       modalEl.querySelector('#hoy-go-lista')?.addEventListener('click', () => {
         playTap();
         ctx.closeModal();
@@ -211,10 +212,10 @@ export async function openHoyModal(ctx) {
     if (err.errorCode === 'UNKNOWN_ACTION') {
       renderModalContent(
         buildFallbackHoyFromCaches(),
-        'Resumen armado con caché local (actualizá gas_bot a v8.14 para ver cumpleaños y Calendar en vivo).'
+        tr('Resumen armado con caché local.', 'Riepilogo creato dalla cache locale.')
       );
     } else if (err.isNetworkError) {
-      renderModalContent(hoyData, 'Sin señal: mostrando datos desde caché local.');
+      renderModalContent(hoyData, tr('Sin señal: mostrando datos desde caché local.', 'Offline: dati dalla cache locale.'));
     }
   }
 }

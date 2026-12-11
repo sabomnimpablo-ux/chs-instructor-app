@@ -36,6 +36,8 @@ function removeKey(key) {
 const DEFAULT_CONFIG = {
   mode: 'live',
   apiUrl: '',
+  userId: '',
+  language: 'auto',
   simulateOffline: false,
   soundEnabled: true,
   hapticsEnabled: true,
@@ -64,23 +66,42 @@ export function clearSession() {
   removeKey('session');
 }
 
+export function getRedAdminSession() {
+  return readJson('red_admin_session', null);
+}
+
+export function setRedAdminSession(session) {
+  writeJson('red_admin_session', session);
+}
+
+export function clearRedAdminSession() {
+  removeKey('red_admin_session');
+}
+
+function getCacheScope() {
+  const session = getSession();
+  const cfg = getConfig();
+  const raw = session?.profile?.userId || (cfg.mode === 'demo' ? 'demo' : cfg.userId || 'arezzo');
+  return String(raw).toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+}
+
 export function getModuleCache(moduleName) {
-  return readJson(`cache_${moduleName}`, null);
+  return readJson(`cache_${getCacheScope()}_${moduleName}`, null);
 }
 
 export function setModuleCache(moduleName, data) {
-  writeJson(`cache_${moduleName}`, {
+  writeJson(`cache_${getCacheScope()}_${moduleName}`, {
     savedAt: new Date().toISOString(),
     data
   });
 }
 
 export function getOfflineQueue() {
-  return readJson('offline_queue', []);
+  return readJson(`offline_queue_${getCacheScope()}`, []);
 }
 
 export function setOfflineQueue(items) {
-  writeJson('offline_queue', items);
+  writeJson(`offline_queue_${getCacheScope()}`, items);
 }
 
 export function getDemoDbRaw() {
@@ -96,38 +117,38 @@ export function clearDemoDb() {
 }
 
 export function getVolanteoRoutes() {
-  return readJson('volanteo_routes', []);
+  return readJson(`volanteo_routes_${getCacheScope()}`, []);
 }
 
 export function setVolanteoRoutes(routes) {
   const list = Array.isArray(routes) ? routes : [];
-  writeJson('volanteo_routes', list);
+  writeJson(`volanteo_routes_${getCacheScope()}`, list);
   return list;
 }
 
 export function getVolanteoDraft() {
-  return readJson('volanteo_draft', null);
+  return readJson(`volanteo_draft_${getCacheScope()}`, null);
 }
 
 export function setVolanteoDraft(draft) {
   if (!draft) {
-    removeKey('volanteo_draft');
+    removeKey(`volanteo_draft_${getCacheScope()}`);
     return null;
   }
-  writeJson('volanteo_draft', draft);
+  writeJson(`volanteo_draft_${getCacheScope()}`, draft);
   return draft;
 }
 
 export function clearVolanteoDraft() {
-  removeKey('volanteo_draft');
+  removeKey(`volanteo_draft_${getCacheScope()}`);
 }
 
 export function getAiChatHistory() {
-  return readJson('ai_chat_history', []);
+  return readJson(`ai_chat_history_${getCacheScope()}`, []);
 }
 
 export function setAiChatHistory(messages) {
   const trimmed = Array.isArray(messages) ? messages.slice(-30) : [];
-  writeJson('ai_chat_history', trimmed);
+  writeJson(`ai_chat_history_${getCacheScope()}`, trimmed);
   return trimmed;
 }

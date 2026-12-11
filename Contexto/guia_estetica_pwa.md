@@ -18,11 +18,11 @@
   - Ya validado por Sabonim en `chs_tokens.css` para herramientas operativas y formularios.
   - Garantiza **máxima legibilidad bajo luz intensa de gimnasio** (turnos de mañana, tarde y pausas rápidas) y transmite orden inmediato al pasar lista o revisar fichas.
 - **Tema secundario integrado — Modo Oscuro Editorial CHS (`[data-theme="dark"]`):**
-  - Coherente con la estética editorial oscura oficial (`#080808`, nunca azul marino genérico `#0b1120` como el actual de `pwa/css/styles.css`).
+  - Coherente con la estética editorial oscura oficial (`#080808`, reemplazando el azul marino genérico `#0b1120` anterior en `pwa/css/styles.css`).
   - Ideal para los **turnos nocturnos** (19:30, 21:00, 21:30) y el cierre de Caja al terminar la jornada, sin encandilar. Conviene ofrecer un toggle directo en Ajustes o cabecera (y opcionalmente respetar `prefers-color-scheme`).
 
 ### Detalles que transmiten orden, calma y placer táctil
-- **Disciplina cromática 60–30–10:** 60 % fondos neutros limpios (`#F8FAFC` / `#FFFFFF` o `#080808` / `#121316`), 30 % negro institucional y tipografía de alto contraste, y <= 10 % de **Rojo Oficial CHS (`#ED3237`)** más acentos semánticos estrictos. **Eliminar el azul corporativo genérico (`#1d4ed8`)** presente en `pwa/css/styles.css`.
+- **Disciplina cromática 60–30–10:** 60 % fondos neutros limpios (`#F8FAFC` / `#FFFFFF` o `#080808` / `#121316`), 30 % negro institucional y tipografía de alto contraste, y <= 10 % de **Rojo Oficial CHS (`#ED3237`)** más acentos semánticos estrictos. **Sin azul corporativo genérico (`#1d4ed8`)** en `pwa/css/styles.css`.
 - **Contraste alto verificado siempre:** Por aprendizaje expreso del Sabonim, está prohibido usar texto gris demasiado apagado sobre fondo claro o etiquetas pastel de bajo contraste (amarillos/verdes lavados con texto ilegible).
 - **Micro-feedback sereno e inmediato:** Transiciones rápidas (`140–180ms`), leve compresión táctil al tocar tarjetas o botones (`scale(0.985)`) y un indicador discreto de estado (`Sincronizado`) que dé tranquilidad sin robar protagonismo.
 
@@ -30,7 +30,7 @@
 
 ## 2. Paleta exacta de marca (CSS Variables)
 
-Lista para reemplazar el bloque `:root` y `[data-theme="dark"]` de `pwa/css/styles.css`. Mantiene compatibilidad con los nombres de variables existentes (`--navy`, `--primary`, `--accent`, `--belt-crimson`, `--surface-2`, `--green`, `--amber`, `--red`) y suma tokens semánticos `-soft`, `-solid` y de texto secundario.
+Tokens CSS oficiales implementados en el bloque `:root` y `[data-theme="dark"]` de `pwa/css/styles.css`. Mantiene compatibilidad con los nombres de variables existentes (`--navy`, `--primary`, `--accent`, `--belt-crimson`, `--surface-2`, `--green`, `--amber`, `--red`) y suma tokens semánticos `-soft`, `-solid` y de texto secundario.
 
 > **Nota crítica de marca:** El Rojo Oficial CHS medido directamente del escudo `assets/CHS.png` es **`#ED3237`**. Reemplaza en toda pieza nueva a rojos anteriores (`#D90429`, `#ED1C24`, `#dc2626`). Para estados semánticos de error/ausencia se usa `#B91C1C` (claro) y `#F87171` (oscuro) para diferenciar alerta de identidad y asegurar contraste WCAG AA.
 
@@ -149,7 +149,7 @@ Lista para reemplazar el bloque `:root` y `[data-theme="dark"]` de `pwa/css/styl
 | `--gold` (`#B45309` / `#F59E0B`) | Badges de mérito, grados Dan y vista de **Exámenes** | No usar amarillo chillón sin fondo de contraste |
 | `--green` / `--amber` / `--red` | Presente/Cobrado, Pendiente/Stock bajo, Ausente/Error | Usar `--*-soft` solo como fondo de pill con `--*` de texto encima |
 
-> **Meta tags recomendados:** En `pwa/index.html` y `pwa/manifest.json`, actualizar `<meta name="theme-color" content="#080808">` y el fondo oscuro de `.login-screen` a un degradado sutil neutro (`radial-gradient(circle at top right, #18181B 0%, #080808 75%)`).
+> **Meta tags aplicados:** En `pwa/index.html` y `pwa/manifest.json` se mantiene `<meta name="theme-color" content="#080808">` y el fondo oscuro de `.login-screen` con degradado sutil neutro (`radial-gradient(circle at top right, #18181B 0%, #080808 75%)`).
 
 ---
 
@@ -177,7 +177,7 @@ Lista para reemplazar el bloque `:root` y `[data-theme="dark"]` de `pwa/css/styl
 ### Cómo integrar la identidad Taekwon-Do Chul Hak San (ITFU) con sutileza
 1. **Línea de identidad en cabecera:** Un borde inferior fino de `2px solid var(--accent)` (`#ED3237`) en `.topbar`, o una barra corta centrada de `44px × 3px` en `#ED3237` debajo del título en la pantalla de Login (heredada de `.chs-brand-stripe` de `chs_tokens.css`).
 2. **Filete lateral tipo Dobok:** En tarjetas prioritarias (ej. resumen de Caja del día o turno activo en Asistencia), usar un acento izquierdo discreto de `3px` (`border-left: 3px solid var(--accent)` o `var(--navy)`), evocando la sobriedad lineal del Dobok oficial de Sabum V Dan sin recargar el layout.
-3. **Iconografía lineal uniforme:** Mantener SVGs limpios (`stroke-width: 1.75`, `stroke-linecap: round`, `stroke-linejoin: round`) en toda la interfaz. Conviene migrar los 3 caracteres tipográficos actuales de la topbar (`♪`, `↻`, `⚙` en `pwa/index.html`) a iconos SVG lineales con el mismo trazo que la `bottom-nav` para lograr acabado nativo.
+3. **Iconografía lineal uniforme:** SVGs limpios (`stroke-width: 1.75`, `stroke-linecap: round`, `stroke-linejoin: round`) en toda la interfaz, incluyendo la topbar (`pwa/index.html`) y la `bottom-nav`, logrando acabado nativo.
 4. **Indicadores geométricos de cinturón (Exámenes / Info):** Mostrar el grado con una **píldora o barra bipartita geométrica limpia** (ej. barra blanca con punta amarilla, azul con punta roja, negra con ribete dorado) en lugar de emojis Unicode.
 5. **Escudo oficial limpio:** Usar el logotipo derivado de `CHS.png` en el Login y como ícono instalable de la PWA. Nunca dibujar un escudo alternativo ni deformarlo.
 6. **Micro-copy fiel a la marca:** Donde aparezcan textos de interfaz o subtítulos institucionales, usar siempre **`Taekwon-Do Chul Hak San`**, **`ITFU`** (nunca `ITF` a secas) y **`Dojang`** (evitar términos ajenos a la escuela).

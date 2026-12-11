@@ -1,4 +1,5 @@
 import { getDemoDbRaw, setDemoDbRaw, clearDemoDb } from './storage.js';
+import { buildNameKeys, normalizeBeltPreview } from './spreadsheetParser.js';
 
 export const PASSAPORTO_OPTIONS = [
   'Consegnato in palestra',
@@ -548,13 +549,18 @@ function createInitialDb() {
     }
   ];
 
+  const ym = today.slice(0, 7);
   const presenze = [
-    { dateStr: '2026-12-02', groupId: 'PPL_JUNIOR', id: 'AR-002', name: 'Rossi Matteo', status: 'NO', note: '' },
-    { dateStr: '2026-12-04', groupId: 'PPL_JUNIOR', id: 'AR-002', name: 'Rossi Matteo', status: 'NO', note: '' },
-    { dateStr: '2026-12-02', groupId: 'PPL_JUNIOR', id: 'AR-003', name: 'Bianchi Sofia', status: 'SÍ', note: '' },
-    { dateStr: '2026-12-04', groupId: 'PPL_JUNIOR', id: 'AR-003', name: 'Bianchi Sofia', status: 'SÍ', note: '' },
-    { dateStr: '2026-12-03', groupId: 'GSG_KIDS', id: 'AR-006', name: 'Ferrari Tommaso', status: 'NO', note: '' },
-    { dateStr: '2026-12-05', groupId: 'GSG_KIDS', id: 'AR-006', name: 'Ferrari Tommaso', status: 'NO', note: '' },
+    { dateStr: `${ym}-02`, groupId: 'PPL_JUNIOR', id: 'AR-002', name: 'Rossi Matteo', status: 'NO', note: '' },
+    { dateStr: `${ym}-04`, groupId: 'PPL_JUNIOR', id: 'AR-002', name: 'Rossi Matteo', status: 'NO', note: '' },
+    { dateStr: `${ym}-02`, groupId: 'PPL_JUNIOR', id: 'AR-003', name: 'Bianchi Sofia', status: 'SÍ', note: '' },
+    { dateStr: `${ym}-04`, groupId: 'PPL_JUNIOR', id: 'AR-003', name: 'Bianchi Sofia', status: 'SÍ', note: '' },
+    { dateStr: `${ym}-03`, groupId: 'GSG_KIDS', id: 'AR-006', name: 'Ferrari Tommaso', status: 'NO', note: '' },
+    { dateStr: `${ym}-05`, groupId: 'GSG_KIDS', id: 'AR-006', name: 'Ferrari Tommaso', status: 'NO', note: '' },
+    { dateStr: `${ym}-02`, groupId: 'PPL_KIDS', id: 'AR-001', name: 'Rossi Lorenzo', status: 'SÍ', note: '' },
+    { dateStr: `${ym}-04`, groupId: 'PPL_KIDS', id: 'AR-001', name: 'Rossi Lorenzo', status: 'SÍ', note: '' },
+    { dateStr: `${ym}-02`, groupId: 'PPL_KIDS', id: 'AR-008', name: 'Galli Alessandro', status: 'SÍ', note: '' },
+    { dateStr: `${ym}-04`, groupId: 'PPL_KIDS', id: 'AR-008', name: 'Galli Alessandro', status: 'NO', note: '' },
     { dateStr: today, groupId: 'PPL_KIDS', id: 'AR-001', name: 'Rossi Lorenzo', status: 'SÍ', note: '' }
   ];
 
@@ -1015,10 +1021,12 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
 
   const writeActions = new Set([
     'PWA_SAVE_ATTENDANCE',
+    'PWA_TOGGLE_ATTENDANCE_CELL',
     'PWA_CAJA_MOVEMENT',
     'PWA_CAJA_SET_EXACT',
     'PWA_REGISTER_ABBONAMENTO',
     'PWA_UPSERT_STUDENT',
+    'PWA_IMPORT_STUDENTS',
     'PWA_PROVA_UPDATE_STATUS',
     'PWA_EXAM_UPDATE_CANDIDATE',
     'PWA_EXAM_SAVE_EXPENSE',
@@ -1030,6 +1038,8 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     'PWA_EXAM_UPDATE_CONFIG',
     'PWA_EXAM_CLOSE_AND_PROMOTE',
     'PWA_AI_EXECUTE',
+    'PWA_CREATE_FEEDBACK',
+    'PWA_ADMIN_UPDATE_FEEDBACK',
     'PWA_VOLANTEO_SAVE'
   ]);
 
@@ -1126,6 +1136,116 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       dateStr,
       groupId,
       updatedStreaks: computeStreaks(db)
+    });
+  } else if (action === 'PWA_GET_ATTENDANCE_MONTH') {
+    const serverDate = todayIsoRome();
+    const monthStr = /^\d{4}-\d{2}$/.test(String(payload?.monthStr || '')) ? payload.monthStr : serverDate.slice(0, 7);
+    const groupId = payload?.groupId || suggestGroupId(serverDate);
+
+    const monthRecs = db.presenze.filter((r) => r.groupId === groupId && String(r.dateStr || '').startsWith(monthStr));
+    const dateSet = new Set();
+    const trialsByDate = {};
+    const byStudent = new Map();
+    const seenNames = new Map();
+
+    for (const r of monthRecs) {
+      dateSet.add(r.dateStr);
+      if (r.status === 'PRUEBA' || r.id === 'PRUEBA') {
+        if (!trialsByDate[r.dateStr]) trialsByDate[r.dateStr] = [];
+        if (r.name) trialsByDate[r.dateStr].push(r.name);
+        continue;
+      }
+      if (r.status !== 'SÍ' && r.status !== 'NO') continue;
+      if (!byStudent.has(r.id)) byStudent.set(r.id, {});
+      byStudent.get(r.id)[r.dateStr] = r.status;
+      if (r.name) seenNames.set(r.id, r.name);
+    }
+
+    const dates = [...dateSet].sort();
+    const stuMap = new Map();
+    for (const s of db.students) {
+      if ((s.stato === 'Attivo' && studentBelongsToGroup(s, groupId)) || byStudent.has(s.id)) {
+        stuMap.set(s.id, { id: s.id, name: s.cognomeNome, nomeBreve: s.nomeBreve, belt: s.grado });
+      }
+    }
+    for (const [sid, sname] of seenNames.entries()) {
+      if (!stuMap.has(sid)) {
+        stuMap.set(sid, { id: sid, name: sname, nomeBreve: sname.split(/\s+/)[0] || sname, belt: '' });
+      }
+    }
+
+    const rows = [...stuMap.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((st) => {
+        const cells = byStudent.get(st.id) || {};
+        let present = 0;
+        let absent = 0;
+        const ordered = [];
+        for (const d of dates) {
+          if (cells[d] === 'SÍ') {
+            present++;
+            ordered.push('SÍ');
+          } else if (cells[d] === 'NO') {
+            absent++;
+            ordered.push('NO');
+          }
+        }
+        let streak = 0;
+        for (let i = ordered.length - 1; i >= 0; i--) {
+          if (ordered[i] === 'NO') streak++;
+          else break;
+        }
+        const total = present + absent;
+        return {
+          ...st,
+          cells,
+          present,
+          absent,
+          total,
+          pct: total > 0 ? Math.round((present / total) * 100) : 100,
+          streak
+        };
+      });
+
+    res = okResponse(action, reqId, {
+      monthStr,
+      groupId,
+      groups: ATTENDANCE_GROUPS,
+      dates,
+      rows,
+      trialsByDate
+    });
+  } else if (action === 'PWA_TOGGLE_ATTENDANCE_CELL') {
+    const { dateStr = '', groupId = '', studentId = '', studentName = 'Alumno', status = '' } = payload || {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !groupId || !studentId) {
+      return errResponse(action, reqId, 'VALIDATION_ERROR', 'Fecha, turno o alumno inválido.');
+    }
+    db.presenze = db.presenze.filter((r) => !(r.dateStr === dateStr && r.groupId === groupId && r.id === studentId));
+    if (status === 'SÍ' || status === 'NO') {
+      db.presenze.push({ dateStr, groupId, id: studentId, name: studentName, status, note: 'Planilla Mensual' });
+    }
+    const monthPrefix = dateStr.slice(0, 7);
+    const stRecs = db.presenze
+      .filter((r) => r.groupId === groupId && r.id === studentId && String(r.dateStr).startsWith(monthPrefix))
+      .sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+    let present = 0;
+    let absent = 0;
+    let streak = 0;
+    for (const r of stRecs) {
+      if (r.status === 'SÍ') present++;
+      else if (r.status === 'NO') absent++;
+    }
+    for (let i = stRecs.length - 1; i >= 0; i--) {
+      if (stRecs[i].status === 'NO') streak++;
+      else if (stRecs[i].status === 'SÍ') break;
+    }
+    const total = present + absent;
+    res = okResponse(action, reqId, {
+      dateStr,
+      groupId,
+      studentId,
+      status,
+      rowStats: { present, absent, total, pct: total > 0 ? Math.round((present / total) * 100) : 100, streak }
     });
   } else if (action === 'PWA_GET_CAJA') {
     const limit = Number(payload.limitMovements || 40);
@@ -1313,6 +1433,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           stato: s.stato,
           modalitaPagamento: s.modalitaPagamento,
           cellulare: s.cellulare,
+          dni: s.dni || '',
           certificatoMedico: s.certificatoMedico,
           certOk: s.certOk,
           tesseramentoUisp: s.tesseramentoUisp,
@@ -1423,6 +1544,120 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     }
 
     res = okResponse(action, reqId, { student });
+  } else if (action === 'PWA_IMPORT_STUDENTS') {
+    const rawList = Array.isArray(payload?.students) ? payload.students : [];
+    if (!rawList.length) {
+      return errResponse(action, reqId, 'VALIDATION_ERROR', 'No hay alumnos para importar.');
+    }
+    const skipDuplicates = payload?.skipDuplicates !== false;
+    const defaultSede = String(payload?.defaultSede || SEDES[0]).trim();
+    const defaultTurno = String(payload?.defaultTurno || ATTENDANCE_GROUPS[0].id).trim();
+
+    let maxNum = db.students.reduce((acc, s) => {
+      const n = parseInt(String(s.id).replace('AR-', ''), 10);
+      return Number.isNaN(n) ? acc : Math.max(acc, n);
+    }, 0);
+
+    const existingDniSet = new Set();
+    const existingNameSet = new Set();
+    for (const st of db.students) {
+      const d = String(st.dni || '').replace(/\D/g, '');
+      if (d.length >= 5) existingDniSet.add(d);
+      for (const k of buildNameKeys(st.cognomeNome)) existingNameSet.add(k);
+    }
+
+    const imported = [];
+    const skipped = [];
+    const invalid = [];
+
+    for (let idx = 0; idx < rawList.length; idx++) {
+      const item = rawList[idx] && typeof rawList[idx] === 'object' ? rawList[idx] : {};
+      const fullName =
+        String(item.cognomeNome || '').trim() ||
+        [item.apellido, item.nombre].filter(Boolean).join(' ').trim();
+      if (!fullName) {
+        invalid.push({ row: idx + 1, reason: 'Sin nombre y apellido' });
+        continue;
+      }
+      const dniRaw = String(item.dni || '').trim();
+      const dniDigits = dniRaw.replace(/\D/g, '');
+      const nameKeys = buildNameKeys(fullName);
+
+      if (
+        skipDuplicates &&
+        ((dniDigits.length >= 5 && existingDniSet.has(dniDigits)) || nameKeys.some((k) => existingNameSet.has(k)))
+      ) {
+        skipped.push({ row: idx + 1, cognomeNome: fullName, reason: 'Ya existe' });
+        continue;
+      }
+
+      maxNum++;
+      const newId = `AR-${String(maxNum).padStart(3, '0')}`;
+      if (dniDigits.length >= 5) existingDniSet.add(dniDigits);
+      for (const k of nameKeys) existingNameSet.add(k);
+
+      const grado = normalizeBeltPreview(item.grado);
+      const sede = String(item.sede || defaultSede).trim() || defaultSede;
+      const turno = String(item.turno || defaultTurno).trim() || defaultTurno;
+      const student = {
+        id: newId,
+        cognomeNome: fullName,
+        nomeBreve: fullName.split(' ')[0],
+        sede,
+        turno,
+        grado,
+        stato: 'Attivo',
+        modalitaPagamento: 'Mensual',
+        dataDiNascita: String(item.dataDiNascita || '').trim(),
+        eta: '',
+        codiceFiscale: '',
+        dni: dniRaw,
+        cellulare: String(item.cellulare || '').trim(),
+        contattoEmergenza: String(item.contactoEmergencia || item.tutor || '').trim(),
+        saluteNoteMediche: String(item.saluteNoteMediche || '').trim(),
+        indirizzo: String(item.direccion || '').trim(),
+        certificatoMedico: 'Da consegnare',
+        tesseramentoUisp: 'In attesa',
+        statoQuota: 'Nuovo iscritto',
+        noteFamiglia: String(item.noteFamiglia || '').trim(),
+        passaportoSportivo: 'Da richiedere',
+        certOk: false,
+        asdSemaforo: { tesseraOk: false, certOk: false, ammissioneOk: false }
+      };
+      db.students.push(student);
+      imported.push({ id: newId, cognomeNome: fullName, sede, turno, grado });
+    }
+
+    res = okResponse(action, reqId, {
+      importedCount: imported.length,
+      skippedCount: skipped.length,
+      invalidCount: invalid.length,
+      imported: imported.slice(0, 50),
+      skipped: skipped.slice(0, 30),
+      invalid: invalid.slice(0, 30)
+    });
+  } else if (action === 'PWA_GET_FEEDBACK') {
+    const items = Array.isArray(db.feedbackRequests) ? db.feedbackRequests : [];
+    res = okResponse(action, reqId, {
+      isAdminView: true,
+      pendingCount: items.filter((i) => i.status !== 'Resuelto').length,
+      items
+    });
+  } else if (action === 'PWA_CREATE_FEEDBACK') {
+    if (!Array.isArray(db.feedbackRequests)) db.feedbackRequests = [];
+    const item = {
+      id: `FB-DEMO-${Date.now().toString(36).toUpperCase()}`,
+      tenantId: 'demo',
+      userDisplayName: 'Sabonim Demo',
+      category: String(payload?.category || 'Mejora'),
+      title: String(payload?.title || 'Sugerencia').trim(),
+      detail: String(payload?.detail || '').trim(),
+      status: 'Pendiente',
+      adminReply: '',
+      createdAt: new Date().toISOString()
+    };
+    db.feedbackRequests.unshift(item);
+    res = okResponse(action, reqId, { item });
   } else if (action === 'PWA_PROVA_UPDATE_STATUS') {
     const { provaId, stato, noteInterne } = payload;
     const prova = db.pendingTrials.find((p) => p.provaId === provaId);

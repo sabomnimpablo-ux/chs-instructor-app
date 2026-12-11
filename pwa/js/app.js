@@ -1,4 +1,14 @@
 import { callApi, isOfflineEffective, onAuthExpired, testLiveConnection } from './api.js';
+import { applyShellTranslations, getTabTitle, isIt, tr } from './i18n.js';
+import {
+  canOfferInstall,
+  dismissInstallBanner,
+  hasNativePrompt,
+  initInstallPrompt,
+  shouldShowInstallBanner,
+  triggerInstallApp
+} from './installPrompt.js';
+import { getProfile, isCloudflareBackendUrl, isFeatureEnabled, isUsted } from './profile.js';
 import {
   clearSession,
   getConfig,
@@ -26,26 +36,14 @@ import { renderVolanteoView } from './views/volanteo.js';
 import { renderMasView } from './views/mas.js';
 import { renderEnlacesView, renderReportesView } from './views/herramientas.js';
 import { openHoyModal } from './views/hoy.js';
+import { openDojangProfileModal } from './dojangProfileModal.js';
 
-const PWA_VERSION = 'v12';
-const BACKEND_VERSION = 'gas_bot v8.16';
-
-const TAB_TITLES = {
-  asistencia: 'Asistencia',
-  caja: 'Caja',
-  info: 'Alumnos',
-  ia: 'Asistente IA',
-  mas: 'Más módulos',
-  volanteo: 'Volanteo GPS',
-  mendoza: 'Mendoza',
-  examen: 'Exámenes',
-  stock: 'Stock',
-  enlaces: 'Enlaces y Tarjetas',
-  reportes: 'Reportes'
-};
+const PWA_VERSION = 'v25';
+const BACKEND_VERSION = 'gas_bot v8.17 / Red CHS D1 v1.9.0';
 
 let currentTab = 'asistencia';
 let currentViewController = null;
+let navEpoch = 0;
 
 const loginScreen = document.getElementById('login-screen');
 const appShell = document.getElementById('app-shell');
@@ -71,7 +69,9 @@ function applyTheme() {
   document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
   if (themeToggleBtn) {
     themeToggleBtn.innerHTML = isDark ? SVG_SUN : SVG_MOON;
-    themeToggleBtn.title = isDark ? 'Cambiar a Modo Claro Editorial' : 'Cambiar a Modo Oscuro Editorial';
+    themeToggleBtn.title = isDark
+      ? tr('Cambiar a Modo Claro Editorial', 'Passa a Tema Chiaro')
+      : tr('Cambiar a Modo Oscuro Editorial', 'Passa a Tema Scuro');
   }
 }
 
@@ -80,7 +80,9 @@ function updateSoundButton() {
   const cfg = getConfig();
   soundToggleBtn.classList.toggle('is-muted', !cfg.soundEnabled);
   soundToggleBtn.innerHTML = cfg.soundEnabled ? SVG_VOL_ON : SVG_VOL_OFF;
-  soundToggleBtn.title = cfg.soundEnabled ? 'Sonidos activados (tocar para silenciar)' : 'Sonidos silenciados';
+  soundToggleBtn.title = cfg.soundEnabled
+    ? tr('Sonidos activados (tocar para silenciar)', 'Suoni attivi (tocca per silenziare)')
+    : tr('Sonidos silenciados', 'Suoni disattivati');
 }
 
 function toast(msg, type = 'ok') {
@@ -131,12 +133,12 @@ function updateStatusBar() {
   statusPill.classList.remove('is-demo', 'is-offline');
   if (offline) {
     statusPill.classList.add('is-offline');
-    statusText.textContent = cfg.simulateOffline ? 'Offline (Sim)' : 'Sin señal';
+    statusText.textContent = cfg.simulateOffline ? tr('Offline (Sim)', 'Offline (Sim)') : tr('Sin señal', 'Offline');
   } else if (cfg.mode === 'demo') {
     statusPill.classList.add('is-demo');
     statusText.textContent = 'Demo';
   } else {
-    statusText.textContent = 'En Vivo';
+    statusText.textContent = tr('En Vivo', 'Live');
   }
 
   if (pending > 0) {
@@ -156,9 +158,12 @@ async function switchToDemoMode() {
 }
 
 async function switchTab(tab) {
+  const epoch = ++navEpoch;
   currentViewController?.destroy?.();
+  currentViewController = null;
   currentTab = tab;
-  topbarTitle.textContent = TAB_TITLES[tab] || 'CHS';
+  const tabTitle = getTabTitle(tab);
+  topbarTitle.textContent = tabTitle;
 
   const masChildren = new Set(['mas', 'volanteo', 'examen', 'stock', 'mendoza', 'enlaces', 'reportes']);
   const navHighlight = masChildren.has(tab) ? 'mas' : tab;
@@ -184,17 +189,39 @@ async function switchTab(tab) {
         navigateTo: (t) => switchTab(t)
       }),
     navigateTo: (t) => switchTab(t),
+    isActive: () => epoch === navEpoch,
     setSubtitle: (txt) => {
-      topbarSubtitle.textContent = txt;
+      if (epoch === navEpoch) topbarSubtitle.textContent = txt;
     }
   };
 
   let targetEl = viewContainer;
+  const profileNow = getProfile();
+  const sub = profileNow.subscription;
+  const needsSubBanner =
+    isFeatureEnabled('showSubscription') &&
+    sub &&
+    (sub.status === 'suspended' || sub.status === 'grace' || (sub.status === 'trial' && sub.daysLeft !== null && sub.daysLeft <= 5));
+
+  const subBannerHtml = needsSubBanner
+    ? `<div class="alert-box ${sub.status === 'suspended' ? 'alert-red' : 'alert-amber'}" style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+         <span>${
+           sub.status === 'suspended'
+             ? 'Suscripción vencida (solo lectura).'
+             : sub.status === 'grace'
+               ? 'Suscripción en período de gracia.'
+               : `Prueba gratis: quedan ${sub.daysLeft} días.`
+         }</span>
+         <button type="button" id="top-sub-btn" class="btn btn-outline btn-sm">Mi Suscripción</button>
+       </div>`
+    : '';
+
   if (tab === 'volanteo' || tab === 'examen' || tab === 'stock' || tab === 'mendoza' || tab === 'enlaces' || tab === 'reportes') {
     viewContainer.innerHTML = `
+      ${subBannerHtml}
       <div class="subview-backbar">
-        <button type="button" id="subview-back-btn" class="btn btn-outline btn-sm">← Más</button>
-        <span class="hint" style="font-weight:700;">${TAB_TITLES[tab] || ''}</span>
+        <button type="button" id="subview-back-btn" class="btn btn-outline btn-sm">${tr('← Más', '← Altro')}</button>
+        <span class="hint" style="font-weight:700;">${tabTitle}</span>
       </div>
       <div id="subview-body"></div>
     `;
@@ -203,31 +230,46 @@ async function switchTab(tab) {
       switchTab('mas');
     });
     targetEl = viewContainer.querySelector('#subview-body');
+  } else if (subBannerHtml) {
+    viewContainer.innerHTML = `${subBannerHtml}<div id="main-sub-body"></div>`;
+    targetEl = viewContainer.querySelector('#main-sub-body');
   }
 
+  viewContainer.querySelector('#top-sub-btn')?.addEventListener('click', () => {
+    playTap();
+    openSubscriptionModal();
+  });
+
+  let controller = null;
   if (tab === 'asistencia') {
-    currentViewController = await renderAsistenciaView(targetEl, ctx);
+    controller = await renderAsistenciaView(targetEl, ctx);
   } else if (tab === 'caja') {
-    currentViewController = await renderCajaView(targetEl, ctx);
+    controller = await renderCajaView(targetEl, ctx);
   } else if (tab === 'info') {
-    currentViewController = await renderInfoView(targetEl, ctx);
+    controller = await renderInfoView(targetEl, ctx);
   } else if (tab === 'ia') {
-    currentViewController = await renderIaView(targetEl, ctx);
+    controller = await renderIaView(targetEl, ctx);
   } else if (tab === 'mas') {
-    currentViewController = await renderMasView(targetEl, ctx);
+    controller = await renderMasView(targetEl, ctx);
   } else if (tab === 'volanteo') {
-    currentViewController = await renderVolanteoView(targetEl, ctx);
+    controller = await renderVolanteoView(targetEl, ctx);
   } else if (tab === 'mendoza') {
-    currentViewController = await renderMendozaView(targetEl, ctx);
+    controller = await renderMendozaView(targetEl, ctx);
   } else if (tab === 'examen') {
-    currentViewController = await renderExamenView(targetEl, ctx);
+    controller = await renderExamenView(targetEl, ctx);
   } else if (tab === 'enlaces') {
-    currentViewController = await renderEnlacesView(targetEl, ctx);
+    controller = await renderEnlacesView(targetEl, ctx);
   } else if (tab === 'reportes') {
-    currentViewController = await renderReportesView(targetEl, ctx);
+    controller = await renderReportesView(targetEl, ctx);
   } else {
-    currentViewController = await renderStockView(targetEl, ctx);
+    controller = await renderStockView(targetEl, ctx);
   }
+
+  if (epoch !== navEpoch) {
+    controller?.destroy?.();
+    return;
+  }
+  currentViewController = controller;
 }
 
 function showLogin() {
@@ -239,24 +281,56 @@ function showLogin() {
   const liveBtn = document.getElementById('login-mode-live');
   const urlGroup = document.getElementById('live-url-group');
   const urlInput = document.getElementById('login-api-url');
+  const userGroup = document.getElementById('login-user-group');
+  const userInput = document.getElementById('login-user-id');
   const testUrlBtn = document.getElementById('login-test-url');
   const urlStatus = document.getElementById('login-url-status');
   const pinHint = document.getElementById('login-pin-hint');
   const quickDemoBtn = document.getElementById('quick-demo-btn');
 
   urlInput.value = cfg.apiUrl || '';
+  if (userInput) userInput.value = cfg.userId || '';
+
+  function syncUserFieldVisibility(mode, urlVal) {
+    if (!userGroup) return;
+    const showUser = mode === 'live' && isCloudflareBackendUrl(urlVal);
+    userGroup.classList.toggle('hidden', !showUser);
+  }
 
   function syncModeUi(mode) {
+    const langHint = isCloudflareBackendUrl(urlInput.value) && getConfig().language === 'auto' ? 'es' : null;
+    applyShellTranslations(langHint);
     demoBtn.classList.toggle('active', mode === 'demo');
     liveBtn.classList.toggle('active', mode === 'live');
     urlGroup.classList.toggle('hidden', mode !== 'live');
+    syncUserFieldVisibility(mode, urlInput.value);
+    if (testUrlBtn) testUrlBtn.textContent = tr('Probar', 'Testa', langHint);
+    if (urlStatus) {
+      urlStatus.textContent = isCloudflareBackendUrl(urlInput.value)
+        ? tr('Servidor Red CHS listo. Ingresá tu Usuario y PIN.', 'Server Red CHS pronto. Inserisci ID e PIN.', langHint)
+        : tr(
+            'Pegá tu URL /exec de Arezzo o la URL de Red CHS (Workers).',
+            'Incolla il tuo URL /exec di Arezzo o quello di Red CHS (Workers).',
+            langHint
+          );
+    }
     pinHint.innerHTML =
       mode === 'demo'
-        ? 'En Modo Demo el PIN es <strong>1234</strong>.'
-        : 'Ingresá el PIN configurado en <code>PWA_PIN</code> o <code>PERSONAL_PIN</code>.';
+        ? tr('En Modo Demo el PIN es <strong>1234</strong>.', 'In Modalità Demo il PIN è <strong>1234</strong>.', langHint)
+        : isCloudflareBackendUrl(urlInput.value)
+          ? tr('Ingresá tu Usuario ID y tu PIN de Red CHS.', 'Inserisci il tuo ID utente e il tuo PIN Red CHS.', langHint)
+          : tr(
+              'Ingresá el PIN configurado en <code>PWA_PIN</code> o <code>PERSONAL_PIN</code>.',
+              'Inserisci il PIN configurato in <code>PWA_PIN</code> o <code>PERSONAL_PIN</code>.',
+              langHint
+            );
   }
 
   syncModeUi(cfg.mode);
+
+  urlInput.oninput = () => {
+    syncModeUi(getConfig().mode);
+  };
 
   demoBtn.onclick = () => {
     playTap();
@@ -273,15 +347,17 @@ function showLogin() {
     testUrlBtn.onclick = async () => {
       playTap();
       const candidate = urlInput.value.trim();
+      const langHint = isCloudflareBackendUrl(candidate) && getConfig().language === 'auto' ? 'es' : null;
       testUrlBtn.disabled = true;
       testUrlBtn.textContent = '...';
       const res = await testLiveConnection(candidate);
       testUrlBtn.disabled = false;
-      testUrlBtn.textContent = 'Probar';
+      testUrlBtn.textContent = tr('Probar', 'Testa', langHint);
       urlStatus.textContent = res.message;
       urlStatus.style.color = res.ok ? 'var(--green)' : 'var(--red)';
       if (res.ok) {
         setConfig({ apiUrl: candidate, mode: 'live' });
+        syncModeUi('live');
         playSuccess();
         toast(res.message, 'ok');
       } else {
@@ -294,24 +370,33 @@ function showLogin() {
   async function doLogin(pinValue) {
     unlockAudio();
     const latestCfg = getConfig();
+    const userIdVal = (userInput?.value || '').trim().toLowerCase();
     if (latestCfg.mode === 'live') {
       const apiUrl = urlInput.value.trim();
       if (!apiUrl) {
         playError();
-        toast('Pegá la URL /exec de Google Apps Script.', 'warn');
+        toast(tr('Pegá la URL /exec o de Red CHS Workers.', 'Incolla l\'URL /exec o Red CHS Workers.'), 'warn');
         return;
       }
-      setConfig({ apiUrl });
+      setConfig({ apiUrl, userId: userIdVal });
     }
 
     try {
-      const res = await callApi('PWA_LOGIN', { pin: pinValue }, { allowWhenSimulatedOffline: true });
-      setSession({ token: res.data.token, expiresAt: res.data.expiresAt });
+      const res = await callApi(
+        'PWA_LOGIN',
+        { pin: pinValue, ...(userIdVal ? { userId: userIdVal } : {}) },
+        { allowWhenSimulatedOffline: true }
+      );
+      setSession({
+        token: res.data.token,
+        expiresAt: res.data.expiresAt,
+        profile: res.data.profile || null
+      });
       playSuccess();
       showApp();
     } catch (err) {
       playError();
-      toast(err.message || 'PIN inválido', 'err');
+      toast(err.message || tr('PIN inválido', 'PIN non valido'), 'err');
     }
   }
 
@@ -326,83 +411,183 @@ function showLogin() {
     syncModeUi('demo');
     await doLogin('1234');
   };
+  syncInstallUi();
+}
+
+function syncInstallUi() {
+  const loginBtn = document.getElementById('login-install-btn');
+  const banner = document.getElementById('install-banner');
+  const bannerTxt = document.getElementById('install-banner-text');
+  const bannerBtn = document.getElementById('install-banner-btn');
+  const offer = canOfferInstall();
+  const nativeReady = hasNativePrompt();
+
+  if (loginBtn) {
+    loginBtn.classList.toggle('hidden', !offer);
+    loginBtn.textContent = nativeReady
+      ? tr('Instalar App CHS (1 toque)', 'Installa App CHS (1 tocco)')
+      : tr('Instalar App en este dispositivo', 'Installa App su questo dispositivo');
+  }
+
+  if (banner) {
+    banner.classList.toggle('hidden', !shouldShowInstallBanner());
+    if (bannerTxt) {
+      bannerTxt.textContent = isIt()
+        ? "Installa l'App CHS nella schermata Home"
+        : isUsted()
+          ? 'Instale la App CHS en su pantalla de inicio'
+          : 'Instalá la App CHS en tu pantalla de inicio';
+    }
+    if (bannerBtn) {
+      bannerBtn.textContent = tr('Instalar', 'Installa');
+    }
+  }
 }
 
 function showApp() {
   loginScreen.classList.add('hidden');
   appShell.classList.remove('hidden');
+  applyShellTranslations();
+  applyTheme();
+  syncInstallUi();
+  const profile = getProfile();
+  const sideTitle = document.querySelector('.sidebar-brand strong');
+  const sideSub = document.querySelector('.sidebar-brand small');
+  if (sideTitle) sideTitle.textContent = profile.displayName || 'CHS Instructor';
+  if (sideSub) sideSub.textContent = `${profile.danRank ? `${profile.danRank}° Dan · ` : ''}ITFU · ${profile.currency || 'EUR'}`;
   updateStatusBar();
   updateSoundButton();
   switchTab(currentTab);
 }
 
+function openSubscriptionModal() {
+  const profile = getProfile();
+  const sub = profile.subscription || { status: 'trial', label: tr('Prueba gratis', 'Prova gratuita'), paidUntil: '', daysLeft: 30 };
+  const sup = sub.superiorBilling || {};
+  const badgeCls =
+    sub.status === 'suspended' ? 'badge-red' : sub.status === 'grace' ? 'badge-amber' : sub.status === 'active' ? 'badge-green' : 'badge-blue';
+  const waMsg = `¡Hola${sup.name ? ` ${sup.name}` : ''}! Te envío el comprobante para renovar la suscripción de mi App CHS (${profile.loginHandle || profile.userId} · ${profile.displayName}).`;
+  const digits = String(sup.phone || '').replace(/\D+/g, '');
+  const waUrl = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(waMsg)}` : `https://wa.me/?text=${encodeURIComponent(waMsg)}`;
+
+  const html = `
+    <div class="form-stack">
+      <div class="kv-grid">
+        <div class="kv-item"><small>${tr('Estado', 'Stato')}</small><span class="badge ${badgeCls}">${sub.label || tr('Prueba', 'Prova')}</span></div>
+        <div class="kv-item"><small>${tr('Válido hasta', 'Valido fino al')}</small><strong>${sub.paidUntil || tr('30 días prueba', '30 giorni prova')}</strong></div>
+      </div>
+      <div class="alert-box alert-blue">
+        <strong>${tr('Cómo renovar tu suscripción:', 'Come rinnovare l\'abbonamento:')}</strong><br>
+        ${sup.instructions ? sup.instructions.replace(/</g, '&lt;').replace(/>/g, '&gt;') : tr('Consultá el Alias / link de pago directamente con tu Sabonim director de línea.', 'Richiedi i dati di pagamento al tuo Sabonim direttore di linea.')}
+      </div>
+      <a href="${waUrl}" target="_blank" rel="noopener" class="btn btn-success" style="width:100%;">${tr('Avisar pago por WhatsApp', 'Invia ricevuta su WhatsApp')}</a>
+    </div>
+  `;
+  openModal(tr('Mi Suscripción CHS', 'Il Mio Abbonamento CHS'), html);
+}
+
 function openSettingsModal() {
   const cfg = getConfig();
   const queue = getOfflineQueue();
+  const isWorkers = isCloudflareBackendUrl(cfg.apiUrl);
 
   const html = `
     <div class="form-stack">
       <div class="grid-2">
         <div class="field">
-          <label for="cfg-mode">Modo</label>
+          <label for="cfg-mode">${tr('Modo', 'Modalità')}</label>
           <select id="cfg-mode">
-            <option value="live" ${cfg.mode === 'live' ? 'selected' : ''}>En Vivo (GAS)</option>
-            <option value="demo" ${cfg.mode === 'demo' ? 'selected' : ''}>Demo (Ficticio)</option>
+            <option value="live" ${cfg.mode === 'live' ? 'selected' : ''}>${isWorkers ? tr('En Vivo (Red CHS)', 'Live (Red CHS)') : tr('En Vivo (GAS)', 'Live (GAS)')}</option>
+            <option value="demo" ${cfg.mode === 'demo' ? 'selected' : ''}>${tr('Demo (Ficticio)', 'Demo (Simulato)')}</option>
           </select>
         </div>
         <div class="field">
-          <label for="cfg-theme">Estética / Tema</label>
+          <label for="cfg-theme">${tr('Estética / Tema', 'Tema')}</label>
           <select id="cfg-theme">
-            <option value="light" ${cfg.theme !== 'dark' ? 'selected' : ''}>Claro minimalista</option>
-            <option value="dark" ${cfg.theme === 'dark' ? 'selected' : ''}>Oscuro minimalista</option>
+            <option value="light" ${cfg.theme !== 'dark' ? 'selected' : ''}>${tr('Claro minimalista', 'Chiaro minimalista')}</option>
+            <option value="dark" ${cfg.theme === 'dark' ? 'selected' : ''}>${tr('Oscuro minimalista', 'Scuro minimalista')}</option>
           </select>
         </div>
       </div>
 
       <div class="field">
-        <label for="cfg-url">URL WebApp (/exec)</label>
+        <label for="cfg-lang">${tr('Idioma de la App', 'Lingua App')}</label>
+        <select id="cfg-lang">
+          <option value="auto" ${cfg.language === 'auto' || !cfg.language ? 'selected' : ''}>${tr('Automático (según perfil)', 'Automatico (in base al profilo)')}</option>
+          <option value="it" ${cfg.language === 'it' ? 'selected' : ''}>Italiano</option>
+          <option value="es" ${cfg.language === 'es' ? 'selected' : ''}>Español</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="cfg-url">${isWorkers ? tr('URL Servidor Red CHS', 'URL Server Red CHS') : tr('URL WebApp (/exec)', 'URL WebApp (/exec)')}</label>
         <div style="display:flex;gap:6px;align-items:center;">
-          <input id="cfg-url" type="url" value="${cfg.apiUrl || ''}" placeholder="https://script.google.com/macros/s/.../exec" style="flex:1;">
-          <button type="button" id="cfg-test-url" class="btn btn-outline btn-sm">Probar</button>
+          <input id="cfg-url" type="url" value="${cfg.apiUrl || ''}" placeholder="${isWorkers ? 'https://chs-red-api.chs-red-api.workers.dev' : 'https://script.google.com/macros/s/.../exec'}" style="flex:1;">
+          <button type="button" id="cfg-test-url" class="btn btn-outline btn-sm">${tr('Probar', 'Testa')}</button>
         </div>
       </div>
 
       <div class="grid-2">
         <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:0.86rem;">
           <input id="cfg-sound" type="checkbox" ${cfg.soundEnabled ? 'checked' : ''}>
-          Sonidos táctiles
+          ${tr('Sonidos táctiles', 'Suoni tattili')}
         </label>
         <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:0.86rem;">
           <input id="cfg-haptics" type="checkbox" ${cfg.hapticsEnabled ? 'checked' : ''}>
-          Vibración háptica
+          ${tr('Vibración háptica', 'Vibrazione aptica')}
         </label>
       </div>
 
       <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:0.88rem;">
         <input id="cfg-sim-offline" type="checkbox" ${cfg.simulateOffline ? 'checked' : ''}>
-        Simular sin señal (probar cola offline)
+        ${tr('Simular sin señal (probar cola offline)', 'Simula offline (testa coda)')}
       </label>
 
-      <button type="button" id="cfg-save-btn" class="btn btn-primary">Guardar Ajustes</button>
+      <button type="button" id="cfg-save-btn" class="btn btn-primary">${tr('Guardar Ajustes', 'Salva Impostazioni')}</button>
 
       <div class="kv-item">
-        <small>Operaciones en cola offline (${queue.length})</small>
-        <strong>${queue.length ? queue.map((q) => q.label).join(', ') : 'Ninguna pendiente'}</strong>
+        <small>${tr('Operaciones en cola offline', 'Operazioni in coda offline')} (${queue.length})</small>
+        <strong>${queue.length ? queue.map((q) => q.label).join(', ') : tr('Ninguna pendiente', 'Nessuna in attesa')}</strong>
       </div>
 
-      <button type="button" id="cfg-sync-btn" class="btn btn-outline">Sincronizar Cola Ahora (${queue.length})</button>
-      <button type="button" id="cfg-copy-link" class="btn btn-outline">Copiar enlace rápido móvil (#url=)</button>
+      <button type="button" id="cfg-sync-btn" class="btn btn-outline">${tr('Sincronizar Cola Ahora', 'Sincronizza Coda Ora')} (${queue.length})</button>
+      <button type="button" id="cfg-copy-link" class="btn btn-outline">${tr('Copiar enlace rápido móvil (#url=)', 'Copia link rapido mobile (#url=)')}</button>
       ${
-        cfg.mode === 'demo'
-          ? `<button type="button" id="cfg-reset-demo" class="btn btn-outline">Reiniciar Datos Demo</button>`
+        canOfferInstall()
+          ? `<button type="button" id="cfg-install-app" class="btn btn-outline">${tr('Instalar App en este dispositivo', 'Installa App su questo dispositivo')}</button>`
           : ''
       }
-      <button type="button" id="cfg-logout-btn" class="btn btn-danger">Cerrar Sesión</button>
+      ${
+        isFeatureEnabled('canEditDojangProfile')
+          ? `<button type="button" id="cfg-dojang-profile" class="btn btn-outline">${tr('Mi Perfil y Dojangs', 'Il Mio Profilo e Dojang')}</button>`
+          : ''
+      }
+      ${
+        isFeatureEnabled('canChangePin')
+          ? `<button type="button" id="cfg-change-pin" class="btn btn-outline">${tr('Cambiar mi PIN', 'Cambia PIN')}</button>`
+          : ''
+      }
+      ${
+        isFeatureEnabled('showSubscription')
+          ? `<button type="button" id="cfg-subscription" class="btn btn-outline">${tr('Mi Suscripción', 'Il Mio Abbonamento')}</button>`
+          : ''
+      }
+      ${
+        isFeatureEnabled('canChangeHandle')
+          ? `<button type="button" id="cfg-change-handle" class="btn btn-outline">${tr('Cambiar Usuario y Enlace', 'Cambia Utente e Link')}</button>`
+          : ''
+      }
+      ${
+        cfg.mode === 'demo'
+          ? `<button type="button" id="cfg-reset-demo" class="btn btn-outline">${tr('Reiniciar Datos Demo', 'Ripristina Dati Demo')}</button>`
+          : ''
+      }
+      <button type="button" id="cfg-logout-btn" class="btn btn-danger">${tr('Cerrar Sesión', 'Esci')}</button>
       <small class="hint" style="text-align:center;display:block;margin-top:4px;">CHS Instructor PWA ${PWA_VERSION} · ${BACKEND_VERSION}</small>
     </div>
   `;
 
-  openModal('Ajustes de la App', html, (modalEl) => {
+  openModal(tr('Ajustes de la App', 'Impostazioni App'), html, (modalEl) => {
     modalEl.querySelector('#cfg-test-url')?.addEventListener('click', async () => {
       playTap();
       const candidate = modalEl.querySelector('#cfg-url').value.trim();
@@ -415,20 +600,24 @@ function openSettingsModal() {
     modalEl.querySelector('#cfg-save-btn').onclick = () => {
       const nextMode = modalEl.querySelector('#cfg-mode').value;
       const nextTheme = modalEl.querySelector('#cfg-theme').value;
+      const nextLang = modalEl.querySelector('#cfg-lang')?.value || 'auto';
       const nextUrl = modalEl.querySelector('#cfg-url').value.trim();
       const simOffline = modalEl.querySelector('#cfg-sim-offline').checked;
       const soundEnabled = modalEl.querySelector('#cfg-sound').checked;
       const hapticsEnabled = modalEl.querySelector('#cfg-haptics').checked;
       const prevMode = getConfig().mode;
+      const prevLang = getConfig().language || 'auto';
 
       setConfig({
         mode: nextMode,
         theme: nextTheme,
+        language: nextLang,
         apiUrl: nextUrl,
         simulateOffline: simOffline,
         soundEnabled,
         hapticsEnabled
       });
+      applyShellTranslations();
       applyTheme();
       updateSoundButton();
       updateStatusBar();
@@ -437,17 +626,20 @@ function openSettingsModal() {
 
       if (prevMode !== nextMode) {
         clearSession();
-        toast('Cambiaste de modo: ingresá el PIN correspondiente.', 'warn');
+        toast(tr('Cambiaste de modo: ingresá el PIN correspondiente.', 'Modalità cambiata: inserisci il PIN corrispondente.'), 'warn');
         showLogin();
       } else {
-        toast('Ajustes guardados.', 'ok');
+        toast(tr('Ajustes guardados.', 'Impostazioni salvate.'), 'ok');
+        if (prevLang !== nextLang) {
+          switchTab(currentTab);
+        }
       }
     };
 
     modalEl.querySelector('#cfg-sync-btn').onclick = async () => {
       if (isOfflineEffective()) {
         playError();
-        toast('Desactivá "Simular sin señal" o conectate para sincronizar.', 'warn');
+        toast(tr('Desactivá "Simular sin señal" o conectate para sincronizar.', 'Disattiva "Simula offline" o connettiti per sincronizzare.'), 'warn');
         return;
       }
       const res = await flushQueue();
@@ -457,8 +649,8 @@ function openSettingsModal() {
       else playTap();
       toast(
         res.processed > 0
-          ? `Sincronizadas ${res.processed} operaciones.`
-          : 'No había operaciones pendientes.',
+          ? tr(`Sincronizadas ${res.processed} operaciones.`, `Sincronizzate ${res.processed} operazioni.`)
+          : tr('No había operaciones pendientes.', 'Nessuna operazione in attesa.'),
         'ok'
       );
       if (currentViewController?.refresh) currentViewController.refresh();
@@ -466,12 +658,15 @@ function openSettingsModal() {
 
     modalEl.querySelector('#cfg-copy-link')?.addEventListener('click', async () => {
       const candidateUrl = (modalEl.querySelector('#cfg-url')?.value || getConfig().apiUrl || '').trim();
-      if (!candidateUrl || !/^https:\/\/script\.google\.com\//i.test(candidateUrl)) {
+      if (!candidateUrl || !/^https:\/\/(script\.google\.com|[a-z0-9.-]+\.workers\.dev)(?:\/|$)/i.test(candidateUrl)) {
         playError();
-        toast('Primero pegá una URL válida /exec de Apps Script.', 'warn');
+        toast(tr('Primero pegá una URL válida (/exec o Workers).', 'Prima incolla un URL valido (/exec o Workers).'), 'warn');
         return;
       }
-      const quickLink = `${window.location.origin}${window.location.pathname}#url=${encodeURIComponent(candidateUrl)}`;
+      const profile = getProfile();
+      const loginAlias = profile.loginHandle || profile.userId;
+      const userParam = isCloudflareBackendUrl(candidateUrl) && loginAlias ? `&u=${encodeURIComponent(loginAlias)}` : '';
+      const quickLink = `${window.location.origin}${window.location.pathname}#url=${encodeURIComponent(candidateUrl)}${userParam}`;
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
           await navigator.clipboard.writeText(quickLink);
@@ -487,11 +682,145 @@ function openSettingsModal() {
           ta.remove();
         }
         playSuccess();
-        toast('Enlace privado copiado. Pegalo en tus Mensajes Guardados para abrir en el celular.', 'ok');
+        toast(tr('Enlace privado copiado. Pegalo en tus Mensajes Guardados para abrir en el celular.', 'Link privato copiato. Incollalo nei tuoi Messaggi Salvati per aprirlo dal telefono.'), 'ok');
       } catch (_) {
         playError();
-        toast('No se pudo copiar al portapapeles en este navegador.', 'err');
+        toast(tr('No se pudo copiar al portapapeles en este navegador.', 'Impossibile copiare negli appunti.'), 'err');
       }
+    });
+
+    modalEl.querySelector('#cfg-install-app')?.addEventListener('click', () => {
+      playTap();
+      closeModal();
+      triggerInstallApp({ openModal, closeModal, toast, usted: isUsted() });
+    });
+
+    modalEl.querySelector('#cfg-dojang-profile')?.addEventListener('click', () => {
+      playTap();
+      openDojangProfileModal(
+        { openModal, closeModal, toast },
+        () => {
+          if (currentViewController?.refresh) currentViewController.refresh();
+        }
+      );
+    });
+
+    modalEl.querySelector('#cfg-change-pin')?.addEventListener('click', () => {
+      playTap();
+      const pinTitle = isUsted() ? 'Actualizar su PIN personal' : tr('Cambiar mi PIN', 'Cambia PIN');
+      openModal(
+        pinTitle,
+        `
+        <form id="change-pin-form" class="form-stack">
+          <div class="field">
+            <label for="cp-current">${tr('PIN actual', 'PIN attuale')}</label>
+            <input id="cp-current" type="password" inputmode="numeric" required>
+          </div>
+          <div class="field">
+            <label for="cp-new">${tr('Nuevo PIN (4 a 6 dígitos)', 'Nuovo PIN (4-6 cifre)')}</label>
+            <input id="cp-new" type="password" inputmode="numeric" minlength="4" maxlength="6" required>
+          </div>
+          <button type="submit" class="btn btn-primary">${tr('Guardar Nuevo PIN', 'Salva Nuovo PIN')}</button>
+        </form>
+      `,
+        (mEl) => {
+          mEl.querySelector('#change-pin-form')?.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            try {
+              const res = await callApi('PWA_CHANGE_PIN', {
+                currentPin: mEl.querySelector('#cp-current').value.trim(),
+                newPin: mEl.querySelector('#cp-new').value.trim()
+              });
+              playSuccess();
+              closeModal();
+              toast(res?.data?.message || tr('PIN actualizado.', 'PIN aggiornato.'), 'ok');
+            } catch (err) {
+              playError();
+              toast(err.message || tr('No se pudo cambiar el PIN.', 'Impossibile cambiare PIN.'), 'err');
+            }
+          });
+        }
+      );
+    });
+
+    modalEl.querySelector('#cfg-subscription')?.addEventListener('click', () => {
+      playTap();
+      openSubscriptionModal();
+    });
+
+    modalEl.querySelector('#cfg-change-handle')?.addEventListener('click', () => {
+      playTap();
+      const profile = getProfile();
+      const curHandle = profile.loginHandle || profile.userId || '';
+      const curSlug = profile.publicSlug || profile.userId || '';
+      const sameInit = curHandle === curSlug;
+      const title = isUsted() ? 'Actualizar su Usuario y Enlace' : tr('Cambiar Usuario y Enlace', 'Cambia Utente e Link');
+      openModal(
+        title,
+        `
+        <form id="change-handle-form" class="form-stack">
+          <div class="alert-box alert-blue">
+            ${tr('Los enlaces anteriores que ya compartiste con tus alumnos redirigen automáticamente al nuevo sin romperse.', 'I link precedenti già condivisi con gli allievi reindirizzano automaticamente al nuovo.')}
+          </div>
+          <div class="field">
+            <label for="ch-login">${tr('Usuario de ingreso (minúsculas, sin espacios)', 'Utente di accesso (minuscolo, senza spazi)')}</label>
+            <input id="ch-login" type="text" minlength="3" maxlength="30" value="${curHandle}" required>
+          </div>
+          <label class="confirm-check">
+            <input id="ch-same-slug" type="checkbox" ${sameInit ? 'checked' : ''}>
+            <span>${tr('Usar el mismo nombre para mi enlace público (<code>/f/...</code>)', 'Usa lo stesso nome per il link pubblico (<code>/f/...</code>)')}</span>
+          </label>
+          <div class="field ${sameInit ? 'hidden' : ''}" id="ch-slug-wrap">
+            <label for="ch-slug">${tr('Enlace corto público (<code>/f/tu_enlace/...</code>)', 'Link breve pubblico (<code>/f/tuo_link/...</code>)')}</label>
+            <input id="ch-slug" type="text" minlength="3" maxlength="30" value="${curSlug}">
+          </div>
+          <div class="field">
+            <label for="ch-pin">${tr('PIN actual (para confirmar)', 'PIN attuale (per confermare)')}</label>
+            <input id="ch-pin" type="password" inputmode="numeric" required>
+          </div>
+          <button type="submit" id="ch-submit-btn" class="btn btn-primary">${tr('Guardar Nuevo Usuario y Enlace', 'Salva Nuovo Utente e Link')}</button>
+        </form>
+      `,
+        (mEl) => {
+          const sameCb = mEl.querySelector('#ch-same-slug');
+          const slugWrap = mEl.querySelector('#ch-slug-wrap');
+          const loginIn = mEl.querySelector('#ch-login');
+          const slugIn = mEl.querySelector('#ch-slug');
+          sameCb?.addEventListener('change', () => {
+            slugWrap?.classList.toggle('hidden', sameCb.checked);
+            if (sameCb.checked && slugIn) slugIn.value = loginIn.value.trim().toLowerCase();
+          });
+
+          mEl.querySelector('#change-handle-form')?.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const btn = mEl.querySelector('#ch-submit-btn');
+            if (btn) btn.disabled = true;
+            try {
+              const nextLogin = loginIn.value.trim().toLowerCase();
+              const nextSlug = sameCb.checked ? nextLogin : slugIn.value.trim().toLowerCase();
+              const res = await callApi('PWA_CHANGE_HANDLE', {
+                newLoginHandle: nextLogin,
+                newPublicSlug: nextSlug,
+                currentPin: mEl.querySelector('#ch-pin').value.trim()
+              });
+              const curSess = getSession();
+              if (curSess && res?.data?.profile) {
+                setSession({ ...curSess, profile: res.data.profile });
+              }
+              setConfig({ userId: res?.data?.loginHandle || nextLogin });
+              playSuccess();
+              closeModal();
+              toast(res?.data?.message || tr('Usuario y enlace actualizados.', 'Utente e link aggiornati.'), 'ok');
+              if (currentViewController?.refresh) currentViewController.refresh();
+            } catch (err) {
+              playError();
+              toast(err.message || tr('No se pudo actualizar.', 'Impossibile aggiornare.'), 'err');
+            } finally {
+              if (btn) btn.disabled = false;
+            }
+          });
+        }
+      );
     });
 
     modalEl.querySelector('#cfg-reset-demo')?.addEventListener('click', () => {
@@ -499,7 +828,7 @@ function openSettingsModal() {
       clearSession();
       closeModal();
       playTap();
-      toast('Datos Demo reiniciados. Ingresá con PIN 1234.', 'ok');
+      toast(tr('Datos Demo reiniciados. Ingresá con PIN 1234.', 'Dati Demo ripristinati. Accedi con PIN 1234.'), 'ok');
       showLogin();
     });
 
@@ -540,7 +869,7 @@ function registerEvents() {
     setConfig({ soundEnabled: next });
     updateSoundButton();
     if (next) playTap();
-    toast(next ? 'Sonidos activados' : 'Sonidos silenciados', 'ok');
+    toast(next ? tr('Sonidos activados', 'Suoni attivati') : tr('Sonidos silenciados', 'Suoni disattivati'), 'ok');
   });
 
   document.getElementById('refresh-btn').addEventListener('click', async () => {
@@ -548,7 +877,7 @@ function registerEvents() {
     if (currentViewController?.refresh) {
       await currentViewController.refresh();
       playSuccess();
-      toast('Vista actualizada.', 'ok');
+      toast(tr('Vista actualizada.', 'Vista aggiornata.'), 'ok');
     }
   });
 
@@ -567,6 +896,22 @@ function registerEvents() {
     openSettingsModal();
   });
 
+  document.getElementById('login-install-btn')?.addEventListener('click', () => {
+    playTap();
+    triggerInstallApp({ openModal, closeModal, toast, usted: isUsted() });
+  });
+
+  document.getElementById('install-banner-btn')?.addEventListener('click', () => {
+    playTap();
+    triggerInstallApp({ openModal, closeModal, toast, usted: isUsted() });
+  });
+
+  document.getElementById('install-banner-close')?.addEventListener('click', () => {
+    playTap();
+    dismissInstallBanner();
+    syncInstallUi();
+  });
+
   statusPill.addEventListener('click', async () => {
     playTap();
     const pending = getPendingCount();
@@ -574,7 +919,7 @@ function registerEvents() {
       const res = await flushQueue();
       updateStatusBar();
       playCash();
-      toast(`Sincronizadas ${res.processed} operaciones.`, 'ok');
+      toast(tr(`Sincronizadas ${res.processed} operaciones.`, `Sincronizzate ${res.processed} operazioni.`), 'ok');
       if (currentViewController?.refresh) currentViewController.refresh();
     } else {
       openSettingsModal();
@@ -585,16 +930,25 @@ function registerEvents() {
   initOfflineSyncListener((res) => {
     updateStatusBar();
     playSuccess();
-    toast(`Conexión recuperada: ${res.processed} envíos sincronizados.`, 'ok');
+    toast(tr(`Conexión recuperada: ${res.processed} envíos sincronizados.`, `Connessione ripristinata: ${res.processed} invii sincronizzati.`), 'ok');
     if (currentViewController?.refresh) currentViewController.refresh();
   });
 
+  window.addEventListener('hashchange', () => {
+    const prevUrl = getConfig().apiUrl;
+    const prevUser = getConfig().userId;
+    applyUrlBootstrapFromLocation();
+    const nextCfg = getConfig();
+    if (nextCfg.apiUrl !== prevUrl || nextCfg.userId !== prevUser) {
+      showLogin();
+    }
+  });
   window.addEventListener('online', updateStatusBar);
   window.addEventListener('offline', updateStatusBar);
 
   onAuthExpired((msg) => {
     playError();
-    toast(msg || 'Sesión expirada.', 'warn');
+    toast(msg || tr('Sesión expirada.', 'Sessione scaduta.'), 'warn');
     showLogin();
   });
 }
@@ -619,8 +973,17 @@ function applyUrlBootstrapFromLocation() {
     const hashParams = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''));
     const queryParams = new URLSearchParams(window.location.search || '');
     const rawUrl = hashParams.get('url') || queryParams.get('url');
-    if (rawUrl && /^https:\/\/script\.google\.com\//i.test(rawUrl.trim())) {
-      setConfig({ apiUrl: rawUrl.trim(), mode: 'live' });
+    const rawUser = (hashParams.get('u') || queryParams.get('u') || '').trim().toLowerCase();
+    if (rawUrl && /^https:\/\/(script\.google\.com|[a-z0-9.-]+\.workers\.dev)(?:\/|$)/i.test(rawUrl.trim())) {
+      const prevCfg = getConfig();
+      const nextUrl = rawUrl.trim();
+      const changedTarget = prevCfg.apiUrl !== nextUrl || (rawUser && prevCfg.userId !== rawUser);
+      setConfig({
+        apiUrl: nextUrl,
+        mode: 'live',
+        ...(rawUser ? { userId: rawUser } : {})
+      });
+      if (changedTarget) clearSession();
       const cleanPath = window.location.pathname;
       window.history.replaceState({}, document.title, cleanPath);
     }
@@ -632,6 +995,7 @@ function bootstrap() {
   applyTheme();
   registerServiceWorker();
   registerEvents();
+  initInstallPrompt(syncInstallUi);
 
   const session = getSession();
   const valid = session && session.token && new Date(session.expiresAt).getTime() > Date.now();

@@ -1,7 +1,11 @@
 import { callApi } from '../api.js';
+import { fmtArs, openBulkCatalogPctModal, openLocalCatalogItemModal, openSaveCatalogItemModal } from '../catalogAdmin.js';
+import { tr } from '../i18n.js';
+import { formatMoney, getCurrencySymbol, getProfile, isFeatureEnabled, isUsted } from '../profile.js';
 import { executeOrQueue } from '../offlineQueue.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap, playToggle, playSuccess, playError } from '../sound.js';
+import { buildPublicWebAppUrl, waHref } from '../whatsapp.js';
 
 function esc(v) {
   return String(v ?? '')
@@ -11,22 +15,14 @@ function esc(v) {
     .replace(/"/g, '&quot;');
 }
 
-function waHref(phone, text = '') {
-  const digits = String(phone || '').replace(/\D+/g, '');
-  if (!digits) return '';
-  const q = text ? `?text=${encodeURIComponent(text)}` : '';
-  return `https://wa.me/${digits}${q}`;
-}
-
 function formatPrecio(raw) {
-  const s = String(raw ?? '').trim();
-  if (!s) return '';
-  return s.includes('€') ? s : `${s} €`;
+  if (raw === '' || raw === null || raw === undefined) return '';
+  const n = Number(raw);
+  if (Number.isFinite(n)) return formatMoney(n);
+  return String(raw).trim();
 }
 
-const CATEGORIAS = ['Todos', 'Dobok', 'Abbigliamento', 'Accessori', 'Cinture', 'Punte'];
-
-const PEDIDO_ESTADOS = [
+const PEDIDO_ESTADOS_IT = [
   'Solicitado',
   'Pagado',
   'Pedido a Proveedor',
@@ -37,25 +33,75 @@ const PEDIDO_ESTADOS = [
   'Cancelado'
 ];
 
+const PEDIDO_ESTADOS_AR = [
+  'Pedido',
+  'Confirmado',
+  'En camino',
+  'Listo para entregar',
+  'Entregado',
+  'Cancelado'
+];
+
+function estadoLabel(st) {
+  const mapIt = {
+    Solicitado: 'Richiesto',
+    Pagado: 'Pagato',
+    'Pedido a Proveedor': 'Ordinato',
+    'En camino': 'In arrivo',
+    'Llegó': 'Arrivato',
+    'Listo para entregar': 'Pronto',
+    Entregado: 'Consegnato',
+    Cancelado: 'Annullato'
+  };
+  return tr(st, mapIt[st] || st);
+}
+
 export async function renderStockView(container, ctx) {
+  let destroyed = false;
+  const isAlive = () => !destroyed && (ctx.isActive ? ctx.isActive() : true);
+  const isAsd = isFeatureEnabled('asdCompliance');
+  const hasCatalogAr = !isAsd && isFeatureEnabled('catalogAr');
+  const hasLocalEurCatalog = !isAsd && isFeatureEnabled('catalogLocalEur');
+  const hasCatalog = hasCatalogAr || hasLocalEurCatalog;
+
   let data = getModuleCache('stock')?.data || null;
-  let subtab = 'inventario'; // 'inventario' | 'pedidos'
+  let catalogData = hasCatalog ? (getModuleCache('catalog')?.data || null) : null;
+  let subtab = hasCatalog ? 'catalogo' : 'inventario'; // 'catalogo' | 'pedidos' | 'inventario'
   let catFilter = 'Todos';
+  let catalogSearch = '';
   let includeArchived = false;
   let backendPending = false;
+  const cart = new Map(); // `${id}::${variante}` -> { catalogId, nombre, variante, qty, precioPublicoARS, miPrecioARS }
+
+  const categories = isAsd
+    ? ['Todos', 'Dobok', 'Abbigliamento', 'Accessori', 'Cinture', 'Punte']
+    : ['Todos', 'Dobok', 'Indumentaria', 'Protecciones', 'Cinturones', 'Accesorios', 'Libretas'];
+
+  function getCartEntries() {
+    return [...cart.values()].filter((e) => e.qty > 0);
+  }
+
+  function itemCartQty(catalogId) {
+    let total = 0;
+    for (const entry of cart.values()) {
+      if (entry.catalogId === catalogId) total += entry.qty;
+    }
+    return total;
+  }
 
   function render() {
+    if (!isAlive()) return;
     if (backendPending) {
       container.innerHTML = `
         <div class="card">
           <div class="card-header">
-            <h3 class="card-title">Módulo Stock y Pedidos (Fase 2)</h3>
-            <span class="badge badge-amber">Requiere v8.13</span>
+            <h3 class="card-title">${tr('Módulo Stock y Pedidos', 'Modulo Magazzino e Ordini')}</h3>
+            <span class="badge badge-amber">${tr('Requiere v8.13', 'Richiede v8.13')}</span>
           </div>
           <p class="hint" style="margin-top:0;">
-            El endpoint desplegado no respondió a las acciones de Fase 2. Verificá que tu WebApp esté actualizada a <code>gas_bot v8.13</code>.
+            ${tr('El endpoint desplegado no respondió a las acciones de Stock.', "L'endpoint non ha risposto alle azioni di Magazzino.")}
           </p>
-          <button type="button" id="st-preview-demo" class="btn btn-primary">Previsualizar en Modo Demo</button>
+          <button type="button" id="st-preview-demo" class="btn btn-primary">${tr('Previsualizar en Modo Demo', 'Anteprima in Modalità Demo')}</button>
         </div>
       `;
       container.querySelector('#st-preview-demo')?.addEventListener('click', () => {
@@ -65,70 +111,298 @@ export async function renderStockView(container, ctx) {
       return;
     }
 
-    if (!data) {
-      container.innerHTML = `<div class="card"><p>Cargando inventario y pedidos...</p></div>`;
+    if (!data && (!hasCatalog || !catalogData)) {
+      container.innerHTML = `<div class="card"><p>${tr('Cargando inventario y pedidos...', 'Caricamento inventario e ordini...')}</p></div>`;
       return;
     }
 
-    const items = data.items || [];
-    const pedidos = data.pedidos || [];
+    const items = data?.items || [];
+    const pedidos = data?.pedidos || [];
+    const catalogItems = catalogData?.items || [];
+    const isLocalEur = hasLocalEurCatalog || catalogData?.mode === 'local_eur';
 
     container.innerHTML = `
       <div class="card">
-        <div class="mode-switch" style="margin-bottom:${subtab === 'inventario' ? '10px' : '0'};">
-          <button type="button" class="mode-btn ${subtab === 'inventario' ? 'active' : ''}" data-subtab="inventario">
-            Inventario (${items.length})
-          </button>
+        <div class="mode-switch" style="margin-bottom:${subtab !== 'pedidos' ? '10px' : '0'};">
+          ${
+            hasCatalog
+              ? `<button type="button" class="mode-btn ${subtab === 'catalogo' ? 'active' : ''}" data-subtab="catalogo">
+                   Catálogo (${catalogItems.length})
+                 </button>`
+              : ''
+          }
           <button type="button" class="mode-btn ${subtab === 'pedidos' ? 'active' : ''}" data-subtab="pedidos">
-            Pedidos (${pedidos.length})
+            ${tr('Pedidos', 'Ordini')} (${pedidos.length})
+          </button>
+          <button type="button" class="mode-btn ${subtab === 'inventario' ? 'active' : ''}" data-subtab="inventario">
+            ${hasCatalog ? 'Mi Stock' : tr('Inventario', 'Inventario')} (${items.length})
           </button>
         </div>
 
         ${
-          subtab === 'inventario'
-            ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-                 <div class="chips-row" style="margin-bottom:0;flex:1;">
-                   ${CATEGORIAS.map(
-                     (c) => `<button type="button" class="chip ${catFilter === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`
-                   ).join('')}
+          subtab === 'catalogo' && hasCatalog
+            ? renderCatalogControls(catalogItems, isLocalEur)
+            : subtab === 'inventario'
+              ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                   <div class="chips-row" style="margin-bottom:0;flex:1;">
+                     ${categories
+                       .map(
+                         (c) =>
+                           `<button type="button" class="chip ${catFilter === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(c === 'Todos' ? tr('Todos', 'Tutti') : c)}</button>`
+                       )
+                       .join('')}
+                   </div>
+                   <button type="button" id="stock-new-btn" class="btn btn-primary btn-sm">+ ${tr('Nuevo', 'Nuovo')}</button>
                  </div>
-                 <button type="button" id="stock-new-btn" class="btn btn-primary btn-sm">+ Nuevo</button>
-               </div>
-               <label style="display:flex;align-items:center;gap:8px;font-size:0.8rem;color:var(--muted);">
-                 <input id="stock-archived-chk" type="checkbox" ${includeArchived ? 'checked' : ''}>
-                 Incluir archivados / consegnato
-               </label>`
-            : ''
+                 <label style="display:flex;align-items:center;gap:8px;font-size:0.8rem;color:var(--muted);">
+                   <input id="stock-archived-chk" type="checkbox" ${includeArchived ? 'checked' : ''}>
+                   ${tr('Incluir archivados / entregados', 'Includi archiviati / consegnati')}
+                 </label>`
+              : `<div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+                   <button type="button" id="stock-new-order-btn" class="btn btn-primary btn-sm">+ ${tr('Nuevo Pedido', 'Nuovo Ordine')}</button>
+                 </div>`
         }
       </div>
 
-      ${subtab === 'inventario' ? renderInventario(items) : renderPedidos(pedidos)}
+      ${
+        subtab === 'catalogo' && hasCatalog
+          ? renderCatalogoAr()
+          : subtab === 'inventario'
+            ? renderInventario(items)
+            : renderPedidos(pedidos)
+      }
     `;
 
     bindEvents();
   }
 
+  function renderCatalogControls(_, isLocalEur = false) {
+    const tier = catalogData?.effectiveTier || getProfile().catalogTier || 1;
+    const hasEstimated = (catalogData?.items || []).some((i) => i.miPrecioEstimado);
+    const canAdmin = Boolean(catalogData?.canManageCatalog);
+    return `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          ${
+            isLocalEur
+              ? '<span class="badge badge-gold">Catálogo EUR · Editable</span>'
+              : `<span class="badge badge-gold">Escalón ${tier}${hasEstimated ? ' (est.)' : ''}</span>`
+          }
+          ${!isLocalEur && catalogData?.vigencia ? `<span class="hint" style="font-size:0.76rem;">Lista ${esc(catalogData.vigencia)}</span>` : ''}
+        </div>
+        ${
+          isLocalEur
+            ? `<button type="button" id="cat-local-new-btn" class="btn btn-primary btn-sm">+ Artículo / Protección</button>`
+            : canAdmin
+              ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+                   <button type="button" id="cat-bulk-btn" class="btn btn-outline btn-sm">% Inflación</button>
+                   <button type="button" id="cat-new-item-btn" class="btn btn-primary btn-sm">+ Artículo</button>
+                 </div>`
+              : ''
+        }
+      </div>
+      <div class="field" style="margin-bottom:8px;">
+        <input id="cat-ar-search" type="search" value="${esc(catalogSearch)}" placeholder="${isLocalEur ? 'Buscar Dobok, casco, guantes, talle...' : 'Buscar artículo (ej. Dobok T3, Bucal, Libreta)...'}">
+      </div>
+      <div class="chips-row" style="margin-bottom:0;">
+        ${categories
+          .map((c) => `<button type="button" class="chip ${catFilter === c ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`)
+          .join('')}
+      </div>
+    `;
+  }
+
+  function renderCatalogoAr() {
+    if (!catalogData) {
+      return `
+        <div class="card">
+          <h3 class="card-title" style="margin-bottom:6px;">Catálogo de Material (sin fotos)</h3>
+          <p class="hint" style="margin:0;">No pudimos cargar el catálogo en este momento. Verificá tu conexión o actualizá desde Arriba.</p>
+        </div>
+      `;
+    }
+
+    const isLocalEur = hasLocalEurCatalog || catalogData?.mode === 'local_eur';
+    const publicCatalogUrl = buildPublicWebAppUrl('catalogo');
+    const showPublicPrices = catalogData.showPublicPrices !== false;
+    const items = catalogData.items || [];
+    const tier = catalogData.effectiveTier || 1;
+    const canAdmin = Boolean(catalogData.canManageCatalog);
+    const fmtCatMoney = (val) => (isLocalEur ? formatMoney(val) : fmtArs(val));
+
+    const q = catalogSearch.trim().toLowerCase();
+    const filtered = items.filter((it) => {
+      if (catFilter !== 'Todos' && it.categoria !== catFilter) return false;
+      if (!q) return true;
+      return `${it.nombre} ${it.subcategoria || ''} ${it.categoria || ''} ${it.notas || ''}`.toLowerCase().includes(q);
+    });
+
+    const entries = getCartEntries();
+    const cartQty = entries.reduce((acc, e) => acc + e.qty, 0);
+    const cartCost = entries.reduce((acc, e) => acc + Number(e.miPrecioARS || 0) * e.qty, 0);
+    const cartPub = entries.reduce((acc, e) => acc + Number(e.precioPublicoARS || 0) * e.qty, 0);
+
+    const publicLinkCard = publicCatalogUrl
+      ? `
+        <div class="card dobok-accent" style="padding:12px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+            <div>
+              <strong style="font-size:0.92rem;">Enlace Catálogo Alumnos (sin fotos)</strong>
+              <div class="hint" style="margin:0;">${isLocalEur ? 'Tus alumnos ven los Doboks y protecciones en € con calculador de talles.' : 'Tus alumnos ven solo artículos públicos y precios de lista.'}</div>
+            </div>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;margin:6px 0 10px;cursor:pointer;">
+            <input id="cat-show-prices-chk" type="checkbox" ${showPublicPrices ? 'checked' : ''}>
+            Mostrar precios públicos en el enlace (desmarcar = "A consultar")
+          </label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <a href="${esc(publicCatalogUrl)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Abrir</a>
+            <button type="button" id="cat-copy-link" class="btn btn-outline btn-sm" style="flex:1;">Copiar enlace</button>
+            <button type="button" id="cat-wa-link" class="btn btn-success btn-sm" style="flex:1;">Enviar por WA</button>
+          </div>
+        </div>
+      `
+      : '';
+
+    const cartBanner =
+      cartQty > 0
+        ? `
+          <div class="card" style="border:2px solid var(--accent);background:#080808;color:#F8FAFC;padding:12px 14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div>
+                <strong style="color:#FFFFFF;">Pedido en armado · ${cartQty} ${cartQty === 1 ? 'ítem' : 'ítems'}</strong>
+                <div class="hint" style="color:#CBD5E1;margin:2px 0 0;">
+                  ${
+                    isLocalEur
+                      ? `Total estimado: <strong style="color:#FDE68A;">${esc(fmtCatMoney(cartPub))}</strong>`
+                      : `Tu costo (Esc. ${tier}): <strong style="color:#FDE68A;">${esc(fmtArs(cartCost))}</strong>${cartPub > 0 ? ` · Público: ${esc(fmtArs(cartPub))}` : ''}`
+                  }
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button type="button" id="cat-clear-cart-btn" class="btn btn-outline btn-sm" style="color:#F8FAFC;border-color:rgba(255,255,255,0.28);">Vaciar</button>
+                <button type="button" id="cat-checkout-btn" class="btn btn-primary btn-sm">Armar pedido (${cartQty})</button>
+              </div>
+            </div>
+          </div>
+        `
+        : '';
+
+    const listHtml = filtered.length
+      ? filtered
+          .map((item) => {
+            const vars = Array.isArray(item.variantes) && item.variantes.length ? item.variantes : ['Único'];
+            const qty = itemCartQty(item.id);
+            const rawPub = item.precioPublico ?? item.precioPublicoARS;
+            const pubTxt =
+              rawPub === null || rawPub === undefined
+                ? 'Solo instructor'
+                : Number(rawPub) === 0
+                  ? 'A consultar'
+                  : fmtCatMoney(rawPub);
+            const myCostTxt =
+              item.miPrecioARS === null || item.miPrecioARS === undefined || item.miPrecioARS === 0
+                ? 'A consultar'
+                : fmtArs(item.miPrecioARS);
+
+            return `
+              <div class="card" style="padding:12px;">
+                <div class="card-header" style="margin-bottom:6px;">
+                  <div style="min-width:0;flex:1;">
+                    <div class="hint" style="font-size:0.72rem;text-transform:uppercase;margin-bottom:2px;">
+                      ${esc(item.categoria)}${item.subcategoria && item.subcategoria !== item.categoria ? ` · ${esc(item.subcategoria)}` : ''}
+                    </div>
+                    <strong>${esc(item.nombre)}</strong>
+                    ${item.notas ? `<div class="hint" style="margin:2px 0 0;">${esc(item.notas)}</div>` : ''}
+                  </div>
+                  <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                    ${item.soloInstructor ? `<span class="badge badge-amber">Solo inst.</span>` : ''}
+                    ${item.active === false ? `<span class="badge badge-red">${isLocalEur ? 'Oculto' : 'Inactivo'}</span>` : ''}
+                    ${qty > 0 ? `<span class="badge badge-green">×${qty}</span>` : ''}
+                  </div>
+                </div>
+
+                ${
+                  isLocalEur
+                    ? `<div class="kv-grid" style="margin:8px 0;">
+                         <div class="kv-item">
+                           <small>Precio Público (EUR)</small>
+                           <strong>${esc(pubTxt)}</strong>
+                         </div>
+                         <div class="kv-item">
+                           <small>Talles / Variantes</small>
+                           <strong>${vars.length} ${vars.length === 1 ? 'opción' : 'opciones'}</strong>
+                         </div>
+                       </div>`
+                    : `<div class="kv-grid" style="margin:8px 0;">
+                         <div class="kv-item">
+                           <small>Público</small>
+                           <strong>${esc(pubTxt)}</strong>
+                         </div>
+                         <div class="kv-item">
+                           <small>Tu Esc. ${tier}${item.miPrecioEstimado ? ' (est.)' : ''}</small>
+                           <strong>${esc(myCostTxt)}${item.margenARS > 0 ? ` · +${esc(fmtArs(item.margenARS))}` : ''}</strong>
+                         </div>
+                       </div>`
+                }
+
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                  <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:130px;">
+                    ${
+                      vars.length > 1
+                        ? `<select class="cat-var-sel" data-var-for="${esc(item.id)}" style="min-height:36px;padding:4px 8px;">
+                             ${vars.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('')}
+                           </select>`
+                        : `<span class="badge badge-gray">${esc(vars[0])}</span>`
+                    }
+                    ${
+                      isLocalEur
+                        ? `<button type="button" class="btn btn-outline btn-sm" data-cat-local-edit="${esc(item.id)}">Editar</button>`
+                        : canAdmin
+                          ? `<button type="button" class="btn btn-outline btn-sm" data-cat-edit="${esc(item.id)}">Editar</button>`
+                          : ''
+                    }
+                  </div>
+                  <div class="stepper">
+                    <button type="button" class="stepper-btn" data-cat-step="${esc(item.id)}" data-delta="-1">−</button>
+                    <strong>${qty}</strong>
+                    <button type="button" class="stepper-btn" data-cat-step="${esc(item.id)}" data-delta="1">+</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join('')
+      : `<div class="card"><p class="hint">Sin artículos para esa búsqueda o categoría.</p></div>`;
+
+    return `${publicLinkCard}${cartBanner}${listHtml}`;
+  }
+
   function renderInventario(items) {
     const filtered = items.filter((i) => catFilter === 'Todos' || i.categoria === catFilter);
     if (!filtered.length) {
-      return `<div class="card"><p class="hint">Sin artículos en esta categoría.</p></div>`;
+      return `<div class="card"><p class="hint">${tr('Sin artículos en esta categoría.', 'Nessun articolo in questa categoria.')}</p></div>`;
     }
+
+    const dispLabel = isAsd ? tr('Disponible Arezzo', 'Disponibile Arezzo') : tr('Disponible Dojang', 'Disponibile Dojang');
+    const arrivoLabel = isAsd ? tr('En camino', 'In arrivo') : tr('Pedido en curso', 'Ordinati');
 
     return filtered
       .map((item) => {
         const precioTxt = formatPrecio(item.precio);
+        const nota = item.asignadoNota || item.asignado || '';
         return `
         <div class="card" style="padding:12px;">
           <div class="card-header" style="margin-bottom:6px;">
             <div>
               <strong>${esc(item.articulo)}</strong>
-              <div class="hint">${esc(item.categoria || 'Sin cat.')}${precioTxt ? ` · ${esc(precioTxt)}` : ''}${item.asignadoNota ? ` · ${esc(item.asignadoNota)}` : ''}</div>
+              <div class="hint">${esc(item.categoria || tr('Sin cat.', 'Senza cat.'))}${precioTxt ? ` · ${esc(precioTxt)}` : ''}${nota ? ` · ${esc(nota)}` : ''}</div>
             </div>
             <span class="badge ${item.disponible > 0 ? 'badge-green' : 'badge-amber'}">Disp: ${item.disponible}</span>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
             <div>
-              <small class="hint" style="display:block;">Disponible Arezzo</small>
+              <small class="hint" style="display:block;">${esc(dispLabel)}</small>
               <div class="stepper">
                 <button type="button" class="stepper-btn" data-step="disponible" data-row="${item.row}" data-delta="-1">−</button>
                 <strong>${item.disponible}</strong>
@@ -136,7 +410,7 @@ export async function renderStockView(container, ctx) {
               </div>
             </div>
             <div>
-              <small class="hint" style="display:block;">En camino (Arg.)</small>
+              <small class="hint" style="display:block;">${esc(arrivoLabel)}</small>
               <div class="stepper">
                 <button type="button" class="stepper-btn" data-step="inArrivo" data-row="${item.row}" data-delta="-1">−</button>
                 <strong>${item.inArrivo}</strong>
@@ -151,28 +425,62 @@ export async function renderStockView(container, ctx) {
 
   function renderPedidos(pedidos) {
     if (!pedidos.length) {
-      return `<div class="card"><p class="hint">No hay pedidos de material registrados.</p></div>`;
+      return `<div class="card"><p class="hint">${tr('No hay pedidos de material registrados.', 'Nessun ordine di materiale registrato.')}</p></div>`;
     }
+
+    const isEs = getProfile().locale === 'es-AR' || getProfile().locale === 'es-ES';
 
     return pedidos
       .map((p) => {
-        const wa = waHref(p.telefono, `Ciao! Ti aggiorniamo sul tuo ordine di materiale (${p.resumenArticulos}).`);
+        const resumen = p.resumenArticulos || p.resumen || '';
+        const detalle = p.detalleTalles || p.detalle || '';
+        const waText = isEs
+          ? `¡Hola ${p.allievo || ''}! Te actualizamos sobre tu pedido de material (${resumen}). ¡Nos vemos en el Dojang!`
+          : `Ciao! Ti aggiorniamo sul tuo ordine di materiale (${resumen}).`;
+        const wa = waHref(p.telefono, waText);
+        const quotaTxt = p.quotaIndicativa ? formatMoney(p.quotaIndicativa) : '';
+        const hasTierBreakdown = hasCatalogAr && (p.instructorCostARS > 0 || p.publicTotalARS > 0);
         return `
           <div class="card">
             <div class="card-header">
               <div>
-                <strong>${esc(p.allievo)}</strong>
-                <div class="hint">${esc(p.pedidoId)} · ${esc(p.sede)}</div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>${esc(p.allievo)}</strong>
+                  ${
+                    hasCatalog && p.source === 'alumno_link'
+                      ? '<span class="badge badge-blue">Link alumnos</span>'
+                      : hasCatalog && p.escalonApplied
+                        ? '<span class="badge badge-gray">Propio</span>'
+                        : ''
+                  }
+                </div>
+                <div class="hint">${esc(p.pedidoId)} · ${esc(p.sede)}${p.fecha ? ` · ${esc(p.fecha)}` : ''}</div>
               </div>
-              <span class="badge ${p.stato === 'Entregado' ? 'badge-green' : p.stato === 'Listo para entregar' ? 'badge-blue' : p.stato === 'Cancelado' ? 'badge-red' : 'badge-amber'}">${esc(p.stato)}</span>
+              <span class="badge ${p.stato === 'Entregado' ? 'badge-green' : p.stato === 'Listo para entregar' ? 'badge-blue' : p.stato === 'Cancelado' ? 'badge-red' : 'badge-amber'}">${esc(estadoLabel(p.stato))}</span>
             </div>
-            <p style="margin:0 0 6px;font-size:0.9rem;"><strong>${esc(p.resumenArticulos)}</strong></p>
-            <p class="hint" style="margin:0 0 8px;">${esc(p.detalleTalles)}${p.quotaIndicativa ? ` · ~${p.quotaIndicativa} €` : ''}</p>
-            ${p.noteAllievo ? `<p class="hint" style="margin:0 0 6px;">Alumno: "${esc(p.noteAllievo)}"</p>` : ''}
-            ${p.noteInterne ? `<p class="hint" style="margin:0 0 8px;"><strong>Nota interna:</strong> ${esc(p.noteInterne)}</p>` : ''}
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <p style="margin:0 0 6px;font-size:0.9rem;"><strong>${esc(resumen)}</strong></p>
+            <p class="hint" style="margin:0 0 8px;">
+              ${esc(detalle)}
+              ${
+                hasTierBreakdown
+                  ? `<br>Costo Esc. ${p.escalonApplied || catalogData?.effectiveTier || 1}: <strong>${esc(fmtArs(p.instructorCostARS))}</strong>${p.publicTotalARS > 0 ? ` · Público: ${esc(fmtArs(p.publicTotalARS))}` : ''}`
+                  : quotaTxt
+                    ? ` · ~${esc(quotaTxt)}`
+                    : ''
+              }
+            </p>
+            ${p.noteAllievo ? `<p class="hint" style="margin:0 0 6px;">${tr('Alumno', 'Allievo')}: "${esc(p.noteAllievo)}"</p>` : ''}
+            ${p.noteInterne ? `<p class="hint" style="margin:0 0 8px;"><strong>${tr('Nota interna:', 'Nota interna:')}</strong> ${esc(p.noteInterne)}</p>` : ''}
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-success btn-sm">WhatsApp</a>` : ''}
-              <button type="button" class="btn btn-outline btn-sm" data-ped-status="${esc(p.pedidoId)}">Cambiar estado</button>
+              <button type="button" class="btn btn-outline btn-sm" data-ped-status="${esc(p.pedidoId)}">${tr('Cambiar estado', 'Cambia stato')}</button>
+              ${
+                hasCatalogAr
+                  ? p.submittedToSuperior
+                    ? `<button type="button" class="btn btn-outline btn-sm" data-ped-elevate="${esc(p.pedidoId)}" data-undo="1" title="Elevado a Dirección sin datos del alumno">Elevado ✓</button>`
+                    : `<button type="button" class="btn btn-primary btn-sm" data-ped-elevate="${esc(p.pedidoId)}">Elevar a Dirección</button>`
+                  : ''
+              }
             </div>
           </div>
         `;
@@ -197,6 +505,194 @@ export async function renderStockView(container, ctx) {
       });
     });
 
+    container.querySelector('#cat-ar-search')?.addEventListener('input', (e) => {
+      catalogSearch = e.target.value || '';
+      const pos = e.target.selectionStart;
+      render();
+      const nextInput = container.querySelector('#cat-ar-search');
+      if (nextInput) {
+        nextInput.focus();
+        if (typeof pos === 'number') nextInput.setSelectionRange(pos, pos);
+      }
+    });
+
+    container.querySelector('#cat-show-prices-chk')?.addEventListener('change', async (e) => {
+      playTap();
+      const showPublicPrices = e.target.checked;
+      try {
+        await executeOrQueue('PWA_CATALOG_SAVE_SETTINGS', { showPublicPrices }, 'Ajuste precios catálogo');
+        if (catalogData) catalogData.showPublicPrices = showPublicPrices;
+        playSuccess();
+        ctx.toast(
+          showPublicPrices ? 'El enlace ahora muestra precios públicos.' : 'Precios ocultos en el enlace ("A consultar").',
+          'ok'
+        );
+      } catch (err) {
+        e.target.checked = !showPublicPrices;
+        playError();
+        ctx.toast(err.message || 'No se pudo actualizar.', 'err');
+      }
+    });
+
+    container.querySelector('#cat-copy-link')?.addEventListener('click', async () => {
+      playTap();
+      const url = buildPublicWebAppUrl('catalogo');
+      if (!url) return;
+      try {
+        await navigator.clipboard.writeText(url);
+        playSuccess();
+        ctx.toast('Enlace de catálogo copiado.', 'ok');
+      } catch (_) {
+        ctx.toast('No se pudo copiar automáticamente.', 'warn');
+      }
+    });
+
+    container.querySelector('#cat-wa-link')?.addEventListener('click', () => {
+      playTap();
+      const url = buildPublicWebAppUrl('catalogo');
+      if (!url) return;
+      const msg = isUsted()
+        ? `Estimado/a, le compartimos el catálogo oficial de equipo y Dobok CHUL HAK SAN para realizar su pedido:\n🔗 ${url}`
+        : `¡Hola! Te paso el catálogo oficial del Dojang CHUL HAK SAN para pedir Dobok, protecciones o indumentaria:\n🔗 ${url}`;
+      window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+    });
+
+    container.querySelectorAll('[data-cat-step]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-cat-step');
+        const delta = Number(btn.getAttribute('data-delta') || 0);
+        const item = (catalogData?.items || []).find((i) => i.id === id);
+        if (!item) return;
+        const sel = container.querySelector(`select[data-var-for="${id}"]`);
+        const variante = sel ? sel.value : (item.variantes?.[0] || 'Único');
+        const key = `${id}::${variante}`;
+        const cur = cart.get(key)?.qty || 0;
+        const next = Math.max(0, Math.min(99, cur + delta));
+        if (next === 0) {
+          cart.delete(key);
+        } else {
+          cart.set(key, {
+            catalogId: item.id,
+            nombre: item.nombre,
+            variante,
+            qty: next,
+            precioPublicoARS: item.precioPublicoARS,
+            miPrecioARS: item.miPrecioARS
+          });
+        }
+        playToggle(delta > 0);
+        render();
+      });
+    });
+
+    container.querySelector('#cat-clear-cart-btn')?.addEventListener('click', () => {
+      playTap();
+      cart.clear();
+      render();
+    });
+
+    container.querySelector('#cat-checkout-btn')?.addEventListener('click', () => {
+      playTap();
+      openCatalogCheckoutModal();
+    });
+
+    container.querySelector('#cat-bulk-btn')?.addEventListener('click', () => {
+      playTap();
+      openBulkCatalogPctModal({
+        ctx,
+        callFn: (action, payload) => callApi(action, payload),
+        onSaved: (nextCat) => {
+          if (nextCat?.items) {
+            catalogData = nextCat;
+            setModuleCache('catalog', catalogData);
+            render();
+          } else {
+            return loadRemote();
+          }
+        }
+      });
+    });
+
+    container.querySelector('#cat-new-item-btn')?.addEventListener('click', () => {
+      playTap();
+      openSaveCatalogItemModal({
+        ctx,
+        callFn: (action, payload) => callApi(action, payload),
+        onSaved: (nextCat) => {
+          if (nextCat?.items) {
+            catalogData = nextCat;
+            setModuleCache('catalog', catalogData);
+            render();
+          } else {
+            return loadRemote();
+          }
+        }
+      });
+    });
+
+    container.querySelector('#cat-local-new-btn')?.addEventListener('click', () => {
+      playTap();
+      openLocalCatalogItemModal({
+        ctx,
+        callFn: (action, payload) => callApi(action, payload),
+        onSaved: (nextCat) => {
+          if (nextCat?.items) {
+            catalogData = nextCat;
+            setModuleCache('catalog', catalogData);
+            render();
+          } else {
+            return loadRemote();
+          }
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-cat-local-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        const id = btn.getAttribute('data-cat-local-edit');
+        const item = (catalogData?.items || []).find((i) => i.id === id);
+        if (!item) return;
+        openLocalCatalogItemModal({
+          ctx,
+          callFn: (action, payload) => callApi(action, payload),
+          item,
+          onSaved: (nextCat) => {
+            if (nextCat?.items) {
+              catalogData = nextCat;
+              setModuleCache('catalog', catalogData);
+              render();
+            } else {
+              return loadRemote();
+            }
+          }
+        });
+      });
+    });
+
+    container.querySelectorAll('[data-cat-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        const id = btn.getAttribute('data-cat-edit');
+        const item = (catalogData?.items || []).find((i) => i.id === id);
+        if (!item) return;
+        openSaveCatalogItemModal({
+          ctx,
+          callFn: (action, payload) => callApi(action, payload),
+          item,
+          onSaved: (nextCat) => {
+            if (nextCat?.items) {
+              catalogData = nextCat;
+              setModuleCache('catalog', catalogData);
+              render();
+            } else {
+              return loadRemote();
+            }
+          }
+        });
+      });
+    });
+
     container.querySelector('#stock-archived-chk')?.addEventListener('change', async (e) => {
       playTap();
       includeArchived = e.target.checked;
@@ -208,6 +704,11 @@ export async function renderStockView(container, ctx) {
       openNewStockModal();
     });
 
+    container.querySelector('#stock-new-order-btn')?.addEventListener('click', () => {
+      playTap();
+      openNewOrderModal();
+    });
+
     container.querySelectorAll('[data-step]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const row = Number(btn.getAttribute('data-row'));
@@ -217,7 +718,6 @@ export async function renderStockView(container, ctx) {
         if (!item) return;
 
         const nextVal = Math.max(0, Number(item[field] || 0) + delta);
-        // Actualización parcial segura en v8.13 (solo modifica la columna tocada)
         const payload = {
           mode: 'UPDATE',
           row,
@@ -230,7 +730,7 @@ export async function renderStockView(container, ctx) {
           if (res.queued) {
             item[field] = nextVal;
             render();
-            ctx.toast('Sin señal: stock en cola offline.', 'warn');
+            ctx.toast(tr('Sin señal: stock en cola offline.', 'Offline: stock salvato in coda.'), 'warn');
           } else {
             await loadRemote();
           }
@@ -247,45 +747,217 @@ export async function renderStockView(container, ctx) {
         openPedidoStatusModal(btn.getAttribute('data-ped-status'));
       });
     });
+
+    container.querySelectorAll('[data-ped-elevate]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        playTap();
+        const pedidoId = btn.getAttribute('data-ped-elevate');
+        const undo = btn.getAttribute('data-undo') === '1';
+        try {
+          await executeOrQueue(
+            'PWA_MATERIAL_SUBMIT_SUPERIOR',
+            { pedidoId, undo },
+            undo ? `Quitar elevación ${pedidoId}` : `Elevar pedido ${pedidoId}`
+          );
+          playSuccess();
+          ctx.toast(
+            undo ? 'Pedido retirado del consolidado de Dirección.' : 'Pedido elevado a Dirección (sin datos del alumno).',
+            'ok'
+          );
+          await loadRemote();
+        } catch (err) {
+          playError();
+          ctx.toast(err.message || 'No se pudo elevar el pedido.', 'err');
+        }
+      });
+    });
   }
 
-  function openNewStockModal() {
+  function openCatalogCheckoutModal() {
+    const entries = getCartEntries();
+    if (!entries.length) return;
+    const isLocalEur = hasLocalEurCatalog || catalogData?.mode === 'local_eur';
+    const tier = catalogData?.effectiveTier || 1;
+    const totalCost = entries.reduce((acc, e) => acc + Number(e.miPrecioARS || 0) * e.qty, 0);
+    const totalPub = entries.reduce((acc, e) => acc + Number(e.precioPublicoARS || 0) * e.qty, 0);
+    const fmtCatMoney = (v) => (isLocalEur ? formatMoney(v) : fmtArs(v));
+    const sedes = Array.isArray(getProfile().sedes) && getProfile().sedes.length ? getProfile().sedes : ['Sede Principal'];
+
     const html = `
-      <form id="stock-new-form" class="form-stack">
+      <form id="cat-checkout-form" class="form-stack">
+        <div class="kv-list">
+          ${entries
+            .map(
+              (e) =>
+                `<div class="list-item"><span>${e.qty}× ${esc(e.nombre)} (${esc(e.variante)})</span><strong>${esc(fmtCatMoney(Number((isLocalEur ? e.precioPublicoARS : e.miPrecioARS) || 0) * e.qty))}</strong></div>`
+            )
+            .join('')}
+        </div>
+        ${
+          isLocalEur
+            ? `<div class="kv-item"><small>Total estimado (EUR)</small><strong>${esc(fmtCatMoney(totalPub))}</strong></div>`
+            : `<div class="kv-grid">
+                 <div class="kv-item"><small>Costo Escalón ${tier}</small><strong>${esc(fmtArs(totalCost))}</strong></div>
+                 <div class="kv-item"><small>Referencia Público</small><strong>${esc(totalPub > 0 ? fmtArs(totalPub) : '—')}</strong></div>
+               </div>`
+        }
         <div class="field">
-          <label for="stk-art">Artículo / Talle</label>
-          <input id="stk-art" type="text" required placeholder="Ej. Dobok ITFU Taglia 160">
+          <label for="cc-allievo">Alumno o referencia interna *</label>
+          <input id="cc-allievo" type="text" required value="Pedido Propio / Reposición">
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="stk-cat">Categoría</label>
-            <select id="stk-cat">
-              ${CATEGORIAS.filter((c) => c !== 'Todos').map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+            <label for="cc-sede">Sede</label>
+            <select id="cc-sede">
+              ${sedes.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}
             </select>
           </div>
           <div class="field">
-            <label for="stk-precio">Precio (€)</label>
-            <input id="stk-precio" type="number" step="0.01" inputmode="decimal" value="60">
+            <label for="cc-tel">WhatsApp (opcional)</label>
+            <input id="cc-tel" type="tel" placeholder="${isLocalEur ? '+34 6...' : '+54 9 ...'}">
+          </div>
+        </div>
+        <div class="field">
+          <label for="cc-notas">Notas internas</label>
+          <input id="cc-notas" type="text" placeholder="Ej. Para clase del jueves">
+        </div>
+        ${
+          isLocalEur
+            ? ''
+            : `<label style="display:flex;align-items:flex-start;gap:8px;font-size:0.84rem;background:var(--surface-2);padding:10px;border-radius:10px;">
+                 <input id="cc-elevate" type="checkbox" checked>
+                 <span><strong>Elevar a Dirección / Logística</strong> (sube solo artículos, talles, cantidad y costo de escalón; 0 datos del alumno).</span>
+               </label>`
+        }
+        <button type="submit" class="btn btn-primary btn-lg">Confirmar Pedido</button>
+      </form>
+    `;
+
+    ctx.openModal('Confirmar Pedido de Catálogo', html, (modalEl) => {
+      modalEl.querySelector('#cat-checkout-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const payload = {
+          allievo: modalEl.querySelector('#cc-allievo').value.trim() || 'Pedido Propio / Reposición',
+          sede: modalEl.querySelector('#cc-sede').value,
+          telefono: modalEl.querySelector('#cc-tel').value.trim(),
+          notas: modalEl.querySelector('#cc-notas').value.trim(),
+          submitToSuperior: !isLocalEur && Boolean(modalEl.querySelector('#cc-elevate')?.checked),
+          items: entries.map((x) => ({ catalogId: x.catalogId, variante: x.variante, qty: x.qty }))
+        };
+        try {
+          const res = await executeOrQueue('PWA_CATALOG_CREATE_ORDER', payload, 'Pedido Catálogo');
+          cart.clear();
+          ctx.closeModal();
+          playSuccess();
+          subtab = 'pedidos';
+          if (res.queued) {
+            ctx.toast('Sin señal: pedido guardado en cola offline.', 'warn');
+            render();
+          } else {
+            ctx.toast('Pedido registrado en Pedidos.', 'ok');
+            await loadRemote();
+          }
+        } catch (err) {
+          playError();
+          ctx.toast(err.message || 'No se pudo registrar el pedido.', 'err');
+        }
+      });
+    });
+  }
+
+  function openNewOrderModal() {
+    const cur = getCurrencySymbol();
+    const html = `
+      <form id="stock-order-form" class="form-stack">
+        <div class="field">
+          <label for="ord-allievo">${tr('Alumno', 'Allievo')}</label>
+          <input id="ord-allievo" type="text" required placeholder="${tr('Nombre del alumno', "Nome dell'allievo")}">
+        </div>
+        <div class="field">
+          <label for="ord-resumen">${tr('Artículo / Talle / Libreta', 'Articolo / Taglia / Materiale')}</label>
+          <input id="ord-resumen" type="text" required placeholder="${tr('Ej. Dobok ITFU 150 cm / Libreta', 'Es. Dobok ITFU 150 cm')}">
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="ord-sede">Sede</label>
+            <input id="ord-sede" type="text" placeholder="Sede">
+          </div>
+          <div class="field">
+            <label for="ord-quota">${tr('Monto', 'Importo')} (${esc(cur)})</label>
+            <input id="ord-quota" type="number" min="0" value="0">
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg">${tr('Registrar Pedido', 'Registra Ordine')}</button>
+      </form>
+    `;
+    ctx.openModal(tr('Nuevo Pedido de Material', 'Nuovo Ordine Materiale'), html, (modalEl) => {
+      modalEl.querySelector('#stock-order-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          await executeOrQueue(
+            'PWA_MATERIAL_UPDATE_STATUS',
+            {
+              mode: 'CREATE',
+              allievo: modalEl.querySelector('#ord-allievo').value.trim(),
+              resumen: modalEl.querySelector('#ord-resumen').value.trim(),
+              sede: modalEl.querySelector('#ord-sede').value.trim(),
+              quotaIndicativa: Number(modalEl.querySelector('#ord-quota').value || 0)
+            },
+            tr('Nuevo pedido material', 'Nuovo ordine materiale')
+          );
+          ctx.closeModal();
+          playSuccess();
+          ctx.toast(tr('Pedido registrado.', 'Ordine registrato.'), 'ok');
+          await loadRemote();
+        } catch (err) {
+          playError();
+          ctx.toast(err.message, 'err');
+        }
+      });
+    });
+  }
+
+  function openNewStockModal() {
+    const cur = getCurrencySymbol();
+    const dispLabel = isAsd ? tr('Disponible Arezzo', 'Disponibile Arezzo') : tr('Disponible Dojang', 'Disponibile Dojang');
+    const arrivoLabel = isAsd ? tr('En camino', 'In arrivo') : tr('Pedido en curso', 'Ordinati');
+    const defaultPrice = cur === '€' ? '60' : '65000';
+    const html = `
+      <form id="stock-new-form" class="form-stack">
+        <div class="field">
+          <label for="stk-art">${tr('Artículo / Talle', 'Articolo / Taglia')}</label>
+          <input id="stk-art" type="text" required placeholder="${isAsd ? tr('Ej. Dobok ITFU Talle 160', 'Es. Dobok ITFU Taglia 160') : 'Ej. Dobok ITFU Talle 160'}">
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="stk-cat">${tr('Categoría', 'Categoria')}</label>
+            <select id="stk-cat">
+              ${categories.filter((c) => c !== 'Todos').map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="stk-precio">${tr('Precio', 'Prezzo')} (${esc(cur)})</label>
+            <input id="stk-precio" type="number" step="0.01" inputmode="decimal" value="${defaultPrice}">
           </div>
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="stk-disp">Disponible Arezzo</label>
+            <label for="stk-disp">${esc(dispLabel)}</label>
             <input id="stk-disp" type="number" min="0" value="1">
           </div>
           <div class="field">
-            <label for="stk-arr">En camino (Arg.)</label>
+            <label for="stk-arr">${esc(arrivoLabel)}</label>
             <input id="stk-arr" type="number" min="0" value="0">
           </div>
         </div>
         <div class="field">
-          <label for="stk-nota">Asignado a / Nota</label>
-          <input id="stk-nota" type="text" placeholder="Opcional">
+          <label for="stk-nota">${tr('Asignado a / Nota', 'Assegnato a / Nota')}</label>
+          <input id="stk-nota" type="text" placeholder="${tr('Opcional', 'Opzionale')}">
         </div>
-        <button type="submit" class="btn btn-primary btn-lg">Agregar al Inventario</button>
+        <button type="submit" class="btn btn-primary btn-lg">${tr('Agregar al Inventario', 'Aggiungi a Inventario')}</button>
       </form>
     `;
-    ctx.openModal('Nuevo Artículo en Stock', html, (modalEl) => {
+    ctx.openModal(tr('Nuevo Artículo en Stock', 'Nuovo Articolo in Magazzino'), html, (modalEl) => {
       modalEl.querySelector('#stock-new-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const payload = {
@@ -298,12 +970,12 @@ export async function renderStockView(container, ctx) {
           asignadoNota: modalEl.querySelector('#stk-nota').value.trim()
         };
         try {
-          const res = await executeOrQueue('PWA_STOCK_UPDATE', payload, `Nuevo stock ${payload.articulo}`);
+          const res = await executeOrQueue('PWA_STOCK_UPDATE', payload, `Stock ${payload.articulo}`);
           ctx.closeModal();
           playSuccess();
-          if (res.queued) ctx.toast('Sin señal: artículo en cola offline.', 'warn');
+          if (res.queued) ctx.toast(tr('Sin señal: artículo en cola offline.', 'Offline: articolo in coda.'), 'warn');
           else {
-            ctx.toast('Artículo agregado.', 'ok');
+            ctx.toast(tr('Artículo agregado.', 'Articolo aggiunto.'), 'ok');
             await loadRemote();
           }
         } catch (err) {
@@ -317,23 +989,26 @@ export async function renderStockView(container, ctx) {
   function openPedidoStatusModal(pedidoId) {
     const ped = (data?.pedidos || []).find((p) => p.pedidoId === pedidoId);
     if (!ped) return;
+    const resumen = ped.resumenArticulos || ped.resumen || '';
+    const estados = hasCatalog ? PEDIDO_ESTADOS_AR : PEDIDO_ESTADOS_IT;
+    const allOpts = estados.includes(ped.stato) || !ped.stato ? estados : [ped.stato, ...estados];
     const html = `
       <form id="ped-status-form" class="form-stack">
-        <p style="margin:0;"><strong>${esc(ped.allievo)}</strong> — ${esc(ped.resumenArticulos)}</p>
+        <p style="margin:0;"><strong>${esc(ped.allievo)}</strong> — ${esc(resumen)}</p>
         <div class="field">
-          <label for="ped-stato">Estado</label>
+          <label for="ped-stato">${tr('Estado', 'Stato')}</label>
           <select id="ped-stato">
-            ${PEDIDO_ESTADOS.map((s) => `<option value="${esc(s)}" ${ped.stato === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+            ${allOpts.map((s) => `<option value="${esc(s)}" ${ped.stato === s ? 'selected' : ''}>${esc(estadoLabel(s))}</option>`).join('')}
           </select>
         </div>
         <div class="field">
-          <label for="ped-nota">Notas internas</label>
+          <label for="ped-nota">${tr('Notas internas', 'Note interne')}</label>
           <textarea id="ped-nota">${esc(ped.noteInterne || '')}</textarea>
         </div>
-        <button type="submit" class="btn btn-primary btn-lg">Actualizar Pedido</button>
+        <button type="submit" class="btn btn-primary btn-lg">${tr('Actualizar Pedido', 'Aggiorna Ordine')}</button>
       </form>
     `;
-    ctx.openModal(`Pedido ${pedidoId}`, html, (modalEl) => {
+    ctx.openModal(`${tr('Pedido', 'Ordine')} ${pedidoId}`, html, (modalEl) => {
       modalEl.querySelector('#ped-status-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const stato = modalEl.querySelector('#ped-stato').value;
@@ -346,9 +1021,9 @@ export async function renderStockView(container, ctx) {
           );
           ctx.closeModal();
           playSuccess();
-          if (res.queued) ctx.toast('Sin señal: cambio en cola offline.', 'warn');
+          if (res.queued) ctx.toast(tr('Sin señal: cambio en cola offline.', 'Offline: modifica in coda.'), 'warn');
           else {
-            ctx.toast('Pedido actualizado.', 'ok');
+            ctx.toast(tr('Pedido actualizado.', 'Ordine aggiornato.'), 'ok');
             await loadRemote();
           }
         } catch (err) {
@@ -360,27 +1035,50 @@ export async function renderStockView(container, ctx) {
   }
 
   async function loadRemote() {
-    try {
-      const res = await callApi('PWA_GET_STOCK', { includeArchived });
+    if (!isAlive()) return;
+    const prof = getProfile();
+    const wantAllTiers = hasCatalogAr && (prof.role === 'director_line' || prof.role === 'master');
+
+    const stockPromise = callApi('PWA_GET_STOCK', { includeArchived });
+    const catalogPromise = hasCatalog
+      ? callApi('PWA_GET_CATALOG', hasLocalEurCatalog ? { includeInactive: true } : wantAllTiers ? { includeAllTiers: true, includeInactive: true } : {})
+      : Promise.resolve(null);
+
+    const [stockRes, catalogRes] = await Promise.allSettled([stockPromise, catalogPromise]);
+    if (!isAlive()) return;
+
+    if (stockRes.status === 'fulfilled') {
       backendPending = false;
-      data = res.data;
+      data = stockRes.value.data;
       setModuleCache('stock', data);
-      render();
-      ctx.setSubtitle('Actualizado ahora');
-    } catch (err) {
-      if (err.errorCode === 'UNKNOWN_ACTION') {
-        backendPending = true;
-        render();
-        ctx.setSubtitle('Requiere v8.13');
-      } else if (data) {
-        ctx.setSubtitle('Usando caché local');
-      } else {
-        container.innerHTML = `<div class="card"><div class="alert-box alert-red">${esc(err.message)}</div></div>`;
+      if (catalogRes.status === 'fulfilled' && catalogRes.value?.data) {
+        catalogData = catalogRes.value.data;
+        setModuleCache('catalog', catalogData);
       }
+      render();
+      ctx.setSubtitle(tr('Actualizado ahora', 'Aggiornato ora'));
+      return;
+    }
+
+    const err = stockRes.reason || {};
+    if (err.errorCode === 'UNKNOWN_ACTION') {
+      backendPending = true;
+      render();
+      ctx.setSubtitle(tr('Requiere v8.13', 'Richiede v8.13'));
+    } else if (data || catalogData) {
+      render();
+      ctx.setSubtitle(tr('Usando caché local', 'Cache locale'));
+    } else {
+      container.innerHTML = `<div class="card"><div class="alert-box alert-red">${esc(err.message || 'Error cargando Stock.')}</div></div>`;
     }
   }
 
   render();
   await loadRemote();
-  return { refresh: loadRemote };
+  return {
+    refresh: loadRemote,
+    destroy: () => {
+      destroyed = true;
+    }
+  };
 }

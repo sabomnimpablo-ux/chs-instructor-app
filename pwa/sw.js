@@ -1,10 +1,13 @@
-const CACHE_NAME = 'chs-instructor-pwa-v12';
+const CACHE_NAME = 'chs-instructor-pwa-v25';
 
 const APP_SHELL = [
   './',
   './manifest.json',
   './css/styles.css',
   './js/app.js',
+  './js/i18n.js',
+  './js/installPrompt.js',
+  './js/profile.js',
   './js/storage.js',
   './js/sound.js',
   './js/belts.js',
@@ -12,6 +15,10 @@ const APP_SHELL = [
   './js/api.js',
   './js/offlineQueue.js',
   './js/whatsapp.js',
+  './js/catalogAdmin.js',
+  './js/dojangProfileModal.js',
+  './js/spreadsheetParser.js',
+  './js/studentImportModal.js',
   './js/views/asistencia.js',
   './js/views/caja.js',
   './js/views/info.js',

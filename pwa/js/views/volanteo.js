@@ -1,4 +1,6 @@
 import { callApi, generateReqId, isOfflineEffective } from '../api.js';
+import { tr } from '../i18n.js';
+import { getProfile, isFeatureEnabled } from '../profile.js';
 import { enqueueAction } from '../offlineQueue.js';
 import {
   clearVolanteoDraft,
@@ -11,9 +13,30 @@ import {
 } from '../storage.js';
 import { playError, playSuccess, playTap } from '../sound.js';
 
-const ESCUELAS_OPTS = ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym', 'Todas las sedes'];
+const AREZZO_ESCUELAS = ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym', 'Todas las sedes'];
 const EVENTOS_OPTS = ['Open Day', 'Stage / Seminario', 'Torneo', 'Campaña puntual'];
 const AREZZO_CENTER = [43.4633, 11.8796];
+const MENDOZA_CENTER = [-32.8895, -68.8458];
+
+function getDefaultCenter() {
+  return isFeatureEnabled('asdCompliance') ? AREZZO_CENTER : MENDOZA_CENTER;
+}
+
+function getDefaultZone() {
+  return isFeatureEnabled('asdCompliance') ? 'Arezzo' : 'Mendoza';
+}
+
+function getEscuelasOpts() {
+  if (isFeatureEnabled('asdCompliance')) return AREZZO_ESCUELAS;
+  const stuSedes = getModuleCache('students')?.data?.sedes;
+  const profSedes = getProfile().sedes;
+  const list = Array.isArray(stuSedes) && stuSedes.length
+    ? stuSedes
+    : Array.isArray(profSedes) && profSedes.length
+      ? profSedes
+      : ['Sede Principal'];
+  return [...new Set(list), 'Todas las sedes'];
+}
 
 function esc(v) {
   return String(v ?? '')
@@ -75,26 +98,27 @@ function todayIsoLocal() {
   return `${y}-${m}-${day}`;
 }
 
-function buildSimulatedArezzoPoints() {
-  const base = [
-    [43.4622, 11.8805],
-    [43.4628, 11.8814],
-    [43.4636, 11.8822],
-    [43.4644, 11.8826],
-    [43.4651, 11.8818],
-    [43.4657, 11.8806],
-    [43.4654, 11.8791],
-    [43.4647, 11.8781],
-    [43.4638, 11.8784],
-    [43.4631, 11.8792],
-    [43.4626, 11.8799],
-    [43.4622, 11.8805]
+function buildSimulatedRoutePoints() {
+  const [cLat, cLng] = getDefaultCenter();
+  const offsets = [
+    [-0.0011, 0.0009],
+    [-0.0005, 0.0018],
+    [0.0003, 0.0026],
+    [0.0011, 0.003],
+    [0.0018, 0.0022],
+    [0.0024, 0.001],
+    [0.0021, -0.0005],
+    [0.0014, -0.0015],
+    [0.0005, -0.0012],
+    [-0.0002, -0.0004],
+    [-0.0007, 0.0003],
+    [-0.0011, 0.0009]
   ];
   const jitterLat = (Math.random() - 0.5) * 0.0012;
   const jitterLng = (Math.random() - 0.5) * 0.0012;
-  return base.map(([lat, lng]) => [
-    Math.round((lat + jitterLat) * 100000) / 100000,
-    Math.round((lng + jitterLng) * 100000) / 100000
+  return offsets.map(([dLat, dLng]) => [
+    Math.round((cLat + dLat + jitterLat) * 100000) / 100000,
+    Math.round((cLng + dLng + jitterLng) * 100000) / 100000
   ]);
 }
 
@@ -133,7 +157,7 @@ function routeToGpx(route) {
   </metadata>
 ${waypoints}
   <trk>
-    <name>${esc(route.objetivo || 'Volanteo')} - ${esc(route.zona || 'Arezzo')}</name>
+    <name>${esc(route.objetivo || 'Volanteo')} - ${esc(route.zona || getDefaultZone())}</name>
     <trkseg>
 ${trkpts}
     </trkseg>
@@ -180,6 +204,9 @@ function parseDateOnlyMs(raw) {
 }
 
 function normalizeSedeImpact(raw) {
+  if (!isFeatureEnabled('asdCompliance')) {
+    return String(raw || '').trim() || 'General';
+  }
   const s = String(raw || '').toLowerCase();
   if (s.includes('panta')) return 'Panta Sport';
   if (s.includes('gold')) return 'Gold Star Gym';
@@ -189,8 +216,8 @@ function normalizeSedeImpact(raw) {
 
 function classifyTrialStatus(statoRaw) {
   const s = String(statoRaw || '').toLowerCase();
-  if (s.includes('iscritt')) return 'iscritto';
-  if (s.includes('provat')) return 'provato';
+  if (s.includes('iscritt') || s.includes('inscript')) return 'iscritto';
+  if (s.includes('provat') || s.includes('prob')) return 'provato';
   return 'prenotata';
 }
 
@@ -207,7 +234,9 @@ function computeLocalVolanteoAnalytics(routeList, trialsList, windowDays = 14) {
   let provati = 0;
   let iscritti = 0;
   const sedeMap = new Map();
-  const baseSedes = ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym'];
+  const baseSedes = isFeatureEnabled('asdCompliance')
+    ? ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym']
+    : getEscuelasOpts().filter((x) => x !== 'Todas las sedes');
   for (const sede of baseSedes) {
     sedeMap.set(sede, { sede, routes: 0, volantes: 0, afiches: 0, trials: 0, provati: 0, iscritti: 0 });
   }
@@ -306,6 +335,9 @@ function computeLocalVolanteoAnalytics(routeList, trialsList, windowDays = 14) {
 }
 
 export async function renderVolanteoView(container, ctx) {
+  const isAsd = isFeatureEnabled('asdCompliance');
+  const escuelasOpts = getEscuelasOpts();
+  const defCenter = getDefaultCenter();
   let subTab = 'grabar';
   let filterCamp = 'all';
   let routes = getVolanteoRoutes();
@@ -324,7 +356,7 @@ export async function renderVolanteoView(container, ctx) {
     accumulatedMs: 0,
     lastTickMs: 0,
     tipoObjetivo: 'escuela',
-    objetivoEscuela: ESCUELAS_OPTS[0],
+    objetivoEscuela: escuelasOpts[0],
     objetivoEvento: EVENTOS_OPTS[0],
     eventoCustom: '',
     zona: '',
@@ -343,8 +375,8 @@ export async function renderVolanteoView(container, ctx) {
 
   // Estado del mapa y replay Relive
   let mapState = {
-    centerLat: AREZZO_CENTER[0],
-    centerLng: AREZZO_CENTER[1],
+    centerLat: defCenter[0],
+    centerLng: defCenter[1],
     zoom: 15,
     panX: 0,
     panY: 0
@@ -355,7 +387,7 @@ export async function renderVolanteoView(container, ctx) {
   let replayRafId = null;
   let replayStartTs = 0;
 
-  ctx.setSubtitle?.('Publicidad callejera offline · estilo Relive');
+  ctx.setSubtitle?.(tr('Publicidad callejera offline · estilo Relive', 'Volantinaggio offline · stile Relive'));
 
   function mergeRemoteRoutes(remoteList) {
     const byId = new Map();
@@ -388,7 +420,7 @@ export async function renderVolanteoView(container, ctx) {
   }
 
   function currentObjetivoName() {
-    if (draft.tipoObjetivo === 'escuela') return draft.objetivoEscuela || ESCUELAS_OPTS[0];
+    if (draft.tipoObjetivo === 'escuela') return draft.objetivoEscuela || escuelasOpts[0];
     const custom = (draft.eventoCustom || '').trim();
     return custom || draft.objetivoEvento || EVENTOS_OPTS[0];
   }
@@ -508,8 +540,9 @@ export async function renderVolanteoView(container, ctx) {
   function centerMapOnRoute(route) {
     const pts = route?.puntos?.length ? route.puntos : routes.flatMap((r) => r.puntos || []);
     if (!pts.length) {
-      mapState.centerLat = AREZZO_CENTER[0];
-      mapState.centerLng = AREZZO_CENTER[1];
+      const c = getDefaultCenter();
+      mapState.centerLat = c[0];
+      mapState.centerLng = c[1];
       mapState.zoom = 15;
       mapState.panX = 0;
       mapState.panY = 0;
@@ -804,7 +837,7 @@ export async function renderVolanteoView(container, ctx) {
     await releaseWakeLock();
     oledActive = false;
 
-    const pts = simplifyTrack(draft.puntos.length ? draft.puntos : buildSimulatedArezzoPoints().slice(0, 2), 200);
+    const pts = simplifyTrack(draft.puntos.length ? draft.puntos : buildSimulatedRoutePoints().slice(0, 2), 200);
     const durMin = Math.max(1, Math.round(getElapsedMs() / 60000));
     const distKm = totalDistanceKm(pts);
     const nowIso = new Date().toISOString();
@@ -820,7 +853,7 @@ export async function renderVolanteoView(container, ctx) {
       afiches: Math.max(0, parseInt(draft.afiches, 10) || 0),
       tipoObjetivo: draft.tipoObjetivo,
       objetivo,
-      zona: (draft.zona || '').trim() || 'Arezzo',
+      zona: (draft.zona || '').trim() || getDefaultZone(),
       notas: (draft.notas || '').trim(),
       puntos: pts,
       pines: draft.pines || [],
@@ -870,7 +903,7 @@ export async function renderVolanteoView(container, ctx) {
   }
 
   function openAddPinModal() {
-    const lastPt = draft.puntos[draft.puntos.length - 1] || AREZZO_CENTER;
+    const lastPt = draft.puntos[draft.puntos.length - 1] || getDefaultCenter();
     const html = `
       <div class="form-stack">
         <div class="hint">Coordenada: ${lastPt[0].toFixed(5)}, ${lastPt[1].toFixed(5)}</div>
@@ -925,8 +958,8 @@ export async function renderVolanteoView(container, ctx) {
             </select>
           </div>
           <div class="field">
-            <label for="gpx-obj">Detalle</label>
-            <input id="gpx-obj" type="text" value="${esc(parsed.name || ESCUELAS_OPTS[0])}">
+            <label for="gpx-obj">${tr('Detalle', 'Dettaglio')}</label>
+            <input id="gpx-obj" type="text" value="${esc(parsed.name || escuelasOpts[0])}">
           </div>
         </div>
         <div class="grid-2">
@@ -949,10 +982,10 @@ export async function renderVolanteoView(container, ctx) {
     ctx.openModal('Completar Datos del .GPX', html, (m) => {
       m.querySelector('#gpx-save-btn')?.addEventListener('click', async () => {
         const tipo = m.querySelector('#gpx-tipo').value;
-        const obj = m.querySelector('#gpx-obj').value.trim() || 'Campaña Arezzo';
+        const obj = m.querySelector('#gpx-obj').value.trim() || `${tr('Campaña', 'Campagna')} ${getDefaultZone()}`;
         const vol = Math.max(0, parseInt(m.querySelector('#gpx-vol').value, 10) || 0);
         const af = Math.max(0, parseInt(m.querySelector('#gpx-af').value, 10) || 0);
-        const zona = m.querySelector('#gpx-zona').value.trim() || 'Arezzo';
+        const zona = m.querySelector('#gpx-zona').value.trim() || getDefaultZone();
         const newRoute = {
           id: 'VOL-' + Date.now().toString(36).toUpperCase(),
           fecha: todayIsoLocal(),
@@ -1027,7 +1060,7 @@ export async function renderVolanteoView(container, ctx) {
 
   function renderImpactoHtml() {
     if (analyticsLoading && !analytics) {
-      return `<div class="card"><div class="loading-state">Calculando impacto Volanteo vs Clases de Prueba...</div></div>`;
+      return `<div class="card"><div class="loading-state">${tr('Calculando impacto Volanteo vs Clases de Prueba...', 'Calcolo impatto Volantinaggio vs Lezioni Prova...')}</div></div>`;
     }
     const model =
       analytics ||
@@ -1045,38 +1078,42 @@ export async function renderVolanteoView(container, ctx) {
       <div class="card dobok-accent">
         <div class="card-header" style="margin-bottom:10px;">
           <div>
-            <h3 class="card-title">Embudo Volanteo → Pruebas</h3>
-            <p class="card-sub">${Number(sum.totalRoutes || 0)} rutas · ${Number(sum.totalKm || 0).toFixed(1)} km${model.updatedAt ? ` · Act. ${esc(model.updatedAt)}` : ''}</p>
+            <h3 class="card-title">${tr('Embudo Volanteo → Pruebas', 'Funnel Volantinaggio → Prove')}</h3>
+            <p class="card-sub">${Number(sum.totalRoutes || 0)} ${tr('rutas', 'percorsi')} · ${Number(sum.totalKm || 0).toFixed(1)} km${model.updatedAt ? ` · ${tr('Act.', 'Agg.')} ${esc(model.updatedAt)}` : ''}</p>
           </div>
           <button type="button" id="vol-refresh-impact-btn" class="btn btn-outline btn-sm" ${analyticsLoading ? 'disabled' : ''}>
-            ${analyticsLoading ? '...' : 'Actualizar'}
+            ${analyticsLoading ? '...' : tr('Actualizar', 'Aggiorna')}
           </button>
         </div>
 
         <div class="kv-grid">
           <div class="kv-item">
-            <small>Volantes / Afiches</small>
+            <small>${tr('Volantes / Afiches', 'Volantini / Locandine')}</small>
             <strong>${Number(sum.totalVolantes || 0)} vol · ${Number(sum.totalAfiches || 0)} af</strong>
           </div>
           <div class="kv-item">
-            <small>Pruebas registradas</small>
+            <small>${tr('Pruebas registradas', 'Prove registrate')}</small>
             <strong>${Number(sum.totalTrials || 0)} (${Number(sum.prenotate || 0)}/${Number(sum.provati || 0)}/${Number(sum.iscritti || 0)})</strong>
           </div>
           <div class="kv-item">
-            <small>Eficiencia</small>
-            <strong>${sum.volantesPorPrueba !== null && sum.volantesPorPrueba !== undefined ? `${sum.volantesPorPrueba} vol/prueba` : '—'}</strong>
+            <small>${tr('Eficiencia', 'Efficienza')}</small>
+            <strong>${sum.volantesPorPrueba !== null && sum.volantesPorPrueba !== undefined ? `${sum.volantesPorPrueba} ${tr('vol/prueba', 'vol/prova')}` : '—'}</strong>
           </div>
           <div class="kv-item">
-            <small>Conversión a Inscripto</small>
+            <small>${tr('Conversión a Inscripto', 'Conversione Iscritti')}</small>
             <strong>${Number(sum.conversionPct || 0)} % (${Number(sum.iscritti || 0)}/${Number(sum.totalTrials || 0)})</strong>
           </div>
         </div>
-        <div class="hint" style="margin-top:8px;">Desglose pruebas: Prenotata / Provato / Iscritto.</div>
+        <div class="hint" style="margin-top:8px;">${
+          isAsd
+            ? tr('Desglose pruebas: Prenotata / Provato / Iscritto.', 'Dettaglio prove: Prenotata / Provato / Iscritto.')
+            : 'Desglose pruebas: Reservada / Probó / Inscripto.'
+        }</div>
       </div>
 
       <div class="card">
         <div class="card-header" style="margin-bottom:6px;">
-          <h3 class="card-title">Rendimiento por Sede</h3>
+          <h3 class="card-title">${tr('Rendimiento por Sede', 'Rendimento per Sede')}</h3>
           <span class="badge badge-gray">${bySede.length}</span>
         </div>
         ${
@@ -1091,25 +1128,25 @@ export async function renderVolanteoView(container, ctx) {
                       <strong>${esc(s.sede)}</strong>
                       <span class="hint">${Number(s.volantes || 0)} vol · ${Number(s.trials || 0)} pr. (${Number(s.iscritti || 0)} inscr.)</span>
                     </div>
-                    <div class="impact-bar-track" title="Volantes">
+                    <div class="impact-bar-track" title="${tr('Volantes', 'Volantini')}">
                       <div class="impact-bar-fill" style="width:${volPct}%;"></div>
                     </div>
-                    <div class="impact-bar-track" title="Pruebas">
+                    <div class="impact-bar-track" title="${tr('Pruebas', 'Prove')}">
                       <div class="impact-bar-fill green" style="width:${trPct}%;"></div>
                     </div>
                   </div>
                 `;
                 })
                 .join('')
-            : `<div class="empty-state">Sin datos por sede todavía.</div>`
+            : `<div class="empty-state">${tr('Sin datos por sede todavía.', 'Nessun dato per sede.')}</div>`
         }
       </div>
 
       <div class="card">
         <div class="card-header" style="margin-bottom:6px;">
           <div>
-            <h3 class="card-title">Impacto por Recorrido</h3>
-            <p class="card-sub">Pruebas ingresadas dentro de los +${winDays} días</p>
+            <h3 class="card-title">${tr('Impacto por Recorrido', 'Impatto per Percorso')}</h3>
+            <p class="card-sub">${tr(`Pruebas ingresadas dentro de los +${winDays} días`, `Prove arrivate entro +${winDays} giorni`)}</p>
           </div>
           <span class="badge badge-blue">${routeImpact.length}</span>
         </div>
@@ -1125,7 +1162,7 @@ export async function renderVolanteoView(container, ctx) {
                     </div>
                     <div style="text-align:right;flex-shrink:0;">
                       <span class="badge ${r.trialsInWindow > 0 ? 'badge-green' : 'badge-gray'}">
-                        +${Number(r.trialsInWindow || 0)} prueba${r.trialsInWindow === 1 ? '' : 's'}
+                        +${Number(r.trialsInWindow || 0)} ${tr(`prueba${r.trialsInWindow === 1 ? '' : 's'}`, r.trialsInWindow === 1 ? 'prova' : 'prove')}
                       </span>
                       ${
                         Number(r.iscrittiInWindow || 0) > 0
@@ -1137,12 +1174,12 @@ export async function renderVolanteoView(container, ctx) {
                 `
                 )
                 .join('')
-            : `<div class="empty-state">Todavía no hay recorridos para cruzar.</div>`
+            : `<div class="empty-state">${tr('Todavía no hay recorridos para cruzar.', 'Nessun percorso da incrociare.')}</div>`
         }
       </div>
 
       <button type="button" id="vol-ask-ia-btn" class="btn btn-primary btn-lg" style="width:100%;">
-        Analizar resultados con Asistente IA
+        ${tr('Analizar resultados con Asistente IA', 'Analizza risultati con Assistente IA')}
       </button>
     `;
   }
@@ -1158,23 +1195,23 @@ export async function renderVolanteoView(container, ctx) {
 
     container.innerHTML = `
       <div class="summary-strip" style="grid-template-columns:repeat(4,1fr);">
-        <div class="stat-pill"><strong>${filtered.length}</strong><span>Rutas</span></div>
+        <div class="stat-pill"><strong>${filtered.length}</strong><span>${tr('Rutas', 'Percorsi')}</span></div>
         <div class="stat-pill"><strong>${totalKm.toFixed(1)}</strong><span>Km</span></div>
-        <div class="stat-pill"><strong>${totalVol}</strong><span>Volantes</span></div>
-        <div class="stat-pill"><strong>${totalAf}</strong><span>Afiches</span></div>
+        <div class="stat-pill"><strong>${totalVol}</strong><span>${tr('Volantes', 'Volantini')}</span></div>
+        <div class="stat-pill"><strong>${totalAf}</strong><span>${tr('Afiches', 'Locandine')}</span></div>
       </div>
 
       <div class="chip-row">
-        <button type="button" class="chip ${filterCamp === 'all' ? 'active' : ''}" data-vol-filter="all">Todo</button>
-        <button type="button" class="chip ${filterCamp === 'escuela' ? 'active' : ''}" data-vol-filter="escuela">Escuelas</button>
-        <button type="button" class="chip ${filterCamp === 'evento' ? 'active' : ''}" data-vol-filter="evento">Eventos</button>
+        <button type="button" class="chip ${filterCamp === 'all' ? 'active' : ''}" data-vol-filter="all">${tr('Todo', 'Tutti')}</button>
+        <button type="button" class="chip ${filterCamp === 'escuela' ? 'active' : ''}" data-vol-filter="escuela">${tr('Escuelas', 'Sedi')}</button>
+        <button type="button" class="chip ${filterCamp === 'evento' ? 'active' : ''}" data-vol-filter="evento">${tr('Eventos', 'Eventi')}</button>
       </div>
 
       <div class="subtabs">
-        <button type="button" class="subtab-btn ${subTab === 'grabar' ? 'active' : ''}" data-vol-tab="grabar">Grabar</button>
-        <button type="button" class="subtab-btn ${subTab === 'mapa' ? 'active' : ''}" data-vol-tab="mapa">Mapa</button>
-        <button type="button" class="subtab-btn ${subTab === 'historial' ? 'active' : ''}" data-vol-tab="historial">Historial (${filtered.length})</button>
-        <button type="button" class="subtab-btn ${subTab === 'impacto' ? 'active' : ''}" data-vol-tab="impacto">Impacto</button>
+        <button type="button" class="subtab-btn ${subTab === 'grabar' ? 'active' : ''}" data-vol-tab="grabar">${tr('Grabar', 'Registra')}</button>
+        <button type="button" class="subtab-btn ${subTab === 'mapa' ? 'active' : ''}" data-vol-tab="mapa">${tr('Mapa', 'Mappa')}</button>
+        <button type="button" class="subtab-btn ${subTab === 'historial' ? 'active' : ''}" data-vol-tab="historial">${tr('Historial', 'Storico')} (${filtered.length})</button>
+        <button type="button" class="subtab-btn ${subTab === 'impacto' ? 'active' : ''}" data-vol-tab="impacto">${tr('Impacto', 'Impatto')}</button>
       </div>
 
       ${
@@ -1183,17 +1220,17 @@ export async function renderVolanteoView(container, ctx) {
           <div class="card dobok-accent">
             <div class="card-header" style="margin-bottom:10px;">
               <div>
-                <h3 class="card-title">Campaña / Objetivo</h3>
-                <p class="card-sub">Qué escuela o evento estás publicitando</p>
+                <h3 class="card-title">${tr('Campaña / Objetivo', 'Campagna / Obiettivo')}</h3>
+                <p class="card-sub">${tr('Qué escuela o evento estás publicitando', 'Quale sede o evento stai promuovendo')}</p>
               </div>
               <span class="badge ${draft.recording ? (draft.paused ? 'badge-amber' : 'badge-red') : 'badge-gray'}">
-                ${draft.recording ? (draft.paused ? 'Pausado' : 'Grabando GPS') : 'Listo'}
+                ${draft.recording ? (draft.paused ? tr('Pausado', 'In pausa') : tr('Grabando GPS', 'GPS attivo')) : tr('Listo', 'Pronto')}
               </span>
             </div>
 
             <div class="mode-switch" style="margin-bottom:10px;">
-              <button type="button" class="mode-btn ${draft.tipoObjetivo === 'escuela' ? 'active' : ''}" data-tipo-obj="escuela">Escuela / Sede</button>
-              <button type="button" class="mode-btn ${draft.tipoObjetivo === 'evento' ? 'active' : ''}" data-tipo-obj="evento">Evento Especial</button>
+              <button type="button" class="mode-btn ${draft.tipoObjetivo === 'escuela' ? 'active' : ''}" data-tipo-obj="escuela">${tr('Escuela / Sede', 'Scuola / Sede')}</button>
+              <button type="button" class="mode-btn ${draft.tipoObjetivo === 'evento' ? 'active' : ''}" data-tipo-obj="evento">${tr('Evento Especial', 'Evento Speciale')}</button>
             </div>
 
             <div class="form-stack">
@@ -1201,23 +1238,23 @@ export async function renderVolanteoView(container, ctx) {
                 draft.tipoObjetivo === 'escuela'
                   ? `
                   <div class="field">
-                    <label for="vol-escuela-sel">Sede publicitada</label>
+                    <label for="vol-escuela-sel">${tr('Sede publicitada', 'Sede promossa')}</label>
                     <select id="vol-escuela-sel">
-                      ${ESCUELAS_OPTS.map((s) => `<option value="${esc(s)}" ${draft.objetivoEscuela === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                      ${escuelasOpts.map((s) => `<option value="${esc(s)}" ${draft.objetivoEscuela === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
                     </select>
                   </div>
                 `
                   : `
                   <div class="grid-2">
                     <div class="field">
-                      <label for="vol-evento-sel">Tipo de evento</label>
+                      <label for="vol-evento-sel">${tr('Tipo de evento', 'Tipo evento')}</label>
                       <select id="vol-evento-sel">
                         ${EVENTOS_OPTS.map((e) => `<option value="${esc(e)}" ${draft.objetivoEvento === e ? 'selected' : ''}>${esc(e)}</option>`).join('')}
                       </select>
                     </div>
                     <div class="field">
-                      <label for="vol-evento-custom">Nombre puntual</label>
-                      <input id="vol-evento-custom" type="text" value="${esc(draft.eventoCustom || '')}" placeholder="Ej: Open Day Enero">
+                      <label for="vol-evento-custom">${tr('Nombre puntual', 'Nome specifico')}</label>
+                      <input id="vol-evento-custom" type="text" value="${esc(draft.eventoCustom || '')}" placeholder="${tr('Ej: Open Day', 'Es: Open Day')}">
                     </div>
                   </div>
                 `
@@ -1225,12 +1262,12 @@ export async function renderVolanteoView(container, ctx) {
 
               <div class="grid-2">
                 <div class="field">
-                  <label for="vol-zona">Zona / Barrio</label>
-                  <input id="vol-zona" type="text" value="${esc(draft.zona || '')}" placeholder="Ej: Corso Italia / Saione">
+                  <label for="vol-zona">${tr('Zona / Barrio', 'Zona / Quartiere')}</label>
+                  <input id="vol-zona" type="text" value="${esc(draft.zona || '')}" placeholder="${isAsd ? tr('Ej: Centro / Saione', 'Es: Centro / Saione') : 'Ej: Centro / Godoy Cruz'}">
                 </div>
                 <div class="field">
-                  <label for="vol-notas">Notas breves</label>
-                  <input id="vol-notas" type="text" value="${esc(draft.notas || '')}" placeholder="Comercios, horario...">
+                  <label for="vol-notas">${tr('Notas breves', 'Note brevi')}</label>
+                  <input id="vol-notas" type="text" value="${esc(draft.notas || '')}" placeholder="${tr('Comercios, horario...', 'Negozi, orario...')}">
                 </div>
               </div>
             </div>
@@ -1238,14 +1275,14 @@ export async function renderVolanteoView(container, ctx) {
 
           <div class="card">
             <div class="summary-strip" style="margin-bottom:10px;">
-              <div class="stat-pill"><strong id="vol-live-time">${formatDurationMs(getElapsedMs())}</strong><span>Tiempo</span></div>
-              <div class="stat-pill"><strong id="vol-live-dist">${totalDistanceKm(draft.puntos).toFixed(2)} km</strong><span>Distancia</span></div>
-              <div class="stat-pill"><strong id="vol-live-pts">${draft.puntos.length} pts</strong><span>GPS / Pines (${draft.pines.length})</span></div>
+              <div class="stat-pill"><strong id="vol-live-time">${formatDurationMs(getElapsedMs())}</strong><span>${tr('Tiempo', 'Tempo')}</span></div>
+              <div class="stat-pill"><strong id="vol-live-dist">${totalDistanceKm(draft.puntos).toFixed(2)} km</strong><span>${tr('Distancia', 'Distanza')}</span></div>
+              <div class="stat-pill"><strong id="vol-live-pts">${draft.puntos.length} pts</strong><span>GPS / Pin (${draft.pines.length})</span></div>
             </div>
 
             <div class="counter-box">
               <div class="counter-head">
-                <label for="vol-count-volantes"><strong>Volantes repartidos</strong></label>
+                <label for="vol-count-volantes"><strong>${tr('Volantes repartidos', 'Volantini distribuiti')}</strong></label>
                 <input id="vol-count-volantes" type="number" min="0" value="${Number(draft.volantes || 0)}" style="width:92px;text-align:center;">
               </div>
               <div class="counter-row">
@@ -1258,7 +1295,7 @@ export async function renderVolanteoView(container, ctx) {
 
             <div class="counter-box" style="margin-top:10px;">
               <div class="counter-head">
-                <label for="vol-count-afiches"><strong>Afiches / Pósters</strong></label>
+                <label for="vol-count-afiches"><strong>${tr('Afiches / Pósters', 'Locandine / Poster')}</strong></label>
                 <input id="vol-count-afiches" type="number" min="0" value="${Number(draft.afiches || 0)}" style="width:92px;text-align:center;">
               </div>
               <div class="counter-row">
@@ -1271,21 +1308,21 @@ export async function renderVolanteoView(container, ctx) {
             <div style="display:flex;gap:8px;margin-top:12px;">
               ${
                 !draft.recording
-                  ? `<button type="button" id="vol-start-btn" class="btn btn-primary" style="flex:1;">Iniciar GPS</button>`
+                  ? `<button type="button" id="vol-start-btn" class="btn btn-primary" style="flex:1;">${tr('Iniciar GPS', 'Avvia GPS')}</button>`
                   : draft.paused
-                    ? `<button type="button" id="vol-resume-btn" class="btn btn-primary" style="flex:1;">Reanudar</button>`
-                    : `<button type="button" id="vol-pause-btn" class="btn btn-outline" style="flex:1;">Pausar</button>`
+                    ? `<button type="button" id="vol-resume-btn" class="btn btn-primary" style="flex:1;">${tr('Reanudar', 'Riprendi')}</button>`
+                    : `<button type="button" id="vol-pause-btn" class="btn btn-outline" style="flex:1;">${tr('Pausar', 'Pausa')}</button>`
               }
-              <button type="button" id="vol-pin-btn" class="btn btn-outline" style="flex:1;">+ Pin aquí</button>
+              <button type="button" id="vol-pin-btn" class="btn btn-outline" style="flex:1;">+ ${tr('Pin aquí', 'Pin qui')}</button>
             </div>
 
             <div style="display:flex;gap:8px;margin-top:8px;">
-              <button type="button" id="vol-oled-btn" class="btn btn-ghost btn-sm" style="flex:1;">Modo OLED</button>
-              <button type="button" id="vol-sim-btn" class="btn btn-ghost btn-sm" style="flex:1;">Simular ruta Arezzo</button>
+              <button type="button" id="vol-oled-btn" class="btn btn-ghost btn-sm" style="flex:1;">${tr('Modo OLED', 'Modalità OLED')}</button>
+              <button type="button" id="vol-sim-btn" class="btn btn-ghost btn-sm" style="flex:1;">${tr('Simular ruta', 'Simula percorso')} ${esc(getDefaultZone())}</button>
             </div>
 
             <button type="button" id="vol-finish-btn" class="btn btn-success btn-lg" style="width:100%;margin-top:10px;">
-              Finalizar y Guardar Recorrido
+              ${tr('Finalizar y Guardar Recorrido', 'Termina e Salva Percorso')}
             </button>
           </div>
         `
@@ -1294,15 +1331,15 @@ export async function renderVolanteoView(container, ctx) {
           <div class="card">
             <div class="card-header" style="margin-bottom:8px;">
               <div>
-                <h3 class="card-title">${activeRoute ? esc(activeRoute.objetivo) : 'Mapa Arezzo'}</h3>
+                <h3 class="card-title">${activeRoute ? esc(activeRoute.objetivo) : `${tr('Mapa', 'Mappa')} ${esc(getDefaultZone())}`}</h3>
                 <p class="card-sub" id="vol-replay-hud">${
                   activeRoute
                     ? `${esc(activeRoute.fecha)} · ${Number(activeRoute.distanciaKm || 0).toFixed(2)} km · ${Number(activeRoute.volantes || 0)} vol · ${Number(activeRoute.afiches || 0)} af`
-                    : 'Sin rutas seleccionadas'
+                    : tr('Sin rutas seleccionadas', 'Nessun percorso selezionato')
                 }</p>
               </div>
               <button type="button" id="vol-replay-btn" class="btn btn-primary btn-sm" ${!activeRoute ? 'disabled' : ''}>
-                ${replayPlaying ? '⏸ Pausar' : '▶ Replay'}
+                ${replayPlaying ? tr('⏸ Pausar', '⏸ Pausa') : '▶ Replay'}
               </button>
             </div>
 
@@ -1313,9 +1350,9 @@ export async function renderVolanteoView(container, ctx) {
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
               <button type="button" id="vol-zoom-in" class="btn btn-outline btn-sm">+</button>
               <button type="button" id="vol-zoom-out" class="btn btn-outline btn-sm">-</button>
-              <button type="button" id="vol-center-btn" class="btn btn-outline btn-sm">Centrar</button>
+              <button type="button" id="vol-center-btn" class="btn btn-outline btn-sm">${tr('Centrar', 'Centra')}</button>
               <button type="button" id="vol-all-streets-btn" class="chip ${showAllStreets ? 'active' : ''}" style="margin-left:auto;">
-                Todas las calles (${filtered.length})
+                ${tr('Todas las calles', 'Tutte le vie')} (${filtered.length})
               </button>
             </div>
           </div>
@@ -1325,14 +1362,14 @@ export async function renderVolanteoView(container, ctx) {
               ? `
               <div class="card">
                 <div class="card-header" style="margin-bottom:6px;">
-                  <h3 class="card-title">Detalle de campaña</h3>
+                  <h3 class="card-title">${tr('Detalle de campaña', 'Dettaglio campagna')}</h3>
                   <span class="badge ${activeRoute.tipoObjetivo === 'escuela' ? 'badge-blue' : 'badge-gold'}">
-                    ${activeRoute.tipoObjetivo === 'escuela' ? 'Escuela' : 'Evento'}
+                    ${activeRoute.tipoObjetivo === 'escuela' ? tr('Escuela', 'Sede') : tr('Evento', 'Evento')}
                   </span>
                 </div>
                 <div class="hint" style="margin:0;">
-                  Zona: <strong>${esc(activeRoute.zona || 'Arezzo')}</strong> · Duración: ${Number(activeRoute.duracionMin || 0)} min ·
-                  Puntos GPS: ${(activeRoute.puntos || []).length} · Pines: ${(activeRoute.pines || []).length}
+                  Zona: <strong>${esc(activeRoute.zona || getDefaultZone())}</strong> · ${tr('Duración:', 'Durata:')} ${Number(activeRoute.duracionMin || 0)} min ·
+                  ${tr('Puntos GPS:', 'Punti GPS:')} ${(activeRoute.puntos || []).length} · Pin: ${(activeRoute.pines || []).length}
                 </div>
                 ${activeRoute.notas ? `<div class="hint" style="margin-top:4px;">${esc(activeRoute.notas)}</div>` : ''}
               </div>
@@ -1345,11 +1382,11 @@ export async function renderVolanteoView(container, ctx) {
           <div class="card">
             <div style="display:flex;gap:8px;">
               <label class="btn btn-primary btn-sm" style="flex:1;cursor:pointer;">
-                Importar .GPX
+                ${tr('Importar .GPX', 'Importa .GPX')}
                 <input id="vol-gpx-input" type="file" accept=".gpx,.xml" class="hidden">
               </label>
               <button type="button" id="vol-sync-all-btn" class="btn btn-outline btn-sm" style="flex:1;">
-                Sincronizar locales
+                ${tr('Sincronizar locales', 'Sincronizza locali')}
               </button>
             </div>
           </div>
@@ -1361,30 +1398,30 @@ export async function renderVolanteoView(container, ctx) {
                     const isLocal = r.syncStatus === 'local_only';
                     const isQueued = r.syncStatus === 'queued';
                     const syncBadge = isLocal
-                      ? '<span class="badge badge-amber">Solo local</span>'
+                      ? `<span class="badge badge-amber">${tr('Solo local', 'Solo locale')}</span>`
                       : isQueued
-                        ? '<span class="badge badge-amber">En cola</span>'
-                        : '<span class="badge badge-green">Sincronizado</span>';
+                        ? `<span class="badge badge-amber">${tr('En cola', 'In coda')}</span>`
+                        : `<span class="badge badge-green">${tr('Sincronizado', 'Sincronizzato')}</span>`;
                     return `
                     <div class="card">
                       <div class="card-header" style="margin-bottom:8px;">
                         <div>
                           <h3 class="card-title">${esc(r.objetivo)}</h3>
-                          <p class="card-sub">${esc(r.fecha)} · ${esc(r.zona || 'Arezzo')}</p>
+                          <p class="card-sub">${esc(r.fecha)} · ${esc(r.zona || getDefaultZone())}</p>
                         </div>
                         <div style="display:flex;gap:4px;align-items:center;">
                           <span class="badge ${r.tipoObjetivo === 'escuela' ? 'badge-blue' : 'badge-gold'}">
-                            ${r.tipoObjetivo === 'escuela' ? 'Escuela' : 'Evento'}
+                            ${r.tipoObjetivo === 'escuela' ? tr('Escuela', 'Sede') : tr('Evento', 'Evento')}
                           </span>
                           ${syncBadge}
                         </div>
                       </div>
                       <div class="hint" style="margin-bottom:10px;">
                         <strong>${Number(r.distanciaKm || 0).toFixed(2)} km</strong> (${Number(r.duracionMin || 0)} min) ·
-                        <strong>${Number(r.volantes || 0)} volantes</strong> · <strong>${Number(r.afiches || 0)} afiches</strong>
+                        <strong>${Number(r.volantes || 0)} ${tr('volantes', 'volantini')}</strong> · <strong>${Number(r.afiches || 0)} ${tr('afiches', 'locandine')}</strong>
                       </div>
                       <div style="display:flex;gap:6px;">
-                        <button type="button" class="btn btn-primary btn-sm" data-open-map="${esc(r.id)}" style="flex:1;">Mapa / Replay</button>
+                        <button type="button" class="btn btn-primary btn-sm" data-open-map="${esc(r.id)}" style="flex:1;">${tr('Mapa / Replay', 'Mappa / Replay')}</button>
                         <button type="button" class="btn btn-outline btn-sm" data-export-gpx="${esc(r.id)}">.GPX</button>
                         <button type="button" class="btn btn-danger btn-sm" data-del-route="${esc(r.id)}">✕</button>
                       </div>
@@ -1392,7 +1429,7 @@ export async function renderVolanteoView(container, ctx) {
                   `;
                   })
                   .join('')
-              : `<div class="card"><div class="empty-state">Todavía no hay recorridos para este filtro.</div></div>`
+              : `<div class="card"><div class="empty-state">${tr('Todavía no hay recorridos para este filtro.', 'Nessun percorso trovato per questo filtro.')}</div></div>`
           }
         `
               : renderImpactoHtml()
@@ -1529,7 +1566,7 @@ export async function renderVolanteoView(container, ctx) {
 
       container.querySelector('#vol-sim-btn')?.addEventListener('click', () => {
         playTap();
-        const simPts = buildSimulatedArezzoPoints();
+        const simPts = buildSimulatedRoutePoints();
         draft.puntos = simPts;
         draft.recording = false;
         draft.paused = false;
@@ -1538,10 +1575,10 @@ export async function renderVolanteoView(container, ctx) {
         draft.lastTickMs = 0;
         if (!draft.volantes) draft.volantes = 120;
         if (!draft.afiches) draft.afiches = 3;
-        if (!draft.zona) draft.zona = 'Arezzo Centro (Sim)';
+        if (!draft.zona) draft.zona = `${getDefaultZone()} Centro (Sim)`;
         persistDraft();
         playSuccess();
-        ctx.toast(`Ruta simulada cargada (${totalDistanceKm(simPts).toFixed(2)} km).`, 'ok');
+        ctx.toast(tr(`Ruta simulada cargada (${totalDistanceKm(simPts).toFixed(2)} km).`, `Percorso simulato caricato (${totalDistanceKm(simPts).toFixed(2)} km).`), 'ok');
         render();
       });
 
@@ -1711,11 +1748,16 @@ export async function renderVolanteoView(container, ctx) {
         analytics = computeLocalVolanteoAnalytics(routes, cachedTrials, 14);
       }
       if (err.errorCode === 'UNKNOWN_ACTION') {
-        analyticsNotice = 'Mostrando cruce local: activá gas_bot v8.16 en Segretaria para cruzar todas las pruebas de PROVE_PRENOTATE en vivo.';
+        analyticsNotice = isAsd
+          ? tr(
+              'Mostrando cruce local: activá gas_bot v8.16 en Segretaria para cruzar todas las pruebas de PROVE_PRENOTATE en vivo.',
+              'Dati locali: aggiorna gas_bot v8.16 per incrociare tutte le prove dal vivo.'
+            )
+          : 'Mostrando cruce local con rutas y pruebas.';
       } else if (err.isNetworkError) {
-        analyticsNotice = 'Sin señal: mostrando cruce estimado con rutas y caché local.';
+        analyticsNotice = tr('Sin señal: mostrando cruce estimado con rutas y caché local.', 'Offline: dati stimati dalla cache locale.');
       } else {
-        analyticsNotice = err.message || 'No se pudo cargar la analítica remota.';
+        analyticsNotice = err.message || tr('No se pudo cargar la analítica remota.', 'Impossibile caricare l\'analisi.');
       }
     } finally {
       analyticsLoading = false;

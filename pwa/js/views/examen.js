@@ -1,8 +1,11 @@
 import { callApi, isOfflineEffective } from '../api.js';
+import { tr } from '../i18n.js';
+import { formatMoney, getCurrencySymbol, getProfile, isFeatureEnabled } from '../profile.js';
 import { executeOrQueue } from '../offlineQueue.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap, playToggle, playCash, playSuccess, playError } from '../sound.js';
 import { renderBeltBadge } from '../belts.js';
+import { buildPublicWebAppUrl, waHref } from '../whatsapp.js';
 
 function esc(v) {
   return String(v ?? '')
@@ -13,16 +16,20 @@ function esc(v) {
 }
 
 function fmtEur(n) {
-  const num = Number(n || 0);
-  return `${num.toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} €`;
+  return formatMoney(n);
 }
 
 export async function renderExamenView(container, ctx) {
+  let destroyed = false;
+  const isAlive = () => !destroyed && (ctx.isActive ? ctx.isActive() : true);
   let data = getModuleCache('examen')?.data || null;
+  let torneoData = getModuleCache('torneo')?.data || null;
+  let subTab = 'examen';
   let showGastos = false;
   let backendPending = false;
 
   function render() {
+    if (!isAlive()) return;
     if (backendPending) {
       container.innerHTML = `
         <div class="card">
@@ -44,7 +51,7 @@ export async function renderExamenView(container, ctx) {
     }
 
     if (!data) {
-      container.innerHTML = `<div class="card"><p>Cargando examen activo...</p></div>`;
+      container.innerHTML = `<div class="card"><p>${tr('Cargando examen activo...', 'Caricamento esame attivo...')}</p></div>`;
       return;
     }
 
@@ -52,18 +59,116 @@ export async function renderExamenView(container, ctx) {
     const tot = data.totales || {};
     const cands = data.candidatos || [];
     const gastos = data.gastos || [];
+    const isAsd = isFeatureEnabled('asdCompliance');
+    const visibleTariffs = Array.isArray(data.visibleTariffs) ? data.visibleTariffs : [];
+    const miPart = data.miParticipacion || null;
     const isClosed = String(ev.estado || '').toLowerCase().includes('cerrad');
     const isOpen = !isClosed && String(ev.estado || '').toLowerCase().includes('abiert');
     const aprobados = cands.filter((c) => c.aprobado === 'SÍ');
     const noAprobados = cands.filter((c) => c.aprobado === 'NO');
     const pendientesRes = cands.filter((c) => c.aprobado !== 'SÍ' && c.aprobado !== 'NO');
 
+    const subTabSwitcher = !isAsd
+      ? `<div class="subtabs" style="margin-bottom:12px;">
+          <button type="button" class="subtab-btn ${subTab === 'examen' ? 'active' : ''}" data-ex-subtab="examen">
+            Examen (${cands.length})
+          </button>
+          <button type="button" class="subtab-btn ${subTab === 'torneo' ? 'active' : ''}" data-ex-subtab="torneo">
+            Torneo (${torneoData?.totales?.totalInscriptos ?? 0})
+          </button>
+        </div>`
+      : '';
+
+    if (!isAsd && subTab === 'torneo') {
+      const tor = torneoData?.torneo || {};
+      const tTot = torneoData?.totales || {};
+      const tList = torneoData?.inscriptos || [];
+      const torUrl = buildPublicWebAppUrl('torneo_form');
+      container.innerHTML = `
+        ${subTabSwitcher}
+        ${
+          !torneoData
+            ? `<div class="card"><div class="loading-state">Cargando datos de torneo...</div></div>`
+            : `
+          <div class="card hero-card">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+              <div>
+                <div class="hero-label">${esc(tor.fecha || '—')} · ${esc(tor.sede || '—')}</div>
+                <h3 style="margin:4px 0 6px;font-size:1.1rem;">${esc(tor.nombre || 'Torneo ITFU')}</h3>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="badge ${String(tor.estado || '').toLowerCase().includes('abiert') ? 'badge-green' : 'badge-gray'}">${esc(tor.estado || 'Abierto')}</span>
+                <button type="button" id="tor-edit-config" class="btn btn-outline btn-sm" style="background:rgba(255,255,255,0.1);color:#F8FAFC;border-color:rgba(255,255,255,0.22);">Config.</button>
+              </div>
+            </div>
+            <div class="accounts-grid">
+              <div class="account-box"><small>Inscriptos</small><strong>${tTot.totalInscriptos || 0}</strong></div>
+              <div class="account-box"><small>Tul / Lucha</small><strong>${tTot.tulCount || 0} / ${tTot.luchaCount || 0}</strong></div>
+              <div class="account-box"><small>Pagados</small><strong>${tTot.pagados || 0}/${tTot.totalInscriptos || 0}</strong></div>
+            </div>
+            ${
+              torUrl
+                ? `<button type="button" id="tor-copy-link" class="btn btn-outline btn-sm" style="margin-top:10px;background:rgba(255,255,255,0.12);color:#F8FAFC;border-color:rgba(255,255,255,0.26);width:100%;">
+                    Copiar link inscripción Torneo
+                  </button>`
+                : ''
+            }
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Inscriptos al Torneo (${tList.length})</h3>
+              <span class="badge badge-amber">${tTot.pendientes || 0} pendientes</span>
+            </div>
+            ${
+              !tList.length
+                ? `<div class="empty-state">Todavía no hay competidores anotados. Compartí el link público para recibir inscripciones.</div>`
+                : tList
+                    .map((item) => {
+                      const isPaid = item.pagado === 'SÍ';
+                      const wa = waHref(item.telefono, `¡Hola ${item.alumno}! Te confirmo tu inscripción al ${tor.nombre || 'Torneo ITFU'}.`);
+                      return `
+                      <div style="padding:10px 0;border-bottom:1px solid var(--border);">
+                        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:6px;">
+                          <div>
+                            <strong>${esc(item.alumno)}</strong>
+                            <div class="student-meta" style="margin:4px 0;">
+                              ${renderBeltBadge(item.grado)}
+                              ${item.modalidadTul ? '<span class="badge badge-blue">Tul</span>' : ''}
+                              ${item.modalidadLucha ? '<span class="badge badge-red">Lucha</span>' : ''}
+                              ${item.esMenor === 'Sí' ? '<span class="badge badge-amber">Menor</span>' : ''}
+                            </div>
+                            <div class="hint">${esc(item.sede || '—')} · Edad: ${esc(item.edad || '—')}${item.pesoKg ? ` · ${esc(item.pesoKg)}` : ''}</div>
+                            ${item.tutor ? `<div class="hint">Tutor: ${esc(item.tutor)}</div>` : ''}
+                          </div>
+                          <span class="badge ${isPaid ? 'badge-green' : 'badge-amber'}">${isPaid ? 'Pagado' : 'Pendiente'}</span>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                          <button type="button" class="btn btn-sm ${isPaid ? 'btn-success' : 'btn-outline'}"
+                            data-tor-toggle-paid="${esc(item.id)}" data-val="${isPaid ? 'NO' : 'SÍ'}">
+                            ${isPaid ? '✓ Pagado' : 'Marcar Pagado'}
+                          </button>
+                          ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">WhatsApp</a>` : ''}
+                        </div>
+                      </div>`;
+                    })
+                    .join('')
+            }
+          </div>
+        `
+        }
+      `;
+      bindEvents();
+      return;
+    }
+
     container.innerHTML = `
+      ${subTabSwitcher}
       <div class="card hero-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
           <div>
             <div class="hero-label">${esc(ev.fecha || '—')} · ${esc(ev.sede || '—')}</div>
-            <h3 style="margin:4px 0 6px;font-size:1.1rem;">${esc(ev.evento || 'Sin evento activo')}</h3>
+            <h3 style="margin:4px 0 6px;font-size:1.1rem;">${esc(ev.evento || tr('Sin evento activo', 'Nessun evento attivo'))}</h3>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             <span class="badge ${isOpen ? 'badge-green' : 'badge-gray'}">${esc(ev.estado || '—')}</span>
@@ -72,42 +177,85 @@ export async function renderExamenView(container, ctx) {
         </div>
         <div class="accounts-grid">
           <div class="account-box">
-            <small>Inscriptos</small>
-            <strong>${tot.pagados || 0}/${tot.totalCandidatos || 0} pag.</strong>
+            <small>${tr('Inscriptos', 'Iscritti')}</small>
+            <strong>${tot.pagados || 0}/${tot.totalCandidatos || 0} ${tr('pag.', 'pag.')}</strong>
           </div>
           <div class="account-box">
-            <small>Recaudado</small>
+            <small>${tr('Recaudado', 'Incassato')}</small>
             <strong>${fmtEur(tot.recaudado)}</strong>
           </div>
           <div class="account-box">
-            <small>Neto Est.</small>
+            <small>${tr('Neto Est.', 'Netto Stim.')}</small>
             <strong>${fmtEur(tot.neto)}</strong>
           </div>
         </div>
       </div>
 
+      ${
+        miPart || visibleTariffs.length
+          ? `<div class="card">
+              <div class="card-header" style="margin-bottom:8px;">
+                <div>
+                  <h3 class="card-title">Aranceles y Mi Participación (${getProfile().danRank || 1}° Dan)</h3>
+                  <p class="card-sub">Información filtrada estrictamente hasta tu graduación</p>
+                </div>
+                <span class="badge badge-gold">${getProfile().danRank || 1}° Dan</span>
+              </div>
+              ${
+                miPart
+                  ? `<div class="kv-grid" style="margin-bottom:8px;">
+                      <div class="kv-item">
+                        <small>Comisionables (${miPart.libres || 0} libre)</small>
+                        <strong>${miPart.comisionables || 0} alumnos</strong>
+                      </div>
+                      <div class="kv-item">
+                        <small>Mi participación (${miPart.miPorcentaje || 0}%)</small>
+                        <strong>${fmtEur(miPart.miComisionEstimadaARS)}</strong>
+                      </div>
+                    </div>`
+                  : ''
+              }
+              ${visibleTariffs
+                .map(
+                  (t) => `
+                  <div class="list-item">
+                    <div>
+                      <strong>${esc(t.title)}</strong>
+                      <div class="hint">${esc(t.notes || '')}</div>
+                    </div>
+                    <div style="text-align:right;white-space:nowrap;">
+                      ${t.publicArancelARS ? `<div class="hint">Arancel: ${fmtEur(t.publicArancelARS)}</div>` : ''}
+                      <strong>${t.miPorcentaje ? `${t.miPorcentaje}% · ` : ''}${fmtEur(t.miComisionUnitariaARS)}</strong>
+                    </div>
+                  </div>`
+                )
+                .join('')}
+            </div>`
+          : ''
+      }
+
       <div class="card dobok-accent">
         <div class="card-header" style="margin-bottom:8px;">
           <div>
-            <h3 class="card-title">Cierre y Promoción en Sala</h3>
-            <p class="card-sub">${aprobados.length} aprob. · ${noAprobados.length} no aprob. · ${pendientesRes.length} pend.</p>
+            <h3 class="card-title">${tr('Cierre y Promoción en Sala', 'Chiusura e Promozione')}</h3>
+            <p class="card-sub">${aprobados.length} ${tr('aprob.', 'prom.')} · ${noAprobados.length} ${tr('no aprob.', 'non prom.')} · ${pendientesRes.length} ${tr('pend.', 'in att.')}</p>
           </div>
-          <span class="badge ${isClosed ? 'badge-green' : 'badge-gold'}">${isClosed ? 'Cerrado' : 'En curso'}</span>
+          <span class="badge ${isClosed ? 'badge-green' : 'badge-gold'}">${isClosed ? tr('Cerrado', 'Chiuso') : tr('En curso', 'In corso')}</span>
         </div>
         ${
           isClosed
-            ? `<div class="badge badge-green" style="margin-bottom:6px;">Examen cerrado · Promociones aplicadas</div>
-               <p class="hint" style="margin:0;">Si necesitás reabrirlo o editar fechas/tarifas, usá el botón <strong>Config.</strong> arriba.</p>`
-            : `<button type="button" id="ex-close-promote" class="btn btn-primary" style="width:100%;">Cerrar y Promover Examen</button>`
+            ? `<div class="badge badge-green" style="margin-bottom:6px;">${tr('Examen cerrado · Promociones aplicadas', 'Esame chiuso · Promozioni applicate')}</div>
+               <p class="hint" style="margin:0;">${tr('Si necesitás reabrirlo o editar fechas/tarifas, usá el botón <strong>Config.</strong> arriba.', 'Se devi riaprirlo o modificare date/quote, usa <strong>Config.</strong> in alto.')}</p>`
+            : `<button type="button" id="ex-close-promote" class="btn btn-primary" style="width:100%;">${tr('Cerrar y Promover Examen', 'Chiudi e Promuovi Esame')}</button>`
         }
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">Gastos del Examen (${gastos.length})</h3>
+          <h3 class="card-title">${tr('Gastos del Examen', 'Spese Esame')} (${gastos.length})</h3>
           <div style="display:flex;gap:6px;">
-            <button type="button" id="ex-add-gasto" class="btn btn-outline btn-sm">+ Gasto</button>
-            <button type="button" id="ex-toggle-gastos" class="btn btn-ghost btn-sm">${showGastos ? 'Ocultar' : 'Ver'}</button>
+            <button type="button" id="ex-add-gasto" class="btn btn-outline btn-sm">+ ${tr('Gasto', 'Spesa')}</button>
+            <button type="button" id="ex-toggle-gastos" class="btn btn-ghost btn-sm">${showGastos ? tr('Ocultar', 'Nascondi') : tr('Ver', 'Vedi')}</button>
           </div>
         </div>
         ${
@@ -128,22 +276,22 @@ export async function renderExamenView(container, ctx) {
                     </div>`
                   )
                   .join('')
-              : `<p class="hint" style="margin:0;">Sin gastos cargados.</p>`
-            : `<p class="hint" style="margin:0;">Total gastos: ${fmtEur(tot.totalGastos)}</p>`
+              : `<p class="hint" style="margin:0;">${tr('Sin gastos cargados.', 'Nessuna spesa registrata.')}</p>`
+            : `<p class="hint" style="margin:0;">${tr('Total gastos:', 'Totale spese:')} ${fmtEur(tot.totalGastos)}</p>`
         }
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">Candidatos (${cands.length})</h3>
+          <h3 class="card-title">${tr('Candidatos', 'Candidati')} (${cands.length})</h3>
           <div style="display:flex;align-items:center;gap:6px;">
-            <span class="badge badge-blue">${tot.pendientesPago || 0} sin pagar</span>
-            <button type="button" id="ex-add-cand" class="btn btn-primary btn-sm">+ Candidato</button>
+            <span class="badge badge-blue">${tot.pendientesPago || 0} ${tr('sin pagar', 'da pagare')}</span>
+            <button type="button" id="ex-add-cand" class="btn btn-primary btn-sm">+ ${tr('Candidato', 'Candidato')}</button>
           </div>
         </div>
         ${
           !cands.length
-            ? `<p class="hint">No hay candidatos inscriptos.</p>`
+            ? `<p class="hint">${tr('No hay candidatos inscriptos.', 'Nessun candidato iscritto.')}</p>`
             : cands
                 .map((c) => {
                   const isPaid = c.pagado === 'SÍ';
@@ -163,30 +311,36 @@ export async function renderExamenView(container, ctx) {
                         </div>
                         <div class="hint">${esc(c.sede)} · ${esc(c.grupo)} · ${fmtEur(c.total)}</div>
                       </div>
-                      <span class="badge ${c.aprobado === 'SÍ' ? 'badge-green' : c.aprobado === 'NO' ? 'badge-red' : 'badge-gray'}">${esc(c.aprobado)}</span>
+                      <span class="badge ${c.aprobado === 'SÍ' ? 'badge-green' : c.aprobado === 'NO' ? 'badge-red' : 'badge-gray'}">${esc(c.aprobado === 'SÍ' ? tr('SÍ', 'SÌ') : c.aprobado === 'Pendiente' ? tr('Pendiente', 'In attesa') : c.aprobado)}</span>
                     </div>
                     <div style="display:flex;gap:6px;flex-wrap:wrap;">
                       <button type="button" class="btn btn-sm ${isPaid ? 'btn-success' : 'btn-outline'}"
                         data-ex-toggle="pagado" data-id="${esc(c.idAlumno)}" data-val="${isPaid ? 'NO' : 'SÍ'}">
-                        ${isPaid ? '✓ Pagado' : 'Cobrar'}
+                        ${isPaid ? tr('✓ Pagado', '✓ Pagato') : tr('Cobrar', 'Incassa')}
                       </button>
                       <button type="button" class="btn btn-sm ${isPlanilla ? 'btn-primary' : 'btn-outline'}"
                         data-ex-toggle="planilla" data-id="${esc(c.idAlumno)}" data-val="${isPlanilla ? 'NO' : 'SÍ'}">
-                        Planilla: ${isPlanilla ? 'SÍ' : 'NO'}
+                        ${tr('Planilla', 'Lista')}: ${isPlanilla ? tr('SÍ', 'SÌ') : 'NO'}
                       </button>
                       ${
-                        hasDomanda
-                          ? `<button type="button" class="btn btn-sm ${isFirma ? 'btn-primary' : 'btn-outline'}"
-                               data-ex-toggle="firmaCartacea" data-id="${esc(c.idAlumno)}" data-val="${isFirma ? 'NO' : 'SÍ'}">
-                               Firma: ${isFirma ? 'SÍ' : 'NO'}
-                             </button>`
-                          : `<button type="button" class="btn btn-sm btn-outline" disabled title="Aún no envió formulario esame_form">Sin Domanda</button>`
+                        isAsd
+                          ? hasDomanda
+                            ? `<button type="button" class="btn btn-sm ${isFirma ? 'btn-primary' : 'btn-outline'}"
+                                 data-ex-toggle="firmaCartacea" data-id="${esc(c.idAlumno)}" data-val="${isFirma ? 'NO' : 'SÍ'}">
+                                 Firma: ${isFirma ? tr('SÍ', 'SÌ') : 'NO'}
+                               </button>`
+                            : `<button type="button" class="btn btn-sm btn-outline" disabled title="${tr('Aún no envió formulario esame_form', 'Modulo esame_form non ancora inviato')}">${tr('Sin Domanda', 'Senza Domanda')}</button>`
+                          : ''
                       }
-                      <button type="button" class="btn btn-sm ${isPass ? 'btn-amber' : 'btn-outline'}"
-                        data-ex-toggle="passaporto" data-id="${esc(c.idAlumno)}" data-val="${isPass ? 'NO' : 'SÍ'}">
-                        Passaporto: ${isPass ? 'SÍ' : 'NO'}
-                      </button>
-                      <button type="button" class="btn btn-sm btn-outline" data-ex-approve="${esc(c.idAlumno)}">Resultado</button>
+                      ${
+                        isAsd
+                          ? `<button type="button" class="btn btn-sm ${isPass ? 'btn-amber' : 'btn-outline'}"
+                               data-ex-toggle="passaporto" data-id="${esc(c.idAlumno)}" data-val="${isPass ? 'NO' : 'SÍ'}">
+                               Passaporto: ${isPass ? tr('SÍ', 'SÌ') : 'NO'}
+                             </button>`
+                          : ''
+                      }
+                      <button type="button" class="btn btn-sm btn-outline" data-ex-approve="${esc(c.idAlumno)}">${tr('Resultado', 'Esito')}</button>
                     </div>
                   </div>`;
                 })
@@ -199,6 +353,55 @@ export async function renderExamenView(container, ctx) {
   }
 
   function bindEvents() {
+    container.querySelectorAll('[data-ex-subtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        subTab = btn.getAttribute('data-ex-subtab');
+        render();
+        if (subTab === 'torneo' && !torneoData) loadTorneo();
+      });
+    });
+
+    container.querySelector('#tor-copy-link')?.addEventListener('click', async () => {
+      playTap();
+      const url = buildPublicWebAppUrl('torneo_form');
+      if (!url) return ctx.toast('Conectá tu servidor en Ajustes para generar enlaces.', 'warn');
+      try {
+        await navigator.clipboard.writeText(url);
+        playSuccess();
+        ctx.toast('Enlace de Torneo copiado.', 'ok');
+      } catch (_) {
+        ctx.toast('No se pudo copiar automáticamente.', 'warn');
+      }
+    });
+
+    container.querySelector('#tor-edit-config')?.addEventListener('click', () => {
+      playTap();
+      openTorneoConfigModal();
+    });
+
+    container.querySelectorAll('[data-tor-toggle-paid]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-tor-toggle-paid');
+        const pagado = btn.getAttribute('data-val');
+        try {
+          const res = await executeOrQueue('PWA_TORNEO_UPDATE_ENTRY', { id, pagado }, `Torneo ${id}`);
+          if (pagado === 'SÍ') playCash();
+          else playToggle(false);
+          if (res.queued) ctx.toast('Sin señal: cambio en cola offline.', 'warn');
+          else {
+            torneoData = res.data || torneoData;
+            if (torneoData) setModuleCache('torneo', torneoData);
+            ctx.toast(`Pago ${pagado === 'SÍ' ? 'confirmado' : 'pendiente'}.`, 'ok');
+            render();
+          }
+        } catch (err) {
+          playError();
+          ctx.toast(err.message, 'err');
+        }
+      });
+    });
+
     container.querySelector('#ex-toggle-gastos')?.addEventListener('click', () => {
       playTap();
       showGastos = !showGastos;
@@ -282,13 +485,13 @@ export async function renderExamenView(container, ctx) {
           <div class="form-stack">
             <p style="margin:0;"><strong>${esc(cand.alumno)}</strong> → ${esc(cand.gradoAspira)}</p>
             <div class="grid-3">
-              <button type="button" class="btn btn-success" data-res="SÍ">Aprobado (SÍ)</button>
-              <button type="button" class="btn btn-danger" data-res="NO">No Aprob. (NO)</button>
-              <button type="button" class="btn btn-outline" data-res="Pendiente">Pendiente</button>
+              <button type="button" class="btn btn-success" data-res="SÍ">${tr('Aprobado (SÍ)', 'Promosso (SÌ)')}</button>
+              <button type="button" class="btn btn-danger" data-res="NO">${tr('No Aprob. (NO)', 'Non Prom. (NO)')}</button>
+              <button type="button" class="btn btn-outline" data-res="Pendiente">${tr('Pendiente', 'In attesa')}</button>
             </div>
           </div>
         `;
-        ctx.openModal('Resultado de Examen', html, (modalEl) => {
+        ctx.openModal(tr('Resultado de Examen', 'Esito Esame'), html, (modalEl) => {
           modalEl.querySelectorAll('[data-res]').forEach((rBtn) => {
             rBtn.addEventListener('click', async () => {
               const aprobado = rBtn.getAttribute('data-res');
@@ -318,70 +521,96 @@ export async function renderExamenView(container, ctx) {
 
   function openEditConfigModal() {
     const ev = data?.evento || {};
+    const isAsd = isFeatureEnabled('asdCompliance');
+    const cur = getCurrencySymbol();
     const isClosed = String(ev.estado || '').toLowerCase().includes('cerrad');
     const html = `
       <form id="ex-cfg-form" class="form-stack">
         <div class="grid-2">
           <div class="field">
-            <label for="ex-cfg-fecha">Fecha del examen</label>
+            <label for="ex-cfg-fecha">${tr('Fecha del examen', 'Data dell\'esame')}</label>
             <input id="ex-cfg-fecha" type="date" value="${esc(ev.fecha || '')}" required>
           </div>
           <div class="field">
-            <label for="ex-cfg-estado">Estado</label>
+            <label for="ex-cfg-estado">${tr('Estado', 'Stato')}</label>
             <select id="ex-cfg-estado">
-              <option value="Abierto" ${!isClosed ? 'selected' : ''}>Abierto</option>
-              <option value="Cerrado" ${isClosed ? 'selected' : ''}>Cerrado</option>
+              <option value="Abierto" ${!isClosed ? 'selected' : ''}>${tr('Abierto', 'Aperto')}</option>
+              <option value="Cerrado" ${isClosed ? 'selected' : ''}>${tr('Cerrado', 'Chiuso')}</option>
             </select>
           </div>
         </div>
+        ${
+          !isAsd
+            ? `<div class="field">
+                <label for="ex-cfg-tipo">Tipo de Evento</label>
+                <select id="ex-cfg-tipo">
+                  <option value="Examen Gup" ${ev.tipo === 'Examen Gup' ? 'selected' : ''}>Examen Gup</option>
+                  <option value="Examen Dan" ${ev.tipo === 'Examen Dan' ? 'selected' : ''}>Examen Dan</option>
+                  <option value="Torneo" ${ev.tipo === 'Torneo' ? 'selected' : ''}>Torneo</option>
+                </select>
+              </div>`
+            : ''
+        }
         <div class="field">
-          <label for="ex-cfg-evento">Nombre del evento</label>
+          <label for="ex-cfg-evento">${tr('Nombre del evento', 'Nome evento')}</label>
           <input id="ex-cfg-evento" type="text" value="${esc(ev.evento || '')}" required>
         </div>
         <div class="field">
-          <label for="ex-cfg-sede">Sede / Salón</label>
+          <label for="ex-cfg-sede">${tr('Sede / Salón', 'Sede / Palestra')}</label>
           <input id="ex-cfg-sede" type="text" value="${esc(ev.sede || '')}" required>
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="ex-cfg-tarifa">Tarifa Examen (€)</label>
+            <label for="ex-cfg-tarifa">${tr('Tarifa / Arancel', 'Quota Esame')} (${esc(cur)})</label>
             <input id="ex-cfg-tarifa" type="number" step="0.01" min="0" value="${Number(ev.tarifaExamen ?? 50)}" required>
           </div>
-          <div class="field">
-            <label for="ex-cfg-pass">Passaporto (€)</label>
-            <input id="ex-cfg-pass" type="number" step="0.01" min="0" value="${Number(ev.tarifaPassaporto ?? 30)}" required>
-          </div>
+          ${
+            isAsd
+              ? `<div class="field">
+                  <label for="ex-cfg-pass">Passaporto (€)</label>
+                  <input id="ex-cfg-pass" type="number" step="0.01" min="0" value="${Number(ev.tarifaPassaporto ?? 30)}" required>
+                </div>`
+              : `<div class="field">
+                  <label for="ex-cfg-scadenza">Cierre inscripciones</label>
+                  <input id="ex-cfg-scadenza" type="text" value="${esc(ev.scadenzaIscrizioni || '')}" placeholder="YYYY-MM-DD">
+                </div>`
+          }
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="ex-cfg-grupos">Grupos / Horarios</label>
-            <input id="ex-cfg-grupos" type="text" value="${esc(ev.gruppiOrari || '')}" placeholder="15:30 Bambini · 17:00 Adulti">
+            <label for="ex-cfg-grupos">${tr('Grupos / Horarios', 'Gruppi / Orari')}</label>
+            <input id="ex-cfg-grupos" type="text" value="${esc(ev.gruppiOrari || '')}" placeholder="${tr('17:00 Infantiles · 18:30 Juveniles', '17:00 Bambini · 18:30 Adulti')}">
           </div>
-          <div class="field">
-            <label for="ex-cfg-scadenza">Cierre inscripciones</label>
-            <input id="ex-cfg-scadenza" type="text" value="${esc(ev.scadenzaIscrizioni || '')}" placeholder="dd/MM/yyyy">
-          </div>
+          ${
+            isAsd
+              ? `<div class="field">
+                  <label for="ex-cfg-scadenza">${tr('Cierre inscripciones', 'Chiusura iscrizioni')}</label>
+                  <input id="ex-cfg-scadenza" type="text" value="${esc(ev.scadenzaIscrizioni || '')}" placeholder="${tr('dd/MM/yyyy', 'gg/MM/aaaa')}">
+                </div>`
+              : ''
+          }
         </div>
         <div class="field">
-          <label for="ex-cfg-notas">Notas públicas</label>
-          <input id="ex-cfg-notas" type="text" value="${esc(ev.notePubbliche || '')}" placeholder="Dobok pulito, cintura e protezioni.">
+          <label for="ex-cfg-notas">${tr('Notas públicas', 'Note pubbliche')}</label>
+          <input id="ex-cfg-notas" type="text" value="${esc(ev.notePubbliche || '')}" placeholder="${tr('Dobok limpio y protecciones.', 'Dobok pulito e protezioni.')}">
         </div>
-        <button type="submit" class="btn btn-primary btn-lg">Guardar Configuración</button>
+        <button type="submit" class="btn btn-primary btn-lg">${tr('Guardar Configuración', 'Salva Configurazione')}</button>
       </form>
     `;
 
-    ctx.openModal('Configuración del Examen', html, (modalEl) => {
+    ctx.openModal(tr('Configuración del Examen', 'Configurazione Esame'), html, (modalEl) => {
       modalEl.querySelector('#ex-cfg-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const payload = {
           fecha: modalEl.querySelector('#ex-cfg-fecha').value.trim(),
           estado: modalEl.querySelector('#ex-cfg-estado').value,
+          ...(modalEl.querySelector('#ex-cfg-tipo') ? { tipo: modalEl.querySelector('#ex-cfg-tipo').value } : {}),
           evento: modalEl.querySelector('#ex-cfg-evento').value.trim(),
           sede: modalEl.querySelector('#ex-cfg-sede').value.trim(),
           tarifaExamen: Number(modalEl.querySelector('#ex-cfg-tarifa').value || 0),
-          tarifaPassaporto: Number(modalEl.querySelector('#ex-cfg-pass').value || 0),
+          tarifaPassaporto: Number(modalEl.querySelector('#ex-cfg-pass')?.value || 0),
           gruppiOrari: modalEl.querySelector('#ex-cfg-grupos').value.trim(),
-          scadenzaIscrizioni: modalEl.querySelector('#ex-cfg-scadenza').value.trim(),
+          scadenzaIscrizioni: modalEl.querySelector('#ex-cfg-scadenza')?.value.trim() || '',
           notePubbliche: modalEl.querySelector('#ex-cfg-notas').value.trim()
         };
         try {
@@ -407,6 +636,7 @@ export async function renderExamenView(container, ctx) {
   }
 
   function openClosePromoteModal() {
+    const isAsd = isFeatureEnabled('asdCompliance');
     const ev = data?.evento || {};
     const cands = data?.candidatos || [];
     const aprobados = cands.filter((c) => c.aprobado === 'SÍ');
@@ -414,18 +644,22 @@ export async function renderExamenView(container, ctx) {
 
     const html = `
       <div class="form-stack">
-        <p style="margin:0;"><strong>${esc(ev.evento || 'Examen')}</strong> · ${esc(ev.fecha || '')}</p>
+        <p style="margin:0;"><strong>${esc(ev.evento || tr('Examen', 'Esame'))}</strong> · ${esc(ev.fecha || '')}</p>
 
         ${
           pendientes.length > 0
-            ? `<div class="alert-box alert-amber">Hay <strong>${pendientes.length}</strong> candidato(s) con resultado Pendiente: no serán promovidos al cerrar.</div>`
+            ? `<div class="alert-box alert-amber">${tr('Hay', 'Ci sono')} <strong>${pendientes.length}</strong> ${tr('candidato(s) con resultado Pendiente: no serán promovidos al cerrar.', 'candidati con esito In attesa: non verranno promossi alla chiusura.')}</div>`
             : ''
         }
 
         ${
           aprobados.length > 0
             ? `<div>
-                <div class="hint" style="margin-bottom:6px;">Ascensos a aplicar en <code>ALUNNI_AREZZO</code> (${aprobados.length}):</div>
+                <div class="hint" style="margin-bottom:6px;">${
+                  isAsd
+                    ? tr(`Ascensos a aplicar en <code>ALUNNI_AREZZO</code> (${aprobados.length}):`, `Promozioni da applicare in <code>ALUNNI_AREZZO</code> (${aprobados.length}):`)
+                    : `Ascensos a aplicar en tus Alumnos (${aprobados.length}):`
+                }</div>
                 <div style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:11px;padding:6px 10px;">
                   ${aprobados
                     .map(
@@ -444,21 +678,21 @@ export async function renderExamenView(container, ctx) {
                     .join('')}
                 </div>
               </div>`
-            : `<div class="alert-box alert-blue">No hay alumnos marcados como <strong>Aprobado (SÍ)</strong>. Al confirmar se cerrará el evento sin promover cinturones.</div>`
+            : `<div class="alert-box alert-blue">${tr('No hay alumnos marcados como <strong>Aprobado (SÍ)</strong>. Al confirmar se cerrará el evento sin promover cinturones.', 'Nessun allievo segnato come <strong>Promosso (SÌ)</strong>. Confermando chiuderai l\'evento senza promozioni.')}</div>`
         }
 
         <label class="confirm-check">
           <input type="checkbox" id="ex-confirm-close-chk">
-          <span>Confirmo cerrar el examen y promover los cinturones aprobados en la planilla oficial.</span>
+          <span>${tr('Confirmo cerrar el examen y promover los cinturones aprobados en la planilla oficial.', 'Confermo la chiusura dell\'esame e la promozione delle cinture approvate.')}</span>
         </label>
 
         <button type="button" id="ex-confirm-close-btn" class="btn btn-danger btn-lg" disabled>
-          Confirmar Cierre y Promoción
+          ${tr('Confirmar Cierre y Promoción', 'Conferma Chiusura e Promozione')}
         </button>
       </div>
     `;
 
-    ctx.openModal('Cerrar y Promover Examen', html, (modalEl) => {
+    ctx.openModal(tr('Cerrar y Promover Examen', 'Chiudi e Promuovi Esame'), html, (modalEl) => {
       const chk = modalEl.querySelector('#ex-confirm-close-chk');
       const btn = modalEl.querySelector('#ex-confirm-close-btn');
 
@@ -514,48 +748,53 @@ export async function renderExamenView(container, ctx) {
     const existingIds = new Set((data?.candidatos || []).map((c) => c.idAlumno));
     const available = students.filter((s) => !existingIds.has(s.id));
     const firstGroup = String(data?.evento?.gruppiOrari || '').split(',')[0].trim();
+    const isAsd = isFeatureEnabled('asdCompliance');
 
     const html = `
       <form id="ex-cand-form" class="form-stack">
         <div class="field">
-          <label for="ex-c-id">Alumno</label>
+          <label for="ex-c-id">${tr('Alumno', 'Allievo')}</label>
           <select id="ex-c-id" required>
-            <option value="">Seleccionar alumno...</option>
+            <option value="">${tr('Seleccionar alumno...', 'Seleziona allievo...')}</option>
             ${available.map((s) => `<option value="${esc(s.id)}">${esc(s.cognomeNome)} (${esc(s.grado)})</option>`).join('')}
           </select>
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="ex-c-grupo">Grupo / Horario</label>
-            <input id="ex-c-grupo" type="text" placeholder="${esc(firstGroup ? `Auto (ej. ${firstGroup})` : 'Auto (ej. 1° Grupo (19:30))')}">
+            <label for="ex-c-grupo">${tr('Grupo / Horario', 'Gruppo / Orario')}</label>
+            <input id="ex-c-grupo" type="text" placeholder="${esc(firstGroup ? `Auto (${firstGroup})` : 'Auto (1°)')}">
           </div>
-          <div class="field">
-            <label for="ex-c-pass">Passaporto (+30 €)</label>
-            <select id="ex-c-pass">
-              <option value="AUTO" selected>Auto (según ficha)</option>
-              <option value="NO">NO</option>
-              <option value="SÍ">SÍ</option>
-            </select>
-          </div>
+          ${
+            isAsd
+              ? `<div class="field">
+                  <label for="ex-c-pass">Passaporto (+30 €)</label>
+                  <select id="ex-c-pass">
+                    <option value="AUTO" selected>Auto</option>
+                    <option value="NO">NO</option>
+                    <option value="SÍ">${tr('SÍ', 'SÌ')}</option>
+                  </select>
+                </div>`
+              : ''
+          }
         </div>
         <div class="field">
-          <label for="ex-c-grado">Grado al que aspira (opcional, auto-sugiere)</label>
-          <input id="ex-c-grado" type="text" placeholder="Ej. 7° Kup (Gialla/Verde)">
+          <label for="ex-c-grado">${tr('Grado al que aspira (opcional)', 'Grado successivo (opzionale)')}</label>
+          <input id="ex-c-grado" type="text" placeholder="${tr('Ej. 7° Kup (Amarillo/Verde)', 'Es. 7° Kup (Gialla/Verde)')}">
         </div>
-        <button type="submit" class="btn btn-primary btn-lg">Sumar al Examen</button>
+        <button type="submit" class="btn btn-primary btn-lg">${tr('Sumar al Examen', 'Aggiungi all\'Esame')}</button>
       </form>
     `;
 
-    ctx.openModal('Sumar Candidato al Examen', html, (modalEl) => {
+    ctx.openModal(tr('Sumar Candidato al Examen', 'Aggiungi Candidato all\'Esame'), html, (modalEl) => {
       modalEl.querySelector('#ex-cand-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const idAlumno = modalEl.querySelector('#ex-c-id').value;
         const grupo = modalEl.querySelector('#ex-c-grupo').value.trim();
-        const passaporto = modalEl.querySelector('#ex-c-pass').value;
+        const passaporto = modalEl.querySelector('#ex-c-pass')?.value || 'NO';
         const gradoAspira = modalEl.querySelector('#ex-c-grado').value.trim();
 
-        const payload = { idAlumno };
-        if (passaporto !== 'AUTO') payload.passaporto = passaporto;
+        const payload = { idAlumno, studentId: idAlumno };
+        if (isAsd && passaporto !== 'AUTO') payload.passaporto = passaporto;
         if (grupo) payload.grupo = grupo;
         if (gradoAspira) payload.gradoAspira = gradoAspira;
 
@@ -582,30 +821,31 @@ export async function renderExamenView(container, ctx) {
   }
 
   function openAddExpenseModal() {
+    const cur = getCurrencySymbol();
     const html = `
       <form id="ex-gasto-form" class="form-stack">
         <div class="field">
-          <label for="ex-g-concepto">Concepto</label>
-          <input id="ex-g-concepto" type="text" required placeholder="Ej. Diplomas y cinturones">
+          <label for="ex-g-concepto">${tr('Concepto', 'Causale')}</label>
+          <input id="ex-g-concepto" type="text" required placeholder="${tr('Ej. Diplomas y cinturones', 'Es. Diplomi e cinture')}">
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="ex-g-cat">Categoría</label>
-            <input id="ex-g-cat" type="text" value="Material">
+            <label for="ex-g-cat">${tr('Categoría', 'Categoria')}</label>
+            <input id="ex-g-cat" type="text" value="${tr('Material', 'Materiale')}">
           </div>
           <div class="field">
-            <label for="ex-g-costo">Costo (€)</label>
+            <label for="ex-g-costo">${tr('Costo', 'Costo')} (${esc(cur)})</label>
             <input id="ex-g-costo" type="number" step="0.01" min="0.01" required inputmode="decimal">
           </div>
         </div>
         <div class="field">
-          <label for="ex-g-notas">Notas</label>
-          <input id="ex-g-notas" type="text" placeholder="Opcional">
+          <label for="ex-g-notas">${tr('Notas', 'Note')}</label>
+          <input id="ex-g-notas" type="text" placeholder="${tr('Opcional', 'Opzionale')}">
         </div>
-        <button type="submit" class="btn btn-primary btn-lg">Guardar Gasto</button>
+        <button type="submit" class="btn btn-primary btn-lg">${tr('Guardar Gasto', 'Salva Spesa')}</button>
       </form>
     `;
-    ctx.openModal('Agregar Gasto de Examen', html, (modalEl) => {
+    ctx.openModal(tr('Agregar Gasto de Examen', 'Aggiungi Spesa Esame'), html, (modalEl) => {
       modalEl.querySelector('#ex-gasto-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const concepto = modalEl.querySelector('#ex-g-concepto').value.trim();
@@ -616,13 +856,13 @@ export async function renderExamenView(container, ctx) {
           const res = await executeOrQueue(
             'PWA_EXAM_SAVE_EXPENSE',
             { mode: 'ADD', concepto, categoria, costo, notas },
-            `Gasto examen ${costo}€`
+            `Gasto examen ${costo}${cur}`
           );
           ctx.closeModal();
           playSuccess();
-          if (res.queued) ctx.toast('Sin señal: gasto en cola offline.', 'warn');
+          if (res.queued) ctx.toast(tr('Sin señal: gasto en cola offline.', 'Offline: spesa in coda.'), 'warn');
           else {
-            ctx.toast('Gasto agregado.', 'ok');
+            ctx.toast(tr('Gasto agregado.', 'Spesa aggiunta.'), 'ok');
             await loadRemote();
           }
         } catch (err) {
@@ -633,21 +873,107 @@ export async function renderExamenView(container, ctx) {
     });
   }
 
+  function openTorneoConfigModal() {
+    const tor = torneoData?.torneo || {};
+    const isClosedTor = String(tor.estado || '').toLowerCase().includes('cerrad');
+    const html = `
+      <form id="tor-cfg-form" class="form-stack">
+        <div class="field">
+          <label for="tor-cfg-nombre">Nombre del Torneo</label>
+          <input id="tor-cfg-nombre" type="text" value="${esc(tor.nombre || '')}" required>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="tor-cfg-fecha">Fecha</label>
+            <input id="tor-cfg-fecha" type="date" value="${esc(tor.fecha || '')}" required>
+          </div>
+          <div class="field">
+            <label for="tor-cfg-estado">Estado</label>
+            <select id="tor-cfg-estado">
+              <option value="Abierto" ${!isClosedTor ? 'selected' : ''}>Abierto</option>
+              <option value="Cerrado" ${isClosedTor ? 'selected' : ''}>Cerrado</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="tor-cfg-sede">Sede / Estadio</label>
+            <input id="tor-cfg-sede" type="text" value="${esc(tor.sede || '')}" required>
+          </div>
+          <div class="field">
+            <label for="tor-cfg-scad">Cierre inscripción</label>
+            <input id="tor-cfg-scad" type="text" value="${esc(tor.scadenza || '')}" placeholder="Ej. 15/12/2026">
+          </div>
+        </div>
+        <div class="field">
+          <label for="tor-cfg-note">Notas públicas</label>
+          <textarea id="tor-cfg-note">${esc(tor.notePubbliche || '')}</textarea>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg">Guardar Torneo</button>
+      </form>
+    `;
+    ctx.openModal('Configurar Torneo', html, (modalEl) => {
+      modalEl.querySelector('#tor-cfg-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const payload = {
+          nombre: modalEl.querySelector('#tor-cfg-nombre').value.trim(),
+          fecha: modalEl.querySelector('#tor-cfg-fecha').value,
+          estado: modalEl.querySelector('#tor-cfg-estado').value,
+          sede: modalEl.querySelector('#tor-cfg-sede').value.trim(),
+          scadenza: modalEl.querySelector('#tor-cfg-scad').value.trim(),
+          notePubbliche: modalEl.querySelector('#tor-cfg-note').value.trim()
+        };
+        try {
+          const res = await executeOrQueue('PWA_TORNEO_UPDATE_CONFIG', payload, 'Configurar Torneo');
+          ctx.closeModal();
+          playSuccess();
+          if (res.queued) ctx.toast('Sin señal: cambios en cola.', 'warn');
+          else {
+            torneoData = res.data || torneoData;
+            if (torneoData) setModuleCache('torneo', torneoData);
+            ctx.toast('Torneo actualizado.', 'ok');
+            render();
+          }
+        } catch (err) {
+          playError();
+          ctx.toast(err.message, 'err');
+        }
+      });
+    });
+  }
+
+  async function loadTorneo() {
+    if (!isAlive() || isFeatureEnabled('asdCompliance')) return;
+    try {
+      const res = await callApi('PWA_GET_TORNEO', {});
+      if (!isAlive()) return;
+      torneoData = res.data;
+      setModuleCache('torneo', torneoData);
+      render();
+    } catch (_) {}
+  }
+
   async function loadRemote() {
+    if (!isAlive()) return;
     try {
       const res = await callApi('PWA_GET_EXAMEN', {});
+      if (!isAlive()) return;
       backendPending = false;
       data = res.data;
       setModuleCache('examen', data);
+      if (!isFeatureEnabled('asdCompliance')) {
+        loadTorneo();
+      }
       render();
-      ctx.setSubtitle('Actualizado ahora');
+      ctx.setSubtitle(tr('Actualizado ahora', 'Aggiornato ora'));
     } catch (err) {
+      if (!isAlive()) return;
       if (err.errorCode === 'UNKNOWN_ACTION') {
         backendPending = true;
         render();
-        ctx.setSubtitle('Requiere v8.13');
+        ctx.setSubtitle(tr('Requiere v8.13', 'Richiede v8.13'));
       } else if (data) {
-        ctx.setSubtitle('Usando caché local');
+        ctx.setSubtitle(tr('Usando caché local', 'Cache locale'));
       } else {
         container.innerHTML = `<div class="card"><div class="alert-box alert-red">${esc(err.message)}</div></div>`;
       }
@@ -656,5 +982,10 @@ export async function renderExamenView(container, ctx) {
 
   render();
   await loadRemote();
-  return { refresh: loadRemote };
+  return {
+    refresh: loadRemote,
+    destroy: () => {
+      destroyed = true;
+    }
+  };
 }

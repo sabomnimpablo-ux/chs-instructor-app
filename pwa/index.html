@@ -34,12 +34,18 @@
 
       <form id="login-form" class="form-stack">
         <div id="live-url-group" class="field">
-          <label for="login-api-url">URL WebApp de Google Apps Script (/exec)</label>
+          <label for="login-api-url">URL Backend (/exec o Red CHS Workers)</label>
           <div style="display:flex;gap:6px;align-items:center;">
             <input id="login-api-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" style="flex:1;">
             <button type="button" id="login-test-url" class="btn btn-outline btn-sm" style="white-space:nowrap;">Probar</button>
           </div>
-          <small id="login-url-status" class="hint">Pegá tu URL fija /exec desplegada con gas_bot v8.14 / v8.15.</small>
+          <small id="login-url-status" class="hint">Pegá tu URL /exec de Arezzo o la URL de Red CHS (Workers).</small>
+        </div>
+
+        <div id="login-user-group" class="field hidden">
+          <label for="login-user-id">Usuario / ID (Red CHS)</label>
+          <input id="login-user-id" type="text" placeholder="Ej: modelo_ar, pablo o emanuel" autocomplete="username">
+          <small class="hint">En Arezzo (/exec) dejalo vacío. Para Red CHS ingresá tu ID de instructor.</small>
         </div>
 
         <div class="field">
@@ -50,6 +56,7 @@
 
         <button type="submit" id="login-submit" class="btn btn-primary btn-lg">Ingresar</button>
         <button type="button" id="quick-demo-btn" class="btn btn-ghost">Probar primero en Modo Demo (PIN 1234)</button>
+        <button type="button" id="login-install-btn" class="btn btn-outline hidden">Instalar App en este dispositivo</button>
       </form>
     </div>
   </section>
@@ -79,9 +86,24 @@
       </div>
     </header>
 
+    <div id="install-banner" class="install-banner hidden" role="region" aria-label="Instalar aplicación">
+      <span id="install-banner-text" class="install-banner-text">Instalá la App CHS en tu pantalla de inicio</span>
+      <div class="install-banner-actions">
+        <button type="button" id="install-banner-btn" class="btn btn-primary btn-sm">Instalar</button>
+        <button type="button" id="install-banner-close" class="icon-btn install-banner-close" aria-label="Ocultar aviso">×</button>
+      </div>
+    </div>
+
     <main id="view-container" class="view-container"></main>
 
     <nav class="bottom-nav" aria-label="Navegación principal">
+      <div class="sidebar-brand">
+        <img src="./assets/CHS_web_optimized.png" alt="CHS" class="sidebar-logo" width="38" height="38">
+        <div>
+          <strong>CHS Instructor</strong>
+          <small>Taekwon-Do ITFU</small>
+        </div>
+      </div>
       <button type="button" class="nav-item active" data-tab="asistencia">
         <svg class="nav-svg" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span class="nav-label">Lista</span>

@@ -1,9 +1,12 @@
 import { callApi } from '../api.js';
+import { tr } from '../i18n.js';
+import { formatMoney, getProfile, isArsProfile, isFeatureEnabled } from '../profile.js';
 import { executeOrQueue } from '../offlineQueue.js';
-import { getModuleCache, setModuleCache } from '../storage.js';
+import { getConfig, getModuleCache, setModuleCache } from '../storage.js';
 import { PASSAPORTO_OPTIONS, SEDES } from '../mockData.js';
 import { playTap, playSuccess, playError } from '../sound.js';
 import { renderBeltBadge } from '../belts.js';
+import { openStudentImportModal } from '../studentImportModal.js';
 import { buildChsMessage, openWhatsAppModal, waHref } from '../whatsapp.js';
 
 function esc(v) {
@@ -19,8 +22,14 @@ function normSede(v) {
 }
 
 function fmtEur(n) {
-  const num = Number(n || 0);
-  return `${num.toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} €`;
+  return formatMoney(n);
+}
+
+function getAvailableSedes(data) {
+  if (Array.isArray(data?.sedes) && data.sedes.length) return data.sedes;
+  const pSedes = getProfile().sedes;
+  if (Array.isArray(pSedes) && pSedes.length) return pSedes;
+  return SEDES;
 }
 
 function renderAsdBadge(asdSemaforo) {
@@ -37,7 +46,29 @@ function renderAsdBadge(asdSemaforo) {
   return '<span class="badge badge-gray">ASD ?</span>';
 }
 
+function displayTrialStatus(raw, isAsd) {
+  const s = String(raw || '').trim();
+  if (isAsd) return s;
+  const low = s.toLowerCase();
+  if (low === 'prenotata') return 'Reservada';
+  if (low === 'provato') return 'Probó';
+  if (low.startsWith('iscritto')) return 'Inscripto ✅';
+  if (low === 'non interessato') return 'No interesado';
+  if (low === 'annullato') return 'Cancelada';
+  return s;
+}
+
+function trialBadgeClass(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (s.includes('reservad') || s.includes('prenotat')) return 'badge-blue';
+  if (s.includes('prob') || s.includes('provat')) return 'badge-amber';
+  if (s.includes('no interes') || s.includes('non interes') || s.includes('cancel') || s.includes('annull')) return 'badge-gray';
+  return 'badge-green';
+}
+
 export async function renderInfoView(container, ctx) {
+  let destroyed = false;
+  const isAlive = () => !destroyed && (ctx.isActive ? ctx.isActive() : true);
   let data = getModuleCache('students')?.data || null;
   let search = '';
   let filter = 'all'; // 'all' | sede | 'alertas' | 'pruebas'
@@ -53,28 +84,44 @@ export async function renderInfoView(container, ctx) {
   }
 
   function render() {
+    if (!isAlive()) return;
     if (!data) {
-      container.innerHTML = `<div class="card"><p>Cargando alumnos y pruebas...</p></div>`;
+      container.innerHTML = `<div class="card"><p>${tr('Cargando alumnos y pruebas...', 'Caricamento allievi e prove...')}</p></div>`;
       return;
     }
 
+    const isAsd = isFeatureEnabled('asdCompliance');
+    const canImport = isFeatureEnabled('bulkImportStudents') || getConfig().mode === 'demo';
     const trialsCount = (data.pendingTrials || []).length;
+    const sedesList = getAvailableSedes(data);
     const chips = [
-      { id: 'all', label: `Todos (${(data.students || []).length})` },
-      { id: 'alertas', label: '⚠ Alertas' },
-      { id: 'pruebas', label: `Pruebas (${trialsCount})` },
-      ...SEDES.map((s) => ({ id: s, label: s }))
+      { id: 'all', label: `${tr('Todos', 'Tutti')} (${(data.students || []).length})` },
+      { id: 'alertas', label: `⚠ ${tr('Alertas', 'Avvisi')}` },
+      { id: 'pruebas', label: `${tr('Pruebas', 'Prove')} (${trialsCount})` },
+      ...sedesList.map((s) => ({ id: s, label: s }))
     ];
 
     const q = search.trim().toLowerCase();
+    const searchPlaceholder = isAsd ? tr('Buscar alumno o ID (AR-...)', 'Cerca allievo o ID (AR-...)') : 'Buscar alumno o ID';
+
+    const topActionHtml = canImport
+      ? `<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
+           <input id="info-search" type="search" placeholder="${esc(searchPlaceholder)}" value="${esc(search)}"
+             style="width:100%;min-height:44px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.95rem;">
+           <div style="display:flex;gap:8px;">
+             <button type="button" id="info-new-btn" class="btn btn-primary btn-sm" style="flex:1;">+ ${tr('Nuevo', 'Nuovo')}</button>
+             <button type="button" id="info-import-btn" class="btn btn-outline btn-sm" style="flex:1;">📥 Importar Excel/CSV</button>
+           </div>
+         </div>`
+      : `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
+           <input id="info-search" type="search" placeholder="${esc(searchPlaceholder)}" value="${esc(search)}"
+             style="flex:1;min-height:44px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.95rem;">
+           <button type="button" id="info-new-btn" class="btn btn-primary btn-sm">+ ${tr('Nuevo', 'Nuovo')}</button>
+         </div>`;
 
     container.innerHTML = `
       <div class="card">
-        <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
-          <input id="info-search" type="search" placeholder="Buscar alumno o ID (AR-...)" value="${esc(search)}"
-            style="flex:1;min-height:44px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.95rem;">
-          <button type="button" id="info-new-btn" class="btn btn-primary btn-sm">+ Nuevo</button>
-        </div>
+        ${topActionHtml}
 
         <div class="chips-row">
           ${chips
@@ -86,7 +133,7 @@ export async function renderInfoView(container, ctx) {
 
         <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--muted);">
           <input id="info-inactive-chk" type="checkbox" ${includeInactive ? 'checked' : ''}>
-          Incluir alumnos inactivos
+          ${tr('Incluir alumnos inactivos', 'Includi allievi non attivi')}
         </label>
       </div>
 
@@ -97,6 +144,7 @@ export async function renderInfoView(container, ctx) {
   }
 
   function renderTrialsList(q) {
+    const isAsd = isFeatureEnabled('asdCompliance');
     const trials = (data.pendingTrials || []).filter(
       (t) =>
         !q ||
@@ -106,7 +154,7 @@ export async function renderInfoView(container, ctx) {
     );
 
     if (!trials.length) {
-      return `<div class="card"><p class="hint">No hay solicitudes de prueba para mostrar.</p></div>`;
+      return `<div class="card"><p class="hint">${tr('No hay solicitudes de prueba para mostrar.', 'Nessuna richiesta di prova da mostrare.')}</p></div>`;
     }
 
     return trials
@@ -115,6 +163,7 @@ export async function renderInfoView(container, ctx) {
           t.telefono,
           buildChsMessage('prueba', { nome: t.nomeAllievo, sede: t.sedeScelta, turno: t.turnoOrario })
         );
+        const stLabel = displayTrialStatus(t.stato, isAsd);
         return `
           <div class="card">
             <div class="card-header">
@@ -122,15 +171,16 @@ export async function renderInfoView(container, ctx) {
                 <strong>${esc(t.nomeAllievo)}</strong>
                 <div class="hint">${esc(t.provaId)} · ${esc(t.sedeScelta)} (${esc(t.turnoOrario)})</div>
               </div>
-              <span class="badge ${t.stato === 'Prenotata' ? 'badge-blue' : t.stato === 'Provato' ? 'badge-amber' : 'badge-green'}">${esc(t.stato)}</span>
+              <span class="badge ${trialBadgeClass(t.stato)}">${esc(stLabel)}</span>
             </div>
             <p class="hint" style="margin:0 0 8px;">
-              ${t.genitoreTutore ? `Tutor: ${esc(t.genitoreTutore)} · ` : ''}Edad: ${esc(t.eta || t.fasciaEta)}
+              ${t.genitoreTutore || t.tutor ? `${tr('Tutor', 'Genitore/Tutore')}: ${esc(t.genitoreTutore || t.tutor)} · ` : ''}${tr('Edad', 'Età')}: ${esc(t.eta || t.fasciaEta)}
+              ${t.email ? ` · ${esc(t.email)}` : ''}
               ${t.note ? ` · "${esc(t.note)}"` : ''}
             </p>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-success btn-sm">WhatsApp</a>` : ''}
-              <button type="button" class="btn btn-outline btn-sm" data-prova-status="${esc(t.provaId)}">Cambiar estado</button>
+              <button type="button" class="btn btn-outline btn-sm" data-prova-status="${esc(t.provaId)}">${tr('Cambiar estado', 'Cambia stato')}</button>
             </div>
           </div>
         `;
@@ -139,9 +189,11 @@ export async function renderInfoView(container, ctx) {
   }
 
   function renderStudentsList(q) {
+    const isAsd = isFeatureEnabled('asdCompliance');
+    const sedesList = getAvailableSedes(data);
     const students = (data.students || []).filter((s) => {
       if (filter === 'alertas' && !hasAlert(s)) return false;
-      if (SEDES.includes(filter) && normSede(s.sede) !== normSede(filter)) return false;
+      if (sedesList.includes(filter) && normSede(s.sede) !== normSede(filter)) return false;
       if (!q) return true;
       return (
         s.cognomeNome.toLowerCase().includes(q) ||
@@ -151,7 +203,7 @@ export async function renderInfoView(container, ctx) {
     });
 
     if (!students.length) {
-      return `<div class="card"><p class="hint">No hay alumnos que coincidan con la búsqueda.</p></div>`;
+      return `<div class="card"><p class="hint">${tr('No hay alumnos que coincidan con la búsqueda.', 'Nessun allievo trovato.')}</p></div>`;
     }
 
     return students
@@ -163,16 +215,22 @@ export async function renderInfoView(container, ctx) {
                 <strong style="font-size:0.98rem;">${esc(s.cognomeNome)}</strong>
                 <div class="hint">${esc(s.id)} · ${esc(s.sede)}</div>
               </div>
-              <span class="badge ${s.stato === 'Attivo' ? 'badge-green' : s.stato === 'Istruttrice' ? 'badge-blue' : 'badge-gray'}">${esc(s.stato)}</span>
+              <span class="badge ${s.stato === 'Attivo' || s.stato === 'Activo' ? 'badge-green' : s.stato === 'Istruttrice' ? 'badge-blue' : 'badge-gray'}">${esc(s.stato)}</span>
             </div>
             <div class="student-meta" style="margin-bottom:10px;">
               ${renderBeltBadge(s.grado)}
-              <span class="badge ${s.certOk ? 'badge-green' : 'badge-red'}">${s.certOk ? 'Certificado OK' : 'Certificado Pendiente'}</span>
-              <span class="badge ${s.cuotaEstado === 'Pendiente' ? 'badge-red' : 'badge-blue'}">Cuota: ${esc(s.cuotaProximoCobro || s.cuotaEstado || '—')}</span>
-              ${renderAsdBadge(s.asdSemaforo)}
+              ${
+                isAsd
+                  ? `<span class="badge ${s.certOk ? 'badge-green' : 'badge-red'}">${s.certOk ? tr('Certificado OK', 'Certificato OK') : tr('Certificado Pendiente', 'Certificato Mancante')}</span>`
+                  : s.obraSocial
+                    ? `<span class="badge badge-gray">${esc(s.obraSocial)}</span>`
+                    : ''
+              }
+              <span class="badge ${s.cuotaEstado === 'Pendiente' || s.cuotaEstado === 'Vencida' ? 'badge-red' : 'badge-blue'}">${tr('Cuota', 'Quota')}: ${esc(s.cuotaProximoCobro || s.cuotaEstado || '—')}</span>
+              ${isAsd ? renderAsdBadge(s.asdSemaforo) : ''}
             </div>
             <div style="display:flex;gap:8px;">
-              <button type="button" class="btn btn-primary btn-sm" style="flex:1;" data-open-detail="${esc(s.id)}">Ver Ficha Completa</button>
+              <button type="button" class="btn btn-primary btn-sm" style="flex:1;" data-open-detail="${esc(s.id)}">${tr('Ver Ficha Completa', 'Vedi Scheda Completa')}</button>
               <button type="button" class="btn btn-outline btn-sm" data-wa-student="${esc(s.id)}">WhatsApp</button>
             </div>
           </div>
@@ -212,6 +270,16 @@ export async function renderInfoView(container, ctx) {
       openUpsertModal(null);
     });
 
+    container.querySelector('#info-import-btn')?.addEventListener('click', () => {
+      playTap();
+      openStudentImportModal(ctx, {
+        sedes: getAvailableSedes(data),
+        groups: Array.isArray(data?.groups) ? data.groups : [],
+        existingStudents: Array.isArray(data?.students) ? data.students : [],
+        onImported: loadRemote
+      });
+    });
+
     container.querySelectorAll('[data-open-detail]').forEach((btn) => {
       btn.addEventListener('click', () => {
         playTap();
@@ -242,21 +310,22 @@ export async function renderInfoView(container, ctx) {
   }
 
   async function openDetailModal(id) {
-    ctx.openModal('Ficha de Alumno', `<p>Cargando ficha completa de ${esc(id)}...</p>`);
+    ctx.openModal(tr('Ficha de Alumno', 'Scheda Allievo'), `<p>${tr('Cargando ficha completa de', 'Caricamento scheda completa di')} ${esc(id)}...</p>`);
     try {
       const res = await callApi('PWA_GET_STUDENT_DETAIL', { id });
       const d = res.data || {};
       const s = d.student || d;
+      const isAsd = isFeatureEnabled('asdCompliance');
       const cuota = d.cuota || null;
-      const presenze = d.recentPresenze || [];
-      const movimenti = d.recentMovimenti || [];
+      const presenze = d.recentPresenze || d.recentAttendance || [];
+      const movimenti = d.recentMovimenti || d.recentMovements || [];
       const asd = d.asdStatus || {};
       const absStreak = Number(d.absStreak || 0);
       const wa = waHref(s.cellulare);
 
       const asdLine =
         asd.status === 'unknown'
-          ? 'Sin datos en ASD-Control'
+          ? tr('Sin datos en ASD-Control', 'Nessun dato in ASD-Control')
           : `Tessera: ${asd.tesseraOk ? 'OK' : 'Pend.'} · Cert.: ${asd.certOk ? 'OK' : 'Pend.'} · Amm.: ${asd.ammissioneOk ? 'OK' : 'Pend.'}${asd.motivo ? ` (${asd.motivo})` : ''}`;
 
       const html = `
@@ -267,52 +336,70 @@ export async function renderInfoView(container, ctx) {
               <div class="hint" style="margin-bottom:4px;">${esc(s.id)} · ${esc(s.sede)}</div>
               ${renderBeltBadge(s.grado)}
             </div>
-            <button type="button" id="detail-edit-btn" class="btn btn-outline btn-sm">Editar</button>
+            <button type="button" id="detail-edit-btn" class="btn btn-outline btn-sm">${tr('Editar', 'Modifica')}</button>
           </div>
 
           <div class="alert-box ${s.saluteNoteMediche && !s.saluteNoteMediche.toLowerCase().startsWith('nessuna') ? 'alert-red' : 'alert-blue'}">
-            <strong>Salud / Notas Médicas:</strong> ${esc(s.saluteNoteMediche || 'Sin notas declaradas')}<br>
-            <strong>Contacto Emergencia:</strong> ${esc(s.contattoEmergenza || 'No informado')}
+            <strong>${tr('Salud / Notas Médicas:', 'Salute / Note Mediche:')}</strong> ${esc(s.saluteNoteMediche || tr('Sin notas declaradas', 'Nessuna nota'))}<br>
+            <strong>${isAsd ? tr('Contacto Emergencia:', 'Contatto Emergenza:') : 'Tutor / Responsable:'}</strong> ${esc(isAsd ? (s.contattoEmergenza || tr('No informado', 'Non indicato')) : `${s.esMenor === 'Sí' ? 'Menor · ' : ''}${s.tutor || 'Mayor / Sin tutor'}${s.tutorTelefono ? ` (${s.tutorTelefono})` : ''}`)}
+            ${!isAsd && s.retiroAutorizados ? `<br><strong>Autorizados a retirar:</strong> ${esc(s.retiroAutorizados)}` : ''}
           </div>
 
           <div class="kv-grid">
-            <div class="kv-item"><small>Teléfono</small><strong>${esc(s.cellulare || '—')}</strong></div>
-            <div class="kv-item"><small>Fecha Nac. / Edad</small><strong>${esc(s.dataDiNascita || '—')} (${esc(s.eta || '—')})</strong></div>
-            <div class="kv-item"><small>Codice Fiscale</small><strong>${esc(s.codiceFiscale || '—')}</strong></div>
-            <div class="kv-item"><small>Passaporto Sportivo</small><strong>${esc(s.passaportoSportivo || '—')}</strong></div>
-            <div class="kv-item"><small>Certificado Médico</small><strong>${esc(s.certificatoMedico || '—')}</strong></div>
-            <div class="kv-item"><small>UISP</small><strong>${esc(s.tesseramentoUisp || '—')}</strong></div>
+            <div class="kv-item"><small>${tr('Teléfono', 'Telefono')}</small><strong>${esc(s.cellulare || '—')}</strong></div>
+            <div class="kv-item"><small>${tr('Fecha Nac.', 'Data di Nascita')}${isAsd ? tr(' / Edad', ' / Età') : ''}</small><strong>${esc(s.dataDiNascita || '—')}${isAsd && s.eta ? ` (${esc(s.eta)})` : ''}</strong></div>
+            ${
+              isAsd
+                ? `<div class="kv-item"><small>Codice Fiscale</small><strong>${esc(s.codiceFiscale || '—')}</strong></div>
+                   <div class="kv-item"><small>Passaporto Sportivo</small><strong>${esc(s.passaportoSportivo || '—')}</strong></div>
+                   <div class="kv-item"><small>${tr('Certificado Médico', 'Certificato Medico')}</small><strong>${esc(s.certificatoMedico || '—')}</strong></div>
+                   <div class="kv-item"><small>UISP</small><strong>${esc(s.tesseramentoUisp || '—')}</strong></div>`
+                : `<div class="kv-item"><small>${getProfile().currency === 'EUR' ? 'DNI / NIE' : 'DNI'}</small><strong>${esc(s.dni || '—')}</strong></div>
+                   <div class="kv-item"><small>${getProfile().currency === 'EUR' ? 'Seguro / Mutua' : 'Obra Social'}</small><strong>${esc(s.obraSocial || '—')}</strong></div>
+                   <div class="kv-item"><small>Correo</small><strong>${esc(s.email || '—')}</strong></div>
+                   <div class="kv-item"><small>Emergencia</small><strong>${esc(s.contactoEmergencia || '—')}</strong></div>
+                   <div class="kv-item"><small>Bonificado</small><strong>${esc(s.bonificado || 'No')}</strong></div>
+                   <div class="kv-item"><small>Cuota Base</small><strong>${fmtEur(s.cuotaMonto || 0)}</strong></div>
+                   ${s.autorizaImagen ? `<div class="kv-item"><small>Autoriza imagen</small><strong>${esc(s.autorizaImagen)}${s.rgpdAceptado === 'Sí' ? ' · RGPD OK' : ''}</strong></div>` : ''}`
+            }
           </div>
 
+          ${
+            isAsd
+              ? `<div class="kv-item"><small>${tr('Dirección', 'Indirizzo')}</small><strong>${esc(s.indirizzo || '—')}</strong></div>`
+              : s.direccion
+                ? `<div class="kv-item"><small>Dirección</small><strong>${esc(s.direccion)}</strong></div>`
+                : ''
+          }
           <div class="kv-item">
-            <small>Dirección</small>
-            <strong>${esc(s.indirizzo || '—')}</strong>
-          </div>
-          <div class="kv-item">
-            <small>Notas / Familia</small>
+            <small>${tr('Notas / Familia', 'Note / Famiglia')}</small>
             <strong>${esc(s.noteFamiglia || '—')}</strong>
           </div>
 
           <div class="kv-item">
-            <small>Estado de Cuota</small>
-            <strong>${cuota ? `${esc(cuota.modalidad)} · Pagado hasta ${esc(cuota.pagadoHasta)} · Próximo: ${esc(cuota.proximoCobro)}` : esc(s.statoQuota || '—')}</strong>
+            <small>${tr('Estado de Cuota', 'Stato Abbonamento')}</small>
+            <strong>${cuota ? `${esc(cuota.modalidad)} · ${tr('Pagado hasta', 'Pagato fino a')} ${esc(cuota.pagadoHasta)} · ${tr('Próximo:', 'Prossimo:')} ${esc(cuota.proximoCobro)}` : `${esc(s.cuotaEstado || s.statoQuota || '—')}${s.cuotaPagadoHasta ? ` · ${tr('Hasta', 'Fino a')} ${esc(s.cuotaPagadoHasta)}` : ''}`}</strong>
           </div>
 
-          <div class="kv-item">
-            <small>Cumplimiento ASD-Control</small>
-            <strong>${esc(asdLine)}</strong>
-            ${
-              asd.certDriveUrl || asd.domandaPdfUrl
-                ? `<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
-                     ${asd.certDriveUrl ? `<a href="${esc(asd.certDriveUrl)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Ver Certificado</a>` : ''}
-                     ${asd.domandaPdfUrl ? `<a href="${esc(asd.domandaPdfUrl)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">Ver Domanda PDF</a>` : ''}
-                   </div>`
-                : ''
-            }
-          </div>
+          ${
+            isAsd
+              ? `<div class="kv-item">
+                  <small>${tr('Cumplimiento ASD-Control', 'Conformità ASD-Control')}</small>
+                  <strong>${esc(asdLine)}</strong>
+                  ${
+                    asd.certDriveUrl || asd.domandaPdfUrl
+                      ? `<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
+                           ${asd.certDriveUrl ? `<a href="${esc(asd.certDriveUrl)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">${tr('Ver Certificado', 'Vedi Certificato')}</a>` : ''}
+                           ${asd.domandaPdfUrl ? `<a href="${esc(asd.domandaPdfUrl)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">${tr('Ver Domanda PDF', 'Vedi Domanda PDF')}</a>` : ''}
+                         </div>`
+                      : ''
+                  }
+                </div>`
+              : ''
+          }
 
           <div>
-            <small class="hint" style="display:block;margin-bottom:4px;">Últimas asistencias (Racha faltas: ${absStreak})</small>
+            <small class="hint" style="display:block;margin-bottom:4px;">${tr('Últimas asistencias', 'Ultime presenze')} (${tr('Racha faltas:', 'Assenze consecutive:')} ${absStreak})</small>
             ${
               presenze.length
                 ? presenze
@@ -324,14 +411,14 @@ export async function renderInfoView(container, ctx) {
                       return `<span class="badge ${isSi ? 'badge-green' : 'badge-red'}" style="margin:2px;">${esc(fecha)}: ${esc(mark)}</span>`;
                     })
                     .join('')
-                : `<span class="hint">Sin registros recientes</span>`
+                : `<span class="hint">${tr('Sin registros recientes', 'Nessuna presenza recente')}</span>`
             }
           </div>
 
           ${
             movimenti.length
               ? `<div>
-                   <small class="hint" style="display:block;margin-bottom:4px;">Últimos movimientos</small>
+                   <small class="hint" style="display:block;margin-bottom:4px;">${tr('Últimos movimientos', 'Ultimi movimenti')}</small>
                    ${movimenti
                      .slice(0, 5)
                      .map(
@@ -349,11 +436,11 @@ export async function renderInfoView(container, ctx) {
               : ''
           }
 
-          ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-success btn-lg">Abrir WhatsApp</a>` : ''}
+          ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-success btn-lg">${tr('Abrir WhatsApp', 'Apri WhatsApp')}</a>` : ''}
         </div>
       `;
 
-      ctx.openModal(`Ficha · ${s.id}`, html, (modalEl) => {
+      ctx.openModal(`${tr('Ficha', 'Scheda')} · ${s.id}`, html, (modalEl) => {
         modalEl.querySelector('#detail-edit-btn')?.addEventListener('click', () => openUpsertModal(s));
       });
     } catch (err) {
@@ -363,79 +450,150 @@ export async function renderInfoView(container, ctx) {
   }
 
   function openUpsertModal(existing) {
+    const ars = isArsProfile();
+    const profileCurrency = getProfile().currency || (ars ? 'ARS' : 'EUR');
+    const defaultCuotaVal = ars ? 35000 : 50;
     const isEdit = Boolean(existing);
+    const isAsd = isFeatureEnabled('asdCompliance');
+    const sedesList = getAvailableSedes(data);
+    const groupsList = Array.isArray(data?.groups) ? data.groups : [];
+    const estadosList = isAsd ? ['Attivo', 'Inattivo', 'Istruttrice'] : ['Activo', 'Inactivo', 'Baja'];
     const html = `
       <form id="student-form" class="form-stack">
         <div class="field">
-          <label for="st-name">Apellido y Nombre</label>
+          <label for="st-name">${tr('Apellido y Nombre', 'Cognome e Nome')}</label>
           <input id="st-name" type="text" required value="${esc(existing?.cognomeNome || '')}">
         </div>
         <div class="grid-2">
           <div class="field">
             <label for="st-sede">Sede</label>
             <select id="st-sede">
-              ${SEDES.map((s) => `<option value="${esc(s)}" ${normSede(existing?.sede) === normSede(s) ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+              ${sedesList.map((s) => `<option value="${esc(s)}" ${normSede(existing?.sede) === normSede(s) ? 'selected' : ''}>${esc(s)}</option>`).join('')}
             </select>
           </div>
           <div class="field">
-            <label for="st-stato">Estado</label>
+            <label for="st-stato">${tr('Estado', 'Stato')}</label>
             <select id="st-stato">
-              ${['Attivo', 'Inattivo', 'Istruttrice'].map((st) => `<option value="${st}" ${existing?.stato === st ? 'selected' : ''}>${st}</option>`).join('')}
+              ${estadosList.map((st) => `<option value="${st}" ${existing?.stato === st ? 'selected' : ''}>${st}</option>`).join('')}
             </select>
           </div>
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="st-turno">Turno (usar + si tiene varios)</label>
-            <input id="st-turno" type="text" value="${esc(existing?.turno || 'Adulti')}">
+            <label for="st-turno">Turno ${groupsList.length ? '' : tr('(usar + si tiene varios)', '(usa + se più turni)')}</label>
+            ${
+              !isAsd && groupsList.length
+                ? `<select id="st-turno">
+                    ${groupsList.map((g) => `<option value="${esc(g.id)}" ${existing?.turno === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
+                  </select>`
+                : `<input id="st-turno" type="text" value="${esc(existing?.turno || (isAsd ? 'Adulti' : 'Adultos'))}">`
+            }
           </div>
           <div class="field">
-            <label for="st-dob">Fecha Nac. (dd/MM/yyyy)</label>
-            <input id="st-dob" type="text" placeholder="dd/MM/yyyy" value="${esc(existing?.dataDiNascita || '')}">
+            <label for="st-dob">${tr('Fecha Nac. (dd/MM/yyyy)', 'Data Nascita (gg/MM/aaaa)')}</label>
+            <input id="st-dob" type="text" placeholder="${tr('dd/MM/yyyy', 'gg/MM/aaaa')}" value="${esc(existing?.dataDiNascita || '')}">
           </div>
         </div>
         <div class="grid-2">
           <div class="field">
-            <label for="st-grado">Grado / Cintura</label>
-            <input id="st-grado" type="text" value="${esc(existing?.grado || '10° Kup (Bianca)')}">
+            <label for="st-grado">${tr('Grado / Cinturón', 'Grado / Cintura')}</label>
+            <input id="st-grado" type="text" value="${esc(existing?.grado || (isAsd ? '10° Kup (Bianca)' : '10° Kup (Blanco)'))}">
           </div>
           <div class="field">
-            <label for="st-tel">Teléfono</label>
+            <label for="st-tel">${tr('Teléfono / WhatsApp', 'Telefono / WhatsApp')}</label>
             <input id="st-tel" type="tel" value="${esc(existing?.cellulare || '')}">
           </div>
         </div>
+        ${
+          isAsd
+            ? `<div class="field">
+                <label for="st-emerg">${tr('Contacto de Emergencia', 'Contatto Emergenza')}</label>
+                <input id="st-emerg" type="text" value="${esc(existing?.contattoEmergenza || '')}">
+              </div>`
+            : `<div class="grid-2">
+                <div class="field">
+                  <label for="st-dni">DNI</label>
+                  <input id="st-dni" type="text" value="${esc(existing?.dni || '')}">
+                </div>
+                <div class="field">
+                  <label for="st-menor">¿Es menor de 18?</label>
+                  <select id="st-menor">
+                    <option value="No" ${existing?.esMenor !== 'Sí' ? 'selected' : ''}>No (Mayor)</option>
+                    <option value="Sí" ${existing?.esMenor === 'Sí' ? 'selected' : ''}>Sí (Menor)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="st-tutor">Tutor (si menor)</label>
+                  <input id="st-tutor" type="text" value="${esc(existing?.tutor || '')}">
+                </div>
+                <div class="field">
+                  <label for="st-tutor-tel">Tel. Tutor</label>
+                  <input id="st-tutor-tel" type="tel" value="${esc(existing?.tutorTelefono || '')}">
+                </div>
+              </div>
+              <div class="field">
+                <label for="st-retiro">Personas autorizadas a retirarlo</label>
+                <input id="st-retiro" type="text" value="${esc(existing?.retiroAutorizados || '')}" placeholder="Nombres, vínculo y tel/DNI">
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="st-email">Correo electrónico</label>
+                  <input id="st-email" type="email" value="${esc(existing?.email || '')}">
+                </div>
+                <div class="field">
+                  <label for="st-emerg-ar">Contacto emergencia</label>
+                  <input id="st-emerg-ar" type="text" value="${esc(existing?.contactoEmergencia || '')}">
+                </div>
+              </div>
+              <div class="field">
+                <label for="st-dir-ar">Dirección / Domicilio</label>
+                <input id="st-dir-ar" type="text" value="${esc(existing?.direccion || '')}">
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="st-obra">Obra Social</label>
+                  <input id="st-obra" type="text" value="${esc(existing?.obraSocial || '')}">
+                </div>
+                <div class="field">
+                  <label for="st-cuota-monto">Cuota Base (${esc(profileCurrency)})</label>
+                  <input id="st-cuota-monto" type="number" min="0" step="${ars ? '500' : '5'}" value="${Number(existing?.cuotaMonto || defaultCuotaVal)}">
+                </div>
+              </div>`
+        }
         <div class="field">
-          <label for="st-emerg">Contacto de Emergencia</label>
-          <input id="st-emerg" type="text" value="${esc(existing?.contattoEmergenza || '')}">
-        </div>
-        <div class="field">
-          <label for="st-salute">Salud / Notas Médicas</label>
+          <label for="st-salute">${tr('Salud / Notas Médicas', 'Salute / Note Mediche')}</label>
           <textarea id="st-salute">${esc(existing?.saluteNoteMediche || '')}</textarea>
         </div>
-        <div class="grid-2">
-          <div class="field">
-            <label for="st-cert">Certificado Médico</label>
-            <input id="st-cert" type="text" value="${esc(existing?.certificatoMedico || 'Da consegnare')}">
-          </div>
-          <div class="field">
-            <label for="st-pass">Passaporto Sportivo</label>
-            <select id="st-pass">
-              ${PASSAPORTO_OPTIONS.map((p) => `<option value="${esc(p)}" ${existing?.passaportoSportivo === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
-            </select>
-          </div>
-        </div>
+        ${
+          isAsd
+            ? `<div class="grid-2">
+                <div class="field">
+                  <label for="st-cert">${tr('Certificado Médico', 'Certificato Medico')}</label>
+                  <input id="st-cert" type="text" value="${esc(existing?.certificatoMedico || 'Da consegnare')}">
+                </div>
+                <div class="field">
+                  <label for="st-pass">Passaporto Sportivo</label>
+                  <select id="st-pass">
+                    ${PASSAPORTO_OPTIONS.map((p) => `<option value="${esc(p)}" ${existing?.passaportoSportivo === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+                  </select>
+                </div>
+              </div>`
+            : ''
+        }
         <div class="field">
-          <label for="st-fam">Notas / Familia</label>
+          <label for="st-fam">${tr('Notas / Familia', 'Note / Famiglia')}</label>
           <input id="st-fam" type="text" value="${esc(existing?.noteFamiglia || '')}">
         </div>
-        <button type="submit" class="btn btn-primary btn-lg">${isEdit ? 'Guardar Cambios' : 'Crear Alumno'}</button>
+        <button type="submit" class="btn btn-primary btn-lg">${isEdit ? tr('Guardar Cambios', 'Salva Modifiche') : tr('Crear Alumno', 'Crea Allievo')}</button>
       </form>
     `;
 
-    ctx.openModal(isEdit ? `Editar ${existing.id}` : 'Nuevo Alumno', html, (modalEl) => {
+    ctx.openModal(isEdit ? `${tr('Editar', 'Modifica')} ${existing.id}` : tr('Nuevo Alumno', 'Nuovo Allievo'), html, (modalEl) => {
       modalEl.querySelector('#student-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const fields = {
+        const baseFields = {
           cognomeNome: modalEl.querySelector('#st-name').value.trim(),
           sede: modalEl.querySelector('#st-sede').value,
           stato: modalEl.querySelector('#st-stato').value,
@@ -443,25 +601,46 @@ export async function renderInfoView(container, ctx) {
           dataDiNascita: modalEl.querySelector('#st-dob').value.trim(),
           grado: modalEl.querySelector('#st-grado').value.trim(),
           cellulare: modalEl.querySelector('#st-tel').value.trim(),
-          contattoEmergenza: modalEl.querySelector('#st-emerg').value.trim(),
           saluteNoteMediche: modalEl.querySelector('#st-salute').value.trim(),
-          certificatoMedico: modalEl.querySelector('#st-cert').value.trim(),
-          passaportoSportivo: modalEl.querySelector('#st-pass').value,
           noteFamiglia: modalEl.querySelector('#st-fam').value.trim()
         };
+        const fields = isAsd
+          ? {
+              ...baseFields,
+              contattoEmergenza: modalEl.querySelector('#st-emerg')?.value.trim() || '',
+              certificatoMedico: modalEl.querySelector('#st-cert')?.value.trim() || '',
+              passaportoSportivo: modalEl.querySelector('#st-pass')?.value || ''
+            }
+          : {
+              ...baseFields,
+              dni: modalEl.querySelector('#st-dni')?.value.trim() || '',
+              esMenor: modalEl.querySelector('#st-menor')?.value || 'No',
+              tutor: modalEl.querySelector('#st-tutor')?.value.trim() || '',
+              tutorTelefono: modalEl.querySelector('#st-tutor-tel')?.value.trim() || '',
+              retiroAutorizados: modalEl.querySelector('#st-retiro')?.value.trim() || '',
+              email: modalEl.querySelector('#st-email')?.value.trim() || '',
+              contactoEmergencia: modalEl.querySelector('#st-emerg-ar')?.value.trim() || '',
+              direccion: modalEl.querySelector('#st-dir-ar')?.value.trim() || '',
+              obraSocial: modalEl.querySelector('#st-obra')?.value.trim() || '',
+              cuotaMonto: Number(modalEl.querySelector('#st-cuota-monto')?.value || defaultCuotaVal)
+            };
+
+        const payload = isAsd
+          ? { mode: isEdit ? 'UPDATE' : 'CREATE', id: existing?.id, fields }
+          : { mode: isEdit ? 'UPDATE' : 'CREATE', id: existing?.id, ...fields };
 
         try {
           const res = await executeOrQueue(
             'PWA_UPSERT_STUDENT',
-            { mode: isEdit ? 'UPDATE' : 'CREATE', id: existing?.id, fields },
+            payload,
             isEdit ? `Editar ${existing.id}` : 'Nuevo alumno'
           );
           ctx.closeModal();
           playSuccess();
           if (res.queued) {
-            ctx.toast('Sin señal: cambios en cola offline.', 'warn');
+            ctx.toast(tr('Sin señal: cambios en cola offline.', 'Offline: modifiche salvate in coda.'), 'warn');
           } else {
-            ctx.toast(isEdit ? 'Alumno actualizado.' : 'Alumno creado.', 'ok');
+            ctx.toast(isEdit ? tr('Alumno actualizado.', 'Allievo aggiornato.') : tr('Alumno creado.', 'Allievo creato.'), 'ok');
             await loadRemote();
           }
         } catch (err) {
@@ -475,26 +654,30 @@ export async function renderInfoView(container, ctx) {
   function openTrialStatusModal(provaId) {
     const prova = (data?.pendingTrials || []).find((t) => t.provaId === provaId);
     if (!prova) return;
-    const estados = ['Prenotata', 'Provato', 'Iscritto ✅', 'Non interessato', 'Annullato'];
+    const isAsd = isFeatureEnabled('asdCompliance');
+    const estados = isAsd
+      ? ['Prenotata', 'Provato', 'Iscritto ✅', 'Non interessato', 'Annullato']
+      : ['Reservada', 'Probó', 'Inscripto ✅', 'No interesado', 'Cancelada'];
+    const currentDisplay = displayTrialStatus(prova.stato, isAsd);
 
     const html = `
       <form id="prova-form" class="form-stack">
         <p style="margin:0;"><strong>${esc(prova.nomeAllievo)}</strong> (${esc(prova.provaId)})</p>
         <div class="field">
-          <label for="pr-stato">Estado</label>
+          <label for="pr-stato">${tr('Estado', 'Stato')}</label>
           <select id="pr-stato">
-            ${estados.map((s) => `<option value="${esc(s)}" ${prova.stato === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+            ${estados.map((s) => `<option value="${esc(s)}" ${currentDisplay === s || prova.stato === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
           </select>
         </div>
         <div class="field">
-          <label for="pr-nota">Notas internas</label>
+          <label for="pr-nota">${tr('Notas internas', 'Note interne')}</label>
           <textarea id="pr-nota">${esc(prova.noteInterne || '')}</textarea>
         </div>
-        <button type="submit" class="btn btn-primary btn-lg">Actualizar Estado</button>
+        <button type="submit" class="btn btn-primary btn-lg">${tr('Actualizar Estado', 'Aggiorna Stato')}</button>
       </form>
     `;
 
-    ctx.openModal('Estado de Prueba', html, (modalEl) => {
+    ctx.openModal(tr('Estado de Prueba', 'Stato Prova'), html, (modalEl) => {
       modalEl.querySelector('#prova-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const stato = modalEl.querySelector('#pr-stato').value;
@@ -508,9 +691,9 @@ export async function renderInfoView(container, ctx) {
           ctx.closeModal();
           playSuccess();
           if (res.queued) {
-            ctx.toast('Sin señal: actualización en cola offline.', 'warn');
+            ctx.toast(tr('Sin señal: actualización en cola offline.', 'Offline: aggiornamento in coda.'), 'warn');
           } else {
-            ctx.toast('Prueba actualizada.', 'ok');
+            ctx.toast(tr('Prueba actualizada.', 'Prova aggiornata.'), 'ok');
             await loadRemote();
           }
         } catch (err) {
@@ -522,15 +705,18 @@ export async function renderInfoView(container, ctx) {
   }
 
   async function loadRemote() {
+    if (!isAlive()) return;
     try {
       const res = await callApi('PWA_GET_STUDENTS', { includeInactive });
+      if (!isAlive()) return;
       data = res.data;
       setModuleCache('students', data);
       render();
-      ctx.setSubtitle('Actualizado ahora');
+      ctx.setSubtitle(tr('Actualizado ahora', 'Aggiornato ora'));
     } catch (err) {
+      if (!isAlive()) return;
       if (data) {
-        ctx.setSubtitle('Usando caché local');
+        ctx.setSubtitle(tr('Usando caché local', 'Cache locale'));
       } else {
         container.innerHTML = `<div class="card"><div class="alert-box alert-red">${esc(err.message)}</div></div>`;
       }
@@ -539,5 +725,10 @@ export async function renderInfoView(container, ctx) {
 
   render();
   await loadRemote();
-  return { refresh: loadRemote };
+  return {
+    refresh: loadRemote,
+    destroy: () => {
+      destroyed = true;
+    }
+  };
 }
