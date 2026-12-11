@@ -28,12 +28,11 @@
 ## 4. Guardarraíles y Verificación (`2026-12-11`)
 - **Hooks (`.agents/hooks.json` + `pre_tool_guard.mjs` + `secret_rules.mjs`):** `PreToolUse` fail-closed para herramientas de edición **y** `run_command`; valida *Single Writer*, canonicalización con `realpathSync` y `7` reglas de secretos.
 - **Script unificado (`verify_pwa.mjs`):** Verifica `36` JS (`27` `pwa/` + `9` `worker/src/`), `32` entradas en `APP_SHELL` (prohibiendo `./index.html`), sincronía `PWA v26` ↔ `CACHE_NAME` ↔ `chs-red-api v1.10.0` ↔ `worker/package.json`, `manifest.json` y `0` secretos.
-- **Hitos completados:** Fases 1–7 (`v10`–`v12`), Bloques 1–3 (`v21`, catálogo AR y `Contexto/catalogo_escalones_ar.md`), migraciones D1 `0001..0008`, **Tanda 1 de Unificación** (`PWA v26` + `chs-red-api v1.10.0` con `BRIDGE_EXPORT_BACKUP` + Cartas PDF Arezzo + `.gitignore` endurecido) y respaldo en repositorio privado de GitHub (`origin/main` vinculado y subido).
+- **Hitos completados:** Fases 1–7 (`v10`–`v12`), Bloques 1–3 (`v21`, catálogo AR y `Contexto/catalogo_escalones_ar.md`), migraciones D1 `0001..0008`, **Tanda 1 de Unificación** (`PWA v26` + `chs-red-api v1.10.0` con `BRIDGE_EXPORT_BACKUP` + Cartas PDF Arezzo + `.gitignore` endurecido), respaldo en repositorio privado de GitHub (`origin/main`) y validación E2E del backup D1 → Drive vía `/backup_d1` confirmada con Pablo.
 
 ## 5. Pendientes abiertos
 - [ ] Reinstalar/actualizar acceso directo en el celular con `#url=` para tomar `"start_url": "./"` y probar en campo.
 - [ ] **3 definiciones de precios AR con Pablo (`26/06/2026`):** (1) confirmar si se aplica `%` de inflación desde `Más → Red Mendoza → Catálogo y Pedidos Red`, (2) cargar valores exactos de `Escalón 4` (hoy interpolado entre `3` y `5` con aviso `(est.)`), y (3) confirmar regla `Escalón 1..5` vs `grado Dan`.
-- [ ] **Validación E2E backup D1:** Enviar `/backup_d1` a `@pablo_segretaria_bot` en Telegram para confirmar el primer snapshot en `00_SEGRETARIA_CLOUD_BOT/CHS_RED_D1_BACKUPS`.
 
 ## 6. Referencia histórica
 - Conversación inicial de diseño y construcción: `4719f72c-876d-4628-8062-52a2a2768772`.
