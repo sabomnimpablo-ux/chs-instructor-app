@@ -846,7 +846,9 @@ export async function getStudentsData(db, user, payload) {
         contactoEmergencia: s.contacto_emergencia || '',
         autorizaImagen: s.autoriza_imagen || '',
         rgpdAceptado: s.rgpd_aceptado || '',
-        certOk: true
+        aptoMedico: s.apto_medico || 'Pendiente',
+        libretaEstado: s.libreta_estado || 'Falta traer',
+        certOk: (s.apto_medico || 'Pendiente') === 'OK'
       })),
       pendingTrials: trials.map((t) => ({
         provaId: t.prova_id,
@@ -915,7 +917,9 @@ export async function getStudentDetail(db, user, payload) {
         retiroAutorizados: s.retiro_autorizados || '',
         contactoEmergencia: s.contacto_emergencia || '',
         autorizaImagen: s.autoriza_imagen || '',
-        rgpdAceptado: s.rgpd_aceptado || ''
+        rgpdAceptado: s.rgpd_aceptado || '',
+        aptoMedico: s.apto_medico || 'Pendiente',
+        libretaEstado: s.libreta_estado || 'Falta traer'
       },
       recentAttendance: att.map((a) => ({ dateStr: a.date_str, groupId: a.group_id, status: a.status, note: a.note })),
       recentMovements: movs.map((m) => ({ fecha: m.fecha, tipo: m.tipo, importe: Number(m.importe), metodo: m.metodo, detalle: m.detalle }))
@@ -961,6 +965,21 @@ export async function upsertStudent(db, user, payload) {
   const tutorTelefono = cleanText(payload?.tutorTelefono || '');
   const retiroAutorizados = cleanText(payload?.retiroAutorizados || '');
   const contactoEmergencia = cleanText(payload?.contactoEmergencia || '');
+  const rawApto = payload?.aptoMedico;
+  const rawLibreta = payload?.libretaEstado;
+  let existingRow = null;
+  if (!isNew && (rawApto === undefined || rawLibreta === undefined)) {
+    existingRow = await db
+      .prepare('SELECT apto_medico, libreta_estado FROM students WHERE tenant_id = ? AND id = ?')
+      .bind(user.id, id)
+      .first();
+  }
+  const aptoMedico = rawApto !== undefined
+    ? (rawApto === 'OK' || rawApto === true || rawApto === 'SÍ' ? 'OK' : 'Pendiente')
+    : (existingRow?.apto_medico || 'Pendiente');
+  const libretaEstado = rawLibreta !== undefined
+    ? (cleanText(rawLibreta) || 'Falta traer')
+    : (existingRow?.libreta_estado || 'Falta traer');
 
   await db
     .prepare(
@@ -968,8 +987,8 @@ export async function upsertStudent(db, user, payload) {
         id, tenant_id, cognome_nome, nome_breve, sede, turno, grado, stato, modalidad_pago,
         fecha_nacimiento, dni, cellulare, tutor, salute_note, obra_social, bonificado,
         cuota_monto, cuota_estado, note_famiglia, email, direccion, es_menor,
-        tutor_telefono, retiro_autorizados, contacto_emergencia, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        tutor_telefono, retiro_autorizados, contacto_emergencia, apto_medico, libreta_estado, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(tenant_id, id) DO UPDATE SET
         cognome_nome = excluded.cognome_nome,
         nome_breve = excluded.nome_breve,
@@ -993,6 +1012,8 @@ export async function upsertStudent(db, user, payload) {
         tutor_telefono = excluded.tutor_telefono,
         retiro_autorizados = excluded.retiro_autorizados,
         contacto_emergencia = excluded.contacto_emergencia,
+        apto_medico = excluded.apto_medico,
+        libreta_estado = excluded.libreta_estado,
         updated_at = datetime('now')`
     )
     .bind(
@@ -1020,7 +1041,9 @@ export async function upsertStudent(db, user, payload) {
       esMenor,
       tutorTelefono,
       retiroAutorizados,
-      contactoEmergencia
+      contactoEmergencia,
+      aptoMedico,
+      libretaEstado
     )
     .run();
 
@@ -1423,6 +1446,22 @@ export async function getExamenData(db, user) {
       .all()
   )?.results || [];
 
+  const studentRows = (
+    await db
+      .prepare('SELECT id, dni, obra_social, cuota_estado, apto_medico, libreta_estado FROM students WHERE tenant_id = ?')
+      .bind(user.id)
+      .all()
+  )?.results || [];
+  const studentMap = new Map(studentRows.map((s) => [s.id, s]));
+
+  const attRows = (
+    await db
+      .prepare("SELECT student_id, COUNT(*) AS cnt FROM attendance WHERE tenant_id = ? AND status = 'SÍ' GROUP BY student_id")
+      .bind(user.id)
+      .all()
+  )?.results || [];
+  const attMap = new Map(attRows.map((a) => [a.student_id, Number(a.cnt || 0)]));
+
   const totalCandidatos = cands.length;
   const pagados = cands.filter((c) => c.pagado === 'SÍ').length;
   const recaudado = cands.filter((c) => c.pagado === 'SÍ').reduce((acc, c) => acc + Number(c.total || 0), 0);
@@ -1455,19 +1494,30 @@ export async function getExamenData(db, user) {
         gastosTotal,
         neto: recaudado - gastosTotal
       },
-      candidatos: cands.map((c) => ({
-        idAlumno: c.student_id,
-        alumno: c.alumno,
-        sede: c.sede,
-        grupo: c.grupo,
-        gradoActual: c.grado_actual,
-        gradoAspira: c.grado_aspira,
-        planilla: c.planilla,
-        pagado: c.pagado,
-        total: Number(c.total || 0),
-        aprobado: c.aprobado,
-        notas: c.notas
-      })),
+      candidatos: cands.map((c) => {
+        const st = studentMap.get(c.student_id);
+        const aptoMedico = st?.apto_medico || 'Pendiente';
+        return {
+          idAlumno: c.student_id,
+          alumno: c.alumno,
+          sede: c.sede,
+          grupo: c.grupo,
+          gradoActual: c.grado_actual,
+          gradoAspira: c.grado_aspira,
+          planilla: c.planilla,
+          pagado: c.pagado,
+          total: Number(c.total || 0),
+          aprobado: c.aprobado,
+          notas: c.notas,
+          clases: Number(attMap.get(c.student_id) || 0),
+          cuotaEstado: st?.cuota_estado || '',
+          aptoMedico,
+          certOk: aptoMedico === 'OK',
+          libretaEstado: st?.libreta_estado || 'Falta traer',
+          dniOk: Boolean(String(st?.dni || '').trim()),
+          obraSocialOk: Boolean(String(st?.obra_social || '').trim())
+        };
+      }),
       gastos: expenses.map((e) => ({
         row: e.id,
         concepto: e.concepto,
@@ -1547,6 +1597,21 @@ export async function examUpdateCandidate(db, user, payload) {
     )
     .bind(planilla, pagado, aprobado, grupo, gradoAspira, user.id, exam.id, idAlumno)
     .run();
+
+  if (f.aptoMedico !== undefined) {
+    const nextApto = f.aptoMedico === 'OK' || f.aptoMedico === true || f.aptoMedico === 'SÍ' ? 'OK' : 'Pendiente';
+    await db
+      .prepare('UPDATE students SET apto_medico = ?, updated_at = datetime("now") WHERE tenant_id = ? AND id = ?')
+      .bind(nextApto, user.id, idAlumno)
+      .run();
+  }
+  if (f.libretaEstado !== undefined) {
+    const nextLibreta = cleanText(f.libretaEstado) || 'Falta traer';
+    await db
+      .prepare('UPDATE students SET libreta_estado = ?, updated_at = datetime("now") WHERE tenant_id = ? AND id = ?')
+      .bind(nextLibreta, user.id, idAlumno)
+      .run();
+  }
 
   const updated = await getExamenData(db, user);
   await syncExamToNetworkEvents(db, updated.data.evento, updated.data.candidatos, user);

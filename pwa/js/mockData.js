@@ -10,6 +10,14 @@ export const PASSAPORTO_OPTIONS = [
   'In attesa verifica'
 ];
 
+export const LIBRETA_ITFU_OPTIONS = [
+  'Entregada',
+  'En trámite / Pedida',
+  'Falta traer',
+  'Pedir nueva',
+  'Renovar'
+];
+
 export const SEDES = ["Paso Pa'Lante", 'Panta Sport', 'Gold Star Gym'];
 
 export const ATTENDANCE_GROUPS = [
@@ -576,18 +584,264 @@ function createInitialDb() {
       estado: 'Abierto',
       gruppiOrari: '15:30 Bambini · 17:00 Ragazzi/Adulti',
       scadenzaIscrizioni: '15/12/2026',
-      notePubbliche: 'Dobok pulito, cintura e protezioni.'
+      notePubbliche: 'Dobok pulito, cintura e protezioni.',
+      asdLegal: {
+        name: 'TAEKWONDO ITALIA A.S.D.',
+        fullName: 'Taekwondo Italia Associazione Sportiva Dilettantistica',
+        address: 'Sede Legale — Arezzo (AR)',
+        cf: '92103460512',
+        uispCode: 'L012564',
+        rasdId: '02119453',
+        email: 'segreteria@example.org'
+      }
     },
     gastos: [
       { row: 5, concepto: 'Alquiler salón examen', categoria: 'Salón', costo: 90, notas: "Paso Pa'Lante" },
       { row: 6, concepto: 'Cinturones y diplomas', categoria: 'Material', costo: 65, notas: 'Stock + impresión' }
     ],
     candidatos: [
-      { idAlumno: 'AR-001', alumno: 'Rossi Lorenzo', sede: "Paso Pa'Lante", grupo: '15:30 Bambini', gradoActual: '8° Kup (Gialla)', gradoAspira: '7° Kup (Gialla/Verde)', planilla: 'SÍ', pagado: 'SÍ', passaporto: 'NO', total: 50, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'SÍ', hasDomanda: true, notas: '' },
-      { idAlumno: 'AR-002', alumno: 'Rossi Matteo', sede: "Paso Pa'Lante", grupo: '17:00 Ragazzi', gradoActual: '6° Kup (Verde)', gradoAspira: '5° Kup (Verde/Blu)', planilla: 'SÍ', pagado: 'NO', passaporto: 'NO', total: 50, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'NO', hasDomanda: true, notas: '' },
-      { idAlumno: 'AR-003', alumno: 'Bianchi Sofia', sede: "Paso Pa'Lante", grupo: '17:00 Ragazzi', gradoActual: '4° Kup (Blu)', gradoAspira: '3° Kup (Blu/Rossa)', planilla: 'SÍ', pagado: 'SÍ', passaporto: 'SÍ', total: 80, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'SÍ', hasDomanda: true, notas: '' },
-      { idAlumno: 'AR-006', alumno: 'Ferrari Tommaso', sede: 'Gold Star Gym', grupo: '15:30 Bambini', gradoActual: '7° Kup (Gialla/Verde)', gradoAspira: '6° Kup (Verde)', planilla: 'NO', pagado: 'NO', passaporto: 'SÍ', total: 80, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'NO', hasDomanda: false, notas: 'Falta enviar esame_form' },
-      { idAlumno: 'AR-008', alumno: 'Galli Alessandro', sede: "Paso Pa'Lante", grupo: '15:30 Bambini', gradoActual: '9° Kup (Bianca/Gialla)', gradoAspira: '8° Kup (Gialla)', planilla: 'SÍ', pagado: 'SÍ', passaporto: 'NO', total: 50, seguroUisp: 'OK', aprobado: 'Pendiente', firmaCartacea: 'SÍ', hasDomanda: true, notas: '' }
+      {
+        idAlumno: 'AR-001',
+        alumno: 'Rossi Lorenzo',
+        sede: "Paso Pa'Lante",
+        grupo: '15:30 Bambini',
+        gradoActual: '8° Kup (Gialla)',
+        gradoAspira: '7° Kup (Gialla/Verde)',
+        planilla: 'SÍ',
+        pagado: 'SÍ',
+        passaporto: 'NO',
+        passaportoStu: 'Consegnato in palestra',
+        total: 50,
+        clases: 18,
+        certOk: true,
+        seguroUisp: 'In regola',
+        asd: { status: 'ok', motivo: '' },
+        aprobado: 'Pendiente',
+        firmaCartacea: 'SÍ',
+        hasDomanda: true,
+        domanda: {
+          domandaId: 'DOM-2026-001',
+          timestamp: '2026-12-01 18:10',
+          cognome: 'Rossi',
+          nome: 'Lorenzo',
+          sesso: 'M',
+          codiceFiscale: 'RSSLNZ16B12A390X',
+          luogoNascita: 'Arezzo',
+          provNascita: 'AR',
+          dataNascita: '12/02/2016',
+          resVia: 'Via Roma 10',
+          resComune: 'Arezzo',
+          resCap: '52100',
+          resProv: 'AR',
+          cellulare: '39000111001',
+          email: 'demo.famiglia1@example.org',
+          contattoEmergenza: 'Madre Elena · 39000111001',
+          certTipo: 'Non agonistico',
+          certScadenza: '30/06/2027',
+          certUploaded: false,
+          certDriveUrl: '',
+          giaUisp: false,
+          uispDettaglio: '',
+          genNome: 'Rossi Elena',
+          genParentela: 'Madre',
+          genCf: 'RSSLNE85M41A390K',
+          genCell: '39000111001',
+          genEmail: 'demo.famiglia1@example.org',
+          modalitaPagamento: 'Contanti',
+          fotoConsent: true,
+          consensiAudit: 'v2026-demo',
+          firmaCartacea: true,
+          domandaPdfUrl: ''
+        },
+        notas: ''
+      },
+      {
+        idAlumno: 'AR-002',
+        alumno: 'Rossi Matteo',
+        sede: "Paso Pa'Lante",
+        grupo: '17:00 Ragazzi',
+        gradoActual: '6° Kup (Verde)',
+        gradoAspira: '5° Kup (Verde/Blu)',
+        planilla: 'SÍ',
+        pagado: 'NO',
+        passaporto: 'NO',
+        passaportoStu: 'Da consegnare in palestra',
+        total: 50,
+        clases: 14,
+        certOk: false,
+        seguroUisp: 'Pendiente',
+        asd: { status: 'pending', motivo: 'cert. medico' },
+        aprobado: 'Pendiente',
+        firmaCartacea: 'NO',
+        hasDomanda: true,
+        domanda: {
+          domandaId: 'DOM-2026-002',
+          timestamp: '2026-12-02 19:20',
+          cognome: 'Rossi',
+          nome: 'Matteo',
+          sesso: 'M',
+          codiceFiscale: 'RSSMTT14D05A390Y',
+          luogoNascita: 'Arezzo',
+          provNascita: 'AR',
+          dataNascita: '05/04/2014',
+          resVia: 'Via Roma 10',
+          resComune: 'Arezzo',
+          resCap: '52100',
+          resProv: 'AR',
+          cellulare: '39000111001',
+          email: 'demo.famiglia1@example.org',
+          contattoEmergenza: 'Madre Elena · 39000111001',
+          certTipo: 'Non agonistico',
+          certScadenza: '',
+          certUploaded: false,
+          certDriveUrl: '',
+          giaUisp: false,
+          uispDettaglio: '',
+          genNome: 'Rossi Elena',
+          genParentela: 'Madre',
+          genCf: 'RSSLNE85M41A390K',
+          genCell: '39000111001',
+          genEmail: 'demo.famiglia1@example.org',
+          modalitaPagamento: 'Bonifico',
+          fotoConsent: false,
+          consensiAudit: 'v2026-demo',
+          firmaCartacea: false,
+          domandaPdfUrl: ''
+        },
+        notas: ''
+      },
+      {
+        idAlumno: 'AR-003',
+        alumno: 'Bianchi Sofia',
+        sede: "Paso Pa'Lante",
+        grupo: '17:00 Ragazzi',
+        gradoActual: '4° Kup (Blu)',
+        gradoAspira: '3° Kup (Blu/Rossa)',
+        planilla: 'SÍ',
+        pagado: 'SÍ',
+        passaporto: 'SÍ',
+        passaportoStu: 'Pagato (in arrivo)',
+        total: 80,
+        clases: 22,
+        certOk: true,
+        seguroUisp: 'In regola',
+        asd: { status: 'ok', motivo: '' },
+        aprobado: 'Pendiente',
+        firmaCartacea: 'SÍ',
+        hasDomanda: true,
+        domanda: {
+          domandaId: 'DOM-2026-003',
+          timestamp: '2026-12-03 17:45',
+          cognome: 'Bianchi',
+          nome: 'Sofia',
+          sesso: 'F',
+          codiceFiscale: 'BNCSFO08L50A390W',
+          luogoNascita: 'Arezzo',
+          provNascita: 'AR',
+          dataNascita: '10/07/2008',
+          resVia: 'Corso Italia 45',
+          resComune: 'Arezzo',
+          resCap: '52100',
+          resProv: 'AR',
+          cellulare: '39000111003',
+          email: 'sofia.demo@example.org',
+          contattoEmergenza: 'Padre Marco · 39000111004',
+          certTipo: 'Agonistico',
+          certScadenza: '15/09/2027',
+          certUploaded: true,
+          certDriveUrl: 'https://example.org/cert-demo',
+          giaUisp: true,
+          uispDettaglio: 'Altra ASD 2026/27',
+          genNome: '',
+          genParentela: '',
+          genCf: '',
+          genCell: '',
+          genEmail: '',
+          modalitaPagamento: 'Conto ASD',
+          fotoConsent: true,
+          consensiAudit: 'v2026-demo',
+          firmaCartacea: true,
+          domandaPdfUrl: 'https://example.org/domanda-demo.pdf'
+        },
+        notas: ''
+      },
+      {
+        idAlumno: 'AR-006',
+        alumno: 'Ferrari Tommaso',
+        sede: 'Gold Star Gym',
+        grupo: '15:30 Bambini',
+        gradoActual: '7° Kup (Gialla/Verde)',
+        gradoAspira: '6° Kup (Verde)',
+        planilla: 'NO',
+        pagado: 'NO',
+        passaporto: 'SÍ',
+        passaportoStu: 'Da richiedere',
+        total: 80,
+        clases: 9,
+        certOk: false,
+        seguroUisp: 'Pendiente',
+        asd: { status: 'unknown', motivo: 'Sin registro en ASD' },
+        aprobado: 'Pendiente',
+        firmaCartacea: 'NO',
+        hasDomanda: false,
+        domanda: null,
+        notas: 'Falta enviar esame_form'
+      },
+      {
+        idAlumno: 'AR-008',
+        alumno: 'Galli Alessandro',
+        sede: "Paso Pa'Lante",
+        grupo: '15:30 Bambini',
+        gradoActual: '9° Kup (Bianca/Gialla)',
+        gradoAspira: '8° Kup (Gialla)',
+        planilla: 'SÍ',
+        pagado: 'SÍ',
+        passaporto: 'NO',
+        passaportoStu: 'In attesa verifica',
+        total: 50,
+        clases: 16,
+        certOk: true,
+        seguroUisp: 'In regola',
+        asd: { status: 'ok', motivo: '' },
+        aprobado: 'Pendiente',
+        firmaCartacea: 'SÍ',
+        hasDomanda: true,
+        domanda: {
+          domandaId: 'DOM-2026-008',
+          timestamp: '2026-12-04 16:30',
+          cognome: 'Galli',
+          nome: 'Alessandro',
+          sesso: 'M',
+          codiceFiscale: 'GLLLSN21P11A390D',
+          luogoNascita: 'Arezzo',
+          provNascita: 'AR',
+          dataNascita: '11/09/2021',
+          resVia: 'Via Veneto 72',
+          resComune: 'Arezzo',
+          resCap: '52100',
+          resProv: 'AR',
+          cellulare: '39000111011',
+          email: 'andrea.demo@example.org',
+          contattoEmergenza: 'Padre Andrea · 39000111011',
+          certTipo: 'Esente 0-6 anni',
+          certScadenza: '',
+          certUploaded: false,
+          certDriveUrl: '',
+          giaUisp: false,
+          uispDettaglio: '',
+          genNome: 'Galli Andrea',
+          genParentela: 'Padre',
+          genCf: 'GLLNDR84C15A390P',
+          genCell: '39000111011',
+          genEmail: 'andrea.demo@example.org',
+          modalitaPagamento: 'Contanti',
+          fotoConsent: true,
+          consensiAudit: 'v2026-demo',
+          firmaCartacea: true,
+          domandaPdfUrl: ''
+        },
+        notas: ''
+      }
     ]
   };
 
@@ -1686,6 +1940,18 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       return errResponse(action, reqId, 'NOT_FOUND', 'No existe Domanda en ESAME_DOMANDE_PRIV para ' + idAlumno);
     }
     Object.assign(cand, fields);
+    if (fields.firmaCartacea !== undefined && cand.domanda) {
+      cand.domanda.firmaCartacea = fields.firmaCartacea === 'SÍ';
+    }
+    const stMatch = db.students.find((s) => s.id === idAlumno);
+    if (stMatch) {
+      if (fields.passaportoStu !== undefined) stMatch.passaportoSportivo = fields.passaportoStu;
+      if (fields.aptoMedico !== undefined) {
+        stMatch.aptoMedico = fields.aptoMedico;
+        cand.certOk = fields.aptoMedico === 'OK';
+      }
+      if (fields.libretaEstado !== undefined) stMatch.libretaEstado = fields.libretaEstado;
+    }
     cand.total =
       Number(db.examen.evento.tarifaExamen || 50) +
       (cand.passaporto === 'SÍ' ? Number(db.examen.evento.tarifaPassaporto || 30) : 0);
@@ -1874,11 +2140,16 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       planilla: 'NO',
       pagado: 'NO',
       passaporto: resolvedPassaporto,
+      passaportoStu: st.passaportoSportivo || 'Da richiedere',
       total,
-      seguroUisp: 'OK',
+      clases: 0,
+      certOk: Boolean(st.certOk),
+      seguroUisp: 'In regola',
+      asd: { status: 'unknown', motivo: 'ASD sin datos' },
       aprobado: 'Pendiente',
       firmaCartacea: 'NO',
       hasDomanda: false,
+      domanda: null,
       notas: ''
     };
     db.examen.candidatos.push(candidato);

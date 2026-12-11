@@ -38,8 +38,8 @@ import { renderEnlacesView, renderReportesView } from './views/herramientas.js';
 import { openHoyModal } from './views/hoy.js';
 import { openDojangProfileModal } from './dojangProfileModal.js';
 
-const PWA_VERSION = 'v26';
-const BACKEND_VERSION = 'gas_bot v8.22 / Red CHS D1 v1.10.0';
+const PWA_VERSION = 'v27';
+const BACKEND_VERSION = 'gas_bot v8.22 / Red CHS D1 v1.11.0';
 
 let currentTab = 'asistencia';
 let currentViewController = null;

@@ -1090,6 +1090,7 @@ function renderExamenInfoPage(user, exam) {
 
 function renderExamenFormPage(user, exam, groups) {
   const usted = user.formal_address === 'usted';
+  const isEs = user.currency === 'EUR';
   const gradeOptions = GUP_GRADES.map((g) => `<option value="${escHtml(g)}">${escHtml(g)}</option>`).join('');
   const bodyHtml = `
     <div class="card">
@@ -1121,7 +1122,7 @@ function renderExamenFormPage(user, exam, groups) {
       </div>
       <div class="field">
         <label for="ex-tel">Teléfono / WhatsApp de contacto *</label>
-        <input id="ex-tel" name="telefono" type="tel" required placeholder="+54 9 261 ...">
+        <input id="ex-tel" name="telefono" type="tel" required placeholder="${isEs ? 'Ej. +34 612 345 678' : '+54 9 261 ...'}">
       </div>
       <div class="field">
         <label for="ex-note">Observaciones</label>

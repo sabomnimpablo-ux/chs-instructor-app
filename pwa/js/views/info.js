@@ -3,7 +3,7 @@ import { tr } from '../i18n.js';
 import { formatMoney, getProfile, isArsProfile, isFeatureEnabled } from '../profile.js';
 import { executeOrQueue } from '../offlineQueue.js';
 import { getConfig, getModuleCache, setModuleCache } from '../storage.js';
-import { PASSAPORTO_OPTIONS, SEDES } from '../mockData.js';
+import { LIBRETA_ITFU_OPTIONS, PASSAPORTO_OPTIONS, SEDES } from '../mockData.js';
 import { playTap, playSuccess, playError } from '../sound.js';
 import { renderBeltBadge } from '../belts.js';
 import { openStudentImportModal } from '../studentImportModal.js';
@@ -360,6 +360,8 @@ export async function renderInfoView(container, ctx) {
                    <div class="kv-item"><small>Emergencia</small><strong>${esc(s.contactoEmergencia || '—')}</strong></div>
                    <div class="kv-item"><small>Bonificado</small><strong>${esc(s.bonificado || 'No')}</strong></div>
                    <div class="kv-item"><small>Cuota Base</small><strong>${fmtEur(s.cuotaMonto || 0)}</strong></div>
+                   <div class="kv-item"><small>Apto médico</small><strong>${s.aptoMedico === 'OK' ? '🩺 OK' : '⏳ Pendiente'}</strong></div>
+                   <div class="kv-item"><small>Libreta ITFU</small><strong>${esc(s.libretaEstado || 'Falta traer')}</strong></div>
                    ${s.autorizaImagen ? `<div class="kv-item"><small>Autoriza imagen</small><strong>${esc(s.autorizaImagen)}${s.rgpdAceptado === 'Sí' ? ' · RGPD OK' : ''}</strong></div>` : ''}`
             }
           </div>
@@ -452,6 +454,7 @@ export async function renderInfoView(container, ctx) {
   function openUpsertModal(existing) {
     const ars = isArsProfile();
     const profileCurrency = getProfile().currency || (ars ? 'ARS' : 'EUR');
+    const isEs = profileCurrency === 'EUR';
     const defaultCuotaVal = ars ? 35000 : 50;
     const isEdit = Boolean(existing);
     const isAsd = isFeatureEnabled('asdCompliance');
@@ -512,7 +515,7 @@ export async function renderInfoView(container, ctx) {
               </div>`
             : `<div class="grid-2">
                 <div class="field">
-                  <label for="st-dni">DNI</label>
+                  <label for="st-dni">${isEs ? 'DNI / NIE / Pasaporte' : 'DNI'}</label>
                   <input id="st-dni" type="text" value="${esc(existing?.dni || '')}">
                 </div>
                 <div class="field">
@@ -553,12 +556,27 @@ export async function renderInfoView(container, ctx) {
               </div>
               <div class="grid-2">
                 <div class="field">
-                  <label for="st-obra">Obra Social</label>
+                  <label for="st-obra">${isEs ? 'Seguro / Mutua' : 'Obra Social'}</label>
                   <input id="st-obra" type="text" value="${esc(existing?.obraSocial || '')}">
                 </div>
                 <div class="field">
                   <label for="st-cuota-monto">Cuota Base (${esc(profileCurrency)})</label>
                   <input id="st-cuota-monto" type="number" min="0" step="${ars ? '500' : '5'}" value="${Number(existing?.cuotaMonto || defaultCuotaVal)}">
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="st-apto">Apto médico</label>
+                  <select id="st-apto">
+                    <option value="Pendiente" ${existing?.aptoMedico !== 'OK' ? 'selected' : ''}>Pendiente</option>
+                    <option value="OK" ${existing?.aptoMedico === 'OK' ? 'selected' : ''}>OK</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="st-libreta">Libreta ITFU</label>
+                  <select id="st-libreta">
+                    ${LIBRETA_ITFU_OPTIONS.map((op) => `<option value="${esc(op)}" ${(existing?.libretaEstado || 'Falta traer') === op ? 'selected' : ''}>${esc(op)}</option>`).join('')}
+                  </select>
                 </div>
               </div>`
         }
@@ -622,7 +640,9 @@ export async function renderInfoView(container, ctx) {
               contactoEmergencia: modalEl.querySelector('#st-emerg-ar')?.value.trim() || '',
               direccion: modalEl.querySelector('#st-dir-ar')?.value.trim() || '',
               obraSocial: modalEl.querySelector('#st-obra')?.value.trim() || '',
-              cuotaMonto: Number(modalEl.querySelector('#st-cuota-monto')?.value || defaultCuotaVal)
+              cuotaMonto: Number(modalEl.querySelector('#st-cuota-monto')?.value || defaultCuotaVal),
+              aptoMedico: modalEl.querySelector('#st-apto')?.value || 'Pendiente',
+              libretaEstado: modalEl.querySelector('#st-libreta')?.value || 'Falta traer'
             };
 
         const payload = isAsd

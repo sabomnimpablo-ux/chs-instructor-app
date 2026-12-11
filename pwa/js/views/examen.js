@@ -5,6 +5,7 @@ import { executeOrQueue } from '../offlineQueue.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap, playToggle, playCash, playSuccess, playError } from '../sound.js';
 import { renderBeltBadge } from '../belts.js';
+import { LIBRETA_ITFU_OPTIONS, PASSAPORTO_OPTIONS } from '../mockData.js';
 import { buildPublicWebAppUrl, waHref } from '../whatsapp.js';
 
 function esc(v) {
@@ -17,6 +18,75 @@ function esc(v) {
 
 function fmtEur(n) {
   return formatMoney(n);
+}
+
+function getPassaportoTone(val) {
+  if (val === 'Consegnato in palestra' || val === 'Pagato (in arrivo)') return 'ex-select-ok';
+  if (val === 'Da consegnare in palestra' || val === 'Da rinnovare' || val === 'In attesa verifica') return 'ex-select-warn';
+  return 'ex-select-neutral';
+}
+
+function getLibretaTone(val) {
+  if (val === 'Entregada' || val === 'En trámite / Pedida') return 'ex-select-ok';
+  if (val === 'Falta traer' || val === 'Renovar') return 'ex-select-warn';
+  return 'ex-select-neutral';
+}
+
+function renderAsdBadges(c) {
+  const dom = c.domanda || null;
+  const asd = c.asd || { status: 'unknown', motivo: 'ASD sin conexión' };
+  const asdBadge =
+    asd.status === 'ok'
+      ? `<span class="badge badge-green" title="Tessera UISP + cert. médico vigentes">🟢 En regla ASD</span>`
+      : asd.status === 'pending'
+        ? `<span class="badge badge-red">🔴 Pendiente ${esc(asd.motivo || 'cert./tessera')}</span>`
+        : `<span class="badge badge-gray" title="${esc(asd.motivo || '')}">⚪ ASD sin conexión</span>`;
+
+  const domBadge = dom?.domandaId ? `<span class="badge badge-blue">📋 ${esc(dom.domandaId)}</span>` : '';
+
+  let certBadge = '';
+  if (dom?.certUploaded && dom?.certDriveUrl) {
+    certBadge = `<a href="${esc(dom.certDriveUrl)}" target="_blank" rel="noopener" class="badge badge-green" style="text-decoration:none;">🩺 Ver Cert. Drive ↗</a>`;
+  } else if (String(dom?.certTipo || '').includes('0-6')) {
+    certBadge = `<span class="badge badge-green">🩺 Esente 0–6</span>`;
+  } else if (c.certOk === true) {
+    certBadge = `<span class="badge badge-green">🩺 Cert. OK</span>`;
+  } else if (c.certOk === false || dom) {
+    certBadge = `<span class="badge badge-red">🩺 Falta copia cert.</span>`;
+  }
+
+  let uispBadge = '';
+  if (c.seguroUisp !== undefined || dom) {
+    const low = String(c.seguroUisp || '').toLowerCase();
+    const uispOk = low.includes('regola') || low === 'ok';
+    uispBadge = `<span class="badge ${uispOk ? 'badge-green' : 'badge-red'}">${uispOk ? '🛡️ Seguro OK' : '⚠️ Seguro ASD pendiente'}</span>`;
+  }
+
+  const dupBadge = dom?.giaUisp ? `<span class="badge badge-red">🚨 GIÀ UISP: ${esc(dom.uispDettaglio || '')}</span>` : '';
+  const pagBadge = dom?.modalitaPagamento ? `<span class="badge badge-gray">💳 ${esc(dom.modalitaPagamento)}</span>` : '';
+
+  return [asdBadge, domBadge, certBadge, uispBadge, dupBadge, pagBadge].filter(Boolean).join('');
+}
+
+function renderRedChsBadges(c, isEs) {
+  const badges = [];
+  if (c.cuotaEstado) {
+    const cuotaOk = /al d[ií]a|pagad|bonific/i.test(c.cuotaEstado);
+    badges.push(`<span class="badge ${cuotaOk ? 'badge-green' : 'badge-red'}">${cuotaOk ? '🟢' : '🔴'} Cuota: ${esc(c.cuotaEstado)}</span>`);
+  }
+  if (c.dniOk !== undefined || c.obraSocialOk !== undefined) {
+    const missing = [];
+    if (!c.dniOk) missing.push(isEs ? 'DNI/NIE' : 'DNI');
+    if (!c.obraSocialOk) missing.push(isEs ? 'Seg. Social/Mutua' : 'Obra Social');
+    badges.push(
+      missing.length === 0
+        ? `<span class="badge badge-green">🟢 Ficha OK</span>`
+        : `<span class="badge badge-amber">⚠️ Falta ${esc(missing.join(' y '))}</span>`
+    );
+  }
+  const aptoOk = c.aptoMedico === 'OK' || c.certOk === true;
+  badges.push(`<span class="badge ${aptoOk ? 'badge-green' : 'badge-red'}">${aptoOk ? '🩺 Apto médico OK' : '🩺 Falta Apto médico'}</span>`);
+  return badges.join('');
 }
 
 export async function renderExamenView(container, ctx) {
@@ -284,8 +354,9 @@ export async function renderExamenView(container, ctx) {
       <div class="card">
         <div class="card-header">
           <h3 class="card-title">${tr('Candidatos', 'Candidati')} (${cands.length})</h3>
-          <div style="display:flex;align-items:center;gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span class="badge badge-blue">${tot.pendientesPago || 0} ${tr('sin pagar', 'da pagare')}</span>
+            <button type="button" id="ex-print-mesa" class="btn btn-outline btn-sm">🖨️ ${tr('Planilla Mesa', 'Lista Tavolo')}</button>
             <button type="button" id="ex-add-cand" class="btn btn-primary btn-sm">+ ${tr('Candidato', 'Candidato')}</button>
           </div>
         </div>
@@ -294,26 +365,33 @@ export async function renderExamenView(container, ctx) {
             ? `<p class="hint">${tr('No hay candidatos inscriptos.', 'Nessun candidato iscritto.')}</p>`
             : cands
                 .map((c) => {
+                  const isEs = getProfile().currency === 'EUR';
                   const isPaid = c.pagado === 'SÍ';
                   const isPlanilla = c.planilla === 'SÍ';
                   const hasDomanda = c.hasDomanda !== false;
                   const isFirma = c.firmaCartacea === 'SÍ';
                   const isPass = c.passaporto === 'SÍ';
+                  const dom = c.domanda || null;
+                  const aptoOk = c.aptoMedico === 'OK' || c.certOk === true;
+                  const passStuVal = c.passaportoStu || '';
+                  const libVal = c.libretaEstado || 'Falta traer';
                   return `
                   <div style="padding:10px 0;border-bottom:1px solid var(--border);">
                     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:6px;">
-                      <div>
+                      <div style="min-width:0;">
                         <strong>${esc(c.alumno)}</strong> <span class="hint">(${esc(c.idAlumno)})</span>
                         <div class="student-meta" style="margin:4px 0;">
                           ${renderBeltBadge(c.gradoActual)}
                           <span class="hint">→</span>
                           ${renderBeltBadge(c.gradoAspira)}
                         </div>
-                        <div class="hint">${esc(c.sede)} · ${esc(c.grupo)} · ${fmtEur(c.total)}</div>
+                        <div class="hint">${esc(c.sede)} · ${esc(c.grupo || tr('Sin grupo', 'Senza gruppo'))}${c.clases !== undefined && c.clases !== null ? ` · ${Number(c.clases)} ${tr('clases reg.', 'lezioni reg.')}` : ''} · ${fmtEur(c.total)}</div>
+                        <div class="ex-badges-row">${isAsd ? renderAsdBadges(c) : renderRedChsBadges(c, isEs)}</div>
+                        ${c.notas ? `<div class="hint" style="margin-top:4px;">📝 ${esc(c.notas)}</div>` : ''}
                       </div>
                       <span class="badge ${c.aprobado === 'SÍ' ? 'badge-green' : c.aprobado === 'NO' ? 'badge-red' : 'badge-gray'}">${esc(c.aprobado === 'SÍ' ? tr('SÍ', 'SÌ') : c.aprobado === 'Pendiente' ? tr('Pendiente', 'In attesa') : c.aprobado)}</span>
                     </div>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                       <button type="button" class="btn btn-sm ${isPaid ? 'btn-success' : 'btn-outline'}"
                         data-ex-toggle="pagado" data-id="${esc(c.idAlumno)}" data-val="${isPaid ? 'NO' : 'SÍ'}">
                         ${isPaid ? tr('✓ Pagado', '✓ Pagato') : tr('Cobrar', 'Incassa')}
@@ -324,21 +402,31 @@ export async function renderExamenView(container, ctx) {
                       </button>
                       ${
                         isAsd
-                          ? hasDomanda
-                            ? `<button type="button" class="btn btn-sm ${isFirma ? 'btn-primary' : 'btn-outline'}"
-                                 data-ex-toggle="firmaCartacea" data-id="${esc(c.idAlumno)}" data-val="${isFirma ? 'NO' : 'SÍ'}">
-                                 Firma: ${isFirma ? tr('SÍ', 'SÌ') : 'NO'}
-                               </button>`
-                            : `<button type="button" class="btn btn-sm btn-outline" disabled title="${tr('Aún no envió formulario esame_form', 'Modulo esame_form non ancora inviato')}">${tr('Sin Domanda', 'Senza Domanda')}</button>`
-                          : ''
-                      }
-                      ${
-                        isAsd
-                          ? `<button type="button" class="btn btn-sm ${isPass ? 'btn-amber' : 'btn-outline'}"
+                          ? `<select class="ex-pill-select ${passStuVal ? getPassaportoTone(passStuVal) : 'ex-select-neutral'}" data-ex-select="passaportoStu" data-id="${esc(c.idAlumno)}" aria-label="Estado Passaporto">
+                               ${!passStuVal ? `<option value="" selected disabled>📘 Libreta...</option>` : ''}
+                               ${PASSAPORTO_OPTIONS.map((op) => `<option value="${esc(op)}" ${passStuVal === op ? 'selected' : ''}>📘 ${esc(op)}</option>`).join('')}
+                             </select>
+                             <button type="button" class="btn btn-sm ${isPass ? 'btn-amber' : 'btn-outline'}"
                                data-ex-toggle="passaporto" data-id="${esc(c.idAlumno)}" data-val="${isPass ? 'NO' : 'SÍ'}">
-                               Passaporto: ${isPass ? tr('SÍ', 'SÌ') : 'NO'}
-                             </button>`
-                          : ''
+                               ${isPass ? '📘 +30 € Quota/UISP' : '📘 Sin +30 €'}
+                             </button>
+                             ${
+                               hasDomanda
+                                 ? `<button type="button" class="btn btn-sm ${isFirma ? 'btn-primary' : 'btn-outline'}"
+                                      data-ex-toggle="firmaCartacea" data-id="${esc(c.idAlumno)}" data-val="${isFirma ? 'NO' : 'SÍ'}">
+                                      ${isFirma ? '✍️ Firma Papel OK' : '✍️ Falta Firma Papel'}
+                                    </button>`
+                                 : `<button type="button" class="btn btn-sm btn-outline" disabled title="${tr('Aún no envió formulario esame_form', 'Modulo esame_form non ancora inviato')}">${tr('Sin Domanda', 'Senza Domanda')}</button>`
+                             }
+                             <button type="button" class="btn btn-sm btn-outline" data-ex-domanda="${esc(c.idAlumno)}">🖨️ Domanda</button>
+                             ${dom?.domandaPdfUrl ? `<a href="${esc(dom.domandaPdfUrl)}" target="_blank" rel="noopener" class="btn btn-sm btn-outline">📄 PDF Drive ↗</a>` : ''}`
+                          : `<button type="button" class="btn btn-sm ${aptoOk ? 'btn-success' : 'btn-outline'}"
+                               data-ex-toggle="aptoMedico" data-id="${esc(c.idAlumno)}" data-val="${aptoOk ? 'Pendiente' : 'OK'}">
+                               ${aptoOk ? '🩺 Apto OK' : '🩺 Falta Apto'}
+                             </button>
+                             <select class="ex-pill-select ${getLibretaTone(libVal)}" data-ex-select="libretaEstado" data-id="${esc(c.idAlumno)}" aria-label="Estado Libreta ITFU">
+                               ${LIBRETA_ITFU_OPTIONS.map((op) => `<option value="${esc(op)}" ${libVal === op ? 'selected' : ''}>📘 ${esc(op)}</option>`).join('')}
+                             </select>`
                       }
                       <button type="button" class="btn btn-sm btn-outline" data-ex-approve="${esc(c.idAlumno)}">${tr('Resultado', 'Esito')}</button>
                     </div>
@@ -357,7 +445,7 @@ export async function renderExamenView(container, ctx) {
       btn.addEventListener('click', () => {
         playTap();
         subTab = btn.getAttribute('data-ex-subtab');
-        render();
+          render();
         if (subTab === 'torneo' && !torneoData) loadTorneo();
       });
     });
@@ -393,7 +481,7 @@ export async function renderExamenView(container, ctx) {
             torneoData = res.data || torneoData;
             if (torneoData) setModuleCache('torneo', torneoData);
             ctx.toast(`Pago ${pagado === 'SÍ' ? 'confirmado' : 'pendiente'}.`, 'ok');
-            render();
+              render();
           }
         } catch (err) {
           playError();
@@ -405,7 +493,7 @@ export async function renderExamenView(container, ctx) {
     container.querySelector('#ex-toggle-gastos')?.addEventListener('click', () => {
       playTap();
       showGastos = !showGastos;
-      render();
+        render();
     });
 
     container.querySelector('#ex-add-gasto')?.addEventListener('click', () => {
@@ -416,6 +504,20 @@ export async function renderExamenView(container, ctx) {
     container.querySelector('#ex-add-cand')?.addEventListener('click', () => {
       playTap();
       openAddCandidateModal();
+    });
+
+    container.querySelector('#ex-print-mesa')?.addEventListener('click', () => {
+      playTap();
+      openPrintableMesa();
+    });
+
+    container.querySelectorAll('[data-ex-domanda]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        const idAlumno = btn.getAttribute('data-ex-domanda');
+        const cand = (data?.candidatos || []).find((c) => c.idAlumno === idAlumno);
+        if (cand) openPrintableDomanda(cand, data?.evento || {});
+      });
     });
 
     container.querySelector('#ex-edit-config')?.addEventListener('click', () => {
@@ -465,6 +567,33 @@ export async function renderExamenView(container, ctx) {
           if (res.queued) ctx.toast('Sin señal: cambio en cola offline.', 'warn');
           else {
             ctx.toast(`Actualizado ${field} (${nextVal}).`, 'ok');
+            await loadRemote();
+          }
+        } catch (err) {
+          playError();
+          ctx.toast(err.message, 'err');
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-ex-select]').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const idAlumno = sel.getAttribute('data-id');
+        const field = sel.getAttribute('data-ex-select');
+        const nextVal = sel.value;
+        const fechaExamen = data?.evento?.fecha || '';
+        if (!nextVal) return;
+
+        try {
+          const res = await executeOrQueue(
+            'PWA_EXAM_UPDATE_CANDIDATE',
+            { idAlumno, fechaExamen, fields: { [field]: nextVal } },
+            `Examen ${idAlumno}`
+          );
+          playToggle(true);
+          if (res.queued) ctx.toast('Sin señal: cambio en cola offline.', 'warn');
+          else {
+            ctx.toast(`Actualizado: ${nextVal}.`, 'ok');
             await loadRemote();
           }
         } catch (err) {
@@ -932,7 +1061,7 @@ export async function renderExamenView(container, ctx) {
             torneoData = res.data || torneoData;
             if (torneoData) setModuleCache('torneo', torneoData);
             ctx.toast('Torneo actualizado.', 'ok');
-            render();
+              render();
           }
         } catch (err) {
           playError();
@@ -949,7 +1078,7 @@ export async function renderExamenView(container, ctx) {
       if (!isAlive()) return;
       torneoData = res.data;
       setModuleCache('torneo', torneoData);
-      render();
+        render();
     } catch (_) {}
   }
 
@@ -964,13 +1093,13 @@ export async function renderExamenView(container, ctx) {
       if (!isFeatureEnabled('asdCompliance')) {
         loadTorneo();
       }
-      render();
+        render();
       ctx.setSubtitle(tr('Actualizado ahora', 'Aggiornato ora'));
     } catch (err) {
       if (!isAlive()) return;
       if (err.errorCode === 'UNKNOWN_ACTION') {
         backendPending = true;
-        render();
+          render();
         ctx.setSubtitle(tr('Requiere v8.13', 'Richiede v8.13'));
       } else if (data) {
         ctx.setSubtitle(tr('Usando caché local', 'Cache locale'));
@@ -978,6 +1107,213 @@ export async function renderExamenView(container, ctx) {
         container.innerHTML = `<div class="card"><div class="alert-box alert-red">${esc(err.message)}</div></div>`;
       }
     }
+  }
+
+  function openPrintableDomanda(c, ev) {
+    const dom = c.domanda || {};
+    const asd = ev?.asdLegal || {
+      name: 'TAEKWONDO ITALIA A.S.D.',
+      fullName: 'Taekwondo Italia Associazione Sportiva Dilettantistica',
+      address: 'Via Santa Maria delle Grazie 55, 52100 Arezzo (AR)',
+      cf: '92103460512',
+      uispCode: 'L012564',
+      rasdId: '02119453',
+      email: 'taekwondoitaliaasd@gmail.com'
+    };
+    const blank = '___________________________';
+    const parts = String(c.alumno || '').trim().split(/\s+/).filter(Boolean);
+    const cognome = dom.cognome || (parts.length > 1 ? parts.slice(-1).join(' ') : parts[0] || blank);
+    const nome = dom.nome || (parts.length > 1 ? parts.slice(0, -1).join(' ') : blank);
+    const sessoM = dom.sesso === 'M' ? '[X]' : '[ ]';
+    const sessoF = dom.sesso === 'F' ? '[X]' : '[ ]';
+    const fotoSi = dom.domandaId ? (dom.fotoConsent ? '[X]' : '[ ]') : '[ ]';
+    const fotoNo = dom.domandaId ? (!dom.fotoConsent ? '[X]' : '[ ]') : '[ ]';
+    const resFull = dom.resVia ? `${dom.resVia}${dom.resComune ? ` — ${dom.resComune}` : ''}` : blank;
+    const fechaTxt = ev?.fecha || '_____ / _____ / 2026';
+
+    const docHtml = `
+      <div class="dom-paper">
+        <div class="dom-hdr">
+          <h4>${esc(asd.name)}</h4>
+          <div class="dom-red">${esc(String(asd.fullName || '').toUpperCase())}</div>
+          <div class="dom-sub">Sede Legale: ${esc(asd.address)} | C.F. ${esc(asd.cf)}</div>
+          <div class="dom-sub">Affiliata UISP n. ${esc(asd.uispCode)} | Iscritta al RASD n. ${esc(asd.rasdId)} | E-mail: ${esc(asd.email)}</div>
+        </div>
+        <div class="dom-title">DOMANDA DI AMMISSIONE A SOCIO E TESSERAMENTO UISP</div>
+        <div class="dom-season">STAGIONE SPORTIVA 2026 / 2027 ${dom.domandaId ? `· Rif. ${esc(dom.domandaId)}` : ''}</div>
+
+        <div class="dom-sec">1. DATI ANAGRAFICI DEL RICHIEDENTE (ALLIEVO / ATLETA)</div>
+        <div class="dom-grid">
+          <div class="dom-row">
+            <span><b>Cognome:</b> ${esc(cognome)}</span>
+            <span><b>Nome:</b> ${esc(nome)}</span>
+            <span style="flex:0 0 110px;"><b>Sesso:</b> ${sessoM} M &nbsp; ${sessoF} F</span>
+          </div>
+          <div class="dom-row">
+            <span><b>Codice Fiscale:</b> ${esc(dom.codiceFiscale || blank)}</span>
+            <span><b>Disciplina:</b> Taekwon-Do ITFU (UISP cod. 19Q)</span>
+          </div>
+          <div class="dom-row">
+            <span><b>Nato/a a:</b> ${esc(dom.luogoNascita || blank)}</span>
+            <span style="flex:0 0 80px;"><b>Prov:</b> ${esc(dom.provNascita || '____')}</span>
+            <span><b>Data di Nascita:</b> ${esc(dom.dataNascita || '__/__/____')}</span>
+          </div>
+          <div class="dom-row">
+            <span><b>Residenza:</b> ${esc(resFull)}</span>
+            <span style="flex:0 0 85px;"><b>CAP:</b> ${esc(dom.resCap || '_____')}</span>
+            <span style="flex:0 0 70px;"><b>Prov:</b> ${esc(dom.resProv || '___')}</span>
+          </div>
+          <div class="dom-row">
+            <span><b>Cellulare:</b> ${esc(dom.cellulare || blank)}</span>
+            <span><b>E-mail:</b> ${esc(dom.email || blank)}</span>
+          </div>
+          <div class="dom-row">
+            <span><b>Contatto Emergenza:</b> ${esc(dom.contattoEmergenza || blank)}</span>
+            <span><b>Certificato Medico:</b> ${esc(dom.certTipo || 'Non agonistico')}${dom.certScadenza ? ` (scad. ${esc(dom.certScadenza)})` : ''}</span>
+          </div>
+          ${dom.giaUisp ? `<div class="dom-row"><span style="color:#991b1b;"><b>⚠️ Tessera UISP 2026/2027 esistente segnalata:</b> ${esc(dom.uispDettaglio || '')}</span></div>` : ''}
+        </div>
+
+        <div class="dom-sec">2. DA COMPILARE SE IL RICHIEDENTE È MINORENNE (GENITORE O TUTORE LEGALE)</div>
+        <div class="dom-grid">
+          <div class="dom-row">
+            <span><b>Genitore / Tutore:</b> ${esc(dom.genNome || blank)}</span>
+            <span style="flex:0 0 140px;"><b>Parentela:</b> ${esc(dom.genParentela || '__________')}</span>
+          </div>
+          <div class="dom-row">
+            <span><b>Codice Fiscale Genitore:</b> ${esc(dom.genCf || blank)}</span>
+            <span><b>Cellulare / E-mail:</b> ${esc(dom.genCell || blank)}${dom.genEmail ? ` · ${esc(dom.genEmail)}` : ''}</span>
+          </div>
+        </div>
+
+        <div class="dom-sec">3. DOMANDA DI AMMISSIONE AL CONSIGLIO DIRETTIVO E DICHIARAZIONI</div>
+        <div class="dom-legal">
+          Il/La sottoscritto/a chiede formalmente al Consiglio Direttivo l'ammissione quale <b>SOCIO di ${esc(asd.name)}</b> (per sé ovvero quale esercente la responsabilità genitoriale sul minore indicato, anche in accordo con l'altro genitore ex art. 316 c.c.) e il contestuale tesseramento all'EPS <b>UISP (disciplina Taekwondo – cod. 19Q)</b> per la stagione sportiva 2026/2027, ai fini della copertura assicurativa sportiva e della partecipazione all'esame (${esc(fechaTxt)}) e alle attività istituzionali. Dichiara di:<br>
+          <b>(a)</b> conoscere e accettare lo Statuto, i regolamenti interni, le norme UISP nonché il Modello Organizzativo e di Controllo (MOC) e il Codice di Condotta Safeguarding (D.Lgs. 39/2021) adottati dall'associazione;<br>
+          <b>(b)</b> essere consapevole che l'adesione associativa è disciplinata dallo Statuto (a tempo indeterminato, senza temporaneità) e <b>NON comporta alcun abbonamento mensile né obbligo di frequenza ai corsi ordinari</b>;<br>
+          <b>(c)</b> consegnare copia del certificato medico di idoneità sportiva in corso di validità (salvo esenzione 0–6 anni ex D.M. 28/02/2018) prima dello svolgimento dell'esame, consapevole che in difetto non è consentita la partecipazione né opera la copertura UISP.
+        </div>
+
+        <div class="dom-sec">4. INFORMATIVA PRIVACY (ART. 13 &amp; ART. 9 GDPR) E LIBERATORIA IMMAGINI</div>
+        <div class="dom-legal" style="font-size:9.5px;">
+          Titolare: ${esc(asd.name)}, ${esc(asd.address)}, C.F. ${esc(asd.cf)}, e-mail: ${esc(asd.email)}. Trattamento dati comuni ex art. 6.1.b/c GDPR (ammissione socio, Libro Soci, tesseramento UISP, RASD, adempimenti fiscali; conservazione 10 anni; diritti artt. 15–22 GDPR e reclamo al Garante ex art. 77).<br>
+          <b>[X] PRESA VISIONE ART. 13 E CONSENSO ESPLICITO EX ART. 9.2.A GDPR</b> per i dati relativi alla salute (patologie/allergie e idoneità medico-sportiva) esclusivamente per sicurezza in palestra, emergenze e adempimenti assicurativi UISP.<br>
+          <b>Consenso Foto / Video (facoltativo):</b> &nbsp; ${fotoSi} ACCONSENTO &nbsp;&nbsp; ${fotoNo} NON ACCONSENTO
+          ${dom.consensiAudit ? `<div class="dom-audit"><b>Audit invio web:</b> ${esc(dom.domandaId)} · ${esc(dom.timestamp || '')} · ${esc(dom.consensiAudit)}</div>` : ''}
+        </div>
+
+        <div class="dom-sign">
+          <span>Arezzo, lì _____ / _____ / 2026</span>
+          <span><b>Firma Richiedente (o Genitore/Tutore):</b> ______________________________</span>
+        </div>
+
+        <div class="dom-cd">
+          <b>SPAZIO RISERVATO AL CONSIGLIO DIRETTIVO DI ${esc(asd.name)}</b><br>
+          La presente domanda di ammissione a socio è stata: &nbsp; [ ] ACCOLTA nella seduta del Consiglio Direttivo del _____ / _____ / 2026<br>
+          N° Libro Soci: <b>SOC-________</b> &nbsp;&nbsp;&nbsp; N° Tessera UISP: <b>____________________</b> &nbsp;&nbsp;&nbsp; Firma Presidente o Consigliere delegato: <b>______________________</b>
+        </div>
+      </div>
+    `;
+
+    const modalHtml = `
+      <div class="form-stack">
+        <div class="print-preview-scroll">${docHtml}</div>
+        <button type="button" id="ex-print-dom-btn" class="btn btn-primary btn-lg">🖨️ Imprimir / Guardar PDF</button>
+      </div>
+    `;
+
+    ctx.openModal(`🖨️ Domanda — ${esc(c.alumno)}`, modalHtml, (modalEl) => {
+      modalEl.querySelector('#ex-print-dom-btn')?.addEventListener('click', () => {
+        playTap();
+        const root = document.getElementById('print-sheet-root');
+        if (root) root.innerHTML = docHtml;
+        window.print();
+      });
+    });
+  }
+
+  function openPrintableMesa() {
+    const ev = data?.evento || {};
+    const cands = [...(data?.candidatos || [])].sort((a, b) => {
+      const ga = String(a.grupo || '').localeCompare(String(b.grupo || ''));
+      return ga !== 0 ? ga : String(a.alumno || '').localeCompare(String(b.alumno || ''));
+    });
+    const isAsd = isFeatureEnabled('asdCompliance');
+    const instructorName = getProfile().displayName || 'Instructor ITFU';
+
+    const rowsHtml = cands.length
+      ? cands
+          .map((c, idx) => {
+            const reqText = isAsd
+              ? `${c.asd?.status === 'ok' ? 'ASD OK' : 'ASD Pend.'} · ${c.certOk ? 'Cert. OK' : 'Sin Cert.'} · ${c.passaportoStu || '—'}`
+              : `${c.aptoMedico === 'OK' || c.certOk ? 'Apto OK' : 'Falta Apto'} · ${c.libretaEstado || 'Falta traer'}${c.cuotaEstado ? ` · ${c.cuotaEstado}` : ''}`;
+            const resText = c.aprobado === 'SÍ' ? 'APROBADO' : c.aprobado === 'NO' ? 'NO APROB.' : '[ ] AP  [ ] NO';
+            return `
+              <tr>
+                <td>${idx + 1}</td>
+                <td><b>${esc(c.alumno)}</b><br><span class="mesa-sub">${esc(c.grupo || c.sede || '—')}</span></td>
+                <td>${esc(c.gradoActual)} → <b>${esc(c.gradoAspira)}</b></td>
+                <td style="text-align:center;">${c.clases !== undefined && c.clases !== null ? Number(c.clases) : '—'}</td>
+                <td>${esc(reqText)}</td>
+                <td style="text-align:center;">${c.pagado === 'SÍ' ? 'Pagado' : 'Pend.'}</td>
+                <td style="text-align:center;">${resText}</td>
+                <td>${esc(c.notas || '')}</td>
+              </tr>
+            `;
+          })
+          .join('')
+      : `<tr><td colspan="8" style="text-align:center;padding:12px;">Sin candidatos inscriptos.</td></tr>`;
+
+    const mesaHtml = `
+      <div class="mesa-paper">
+        <div class="mesa-hdr">
+          <div>
+            <strong>CHUL HAK SAN · TAEKWON-DO ITFU</strong>
+            <h2>${esc(ev.evento || tr('Planilla de Mesa de Examen', 'Lista Tavolo Esame'))}</h2>
+          </div>
+          <div class="mesa-meta">
+            <div><b>${tr('Fecha', 'Data')}:</b> ${esc(ev.fecha || '—')}</div>
+            <div><b>${tr('Sede', 'Sede')}:</b> ${esc(ev.sede || '—')}</div>
+            <div><b>Instructor:</b> ${esc(instructorName)} · <b>Postulantes:</b> ${cands.length}</div>
+          </div>
+        </div>
+        <table class="mesa-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>${tr('Alumno / Grupo', 'Allievo / Gruppo')}</th>
+              <th>${tr('Graduación', 'Grado')}</th>
+              <th>${tr('Clases', 'Lez.')}</th>
+              <th>${isAsd ? 'ASD · Cert. · Passaporto' : 'Apto · Libreta · Cuota'}</th>
+              <th>${tr('Pago', 'Pag.')}</th>
+              <th>${tr('Resultado', 'Esito')}</th>
+              <th>${tr('Observaciones', 'Note')}</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="mesa-signs">
+          <span><b>Examinador / Mesa Examinadora:</b> _____________________________</span>
+          <span><b>Instructor a cargo:</b> _____________________________</span>
+        </div>
+      </div>
+    `;
+
+    const modalHtml = `
+      <div class="form-stack">
+        <div class="print-preview-scroll">${mesaHtml}</div>
+        <button type="button" id="ex-print-mesa-btn" class="btn btn-primary btn-lg">🖨️ ${tr('Imprimir / Guardar PDF', 'Stampa / Salva PDF')}</button>
+      </div>
+    `;
+
+    ctx.openModal(`🖨️ ${tr('Planilla de Mesa de Examen', 'Lista Tavolo Esame')}`, modalHtml, (modalEl) => {
+      modalEl.querySelector('#ex-print-mesa-btn')?.addEventListener('click', () => {
+        playTap();
+        const root = document.getElementById('print-sheet-root');
+        if (root) root.innerHTML = mesaHtml;
+        window.print();
+      });
+    });
   }
 
   render();
