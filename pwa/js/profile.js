@@ -35,6 +35,7 @@ export const DEFAULT_AREZZO_PROFILE = {
     instructorInviteLink: false,
     studentPublicLinks: true,
     bulkImportStudents: false,
+    catalogAr: false,
     catalogLocalEur: false,
     feedbackInbox: false,
     canManageFeedback: false,

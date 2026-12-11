@@ -166,3 +166,50 @@ export async function handleBridgeDeleteTestEvent(db, payload) {
   await db.prepare('DELETE FROM network_events WHERE id = ?').bind(id).run();
   return { ok: true, data: { deleted: id } };
 }
+
+const BACKUP_EXCLUDED_TABLES = new Set(['sessions', 'idempotency_keys', 'd1_migrations']);
+
+/**
+ * Exporta todas las tablas de negocio de D1 para respaldo semanal, excluyendo sesiones e idempotencia.
+ */
+export async function handleBridgeExportBackup(db) {
+  let schemaVersion = 'unknown';
+  try {
+    const migRow = await db.prepare('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1').first();
+    if (migRow?.name) {
+      schemaVersion = String(migRow.name);
+    }
+  } catch (_) {
+    schemaVersion = 'unknown';
+  }
+
+  const tablesMeta = await db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name ASC"
+    )
+    .all();
+
+  const tableCounts = {};
+  const tables = {};
+
+  for (const row of tablesMeta?.results || []) {
+    const name = String(row?.name || '').trim();
+    if (!name || BACKUP_EXCLUDED_TABLES.has(name) || !/^[A-Za-z0-9_]+$/.test(name)) {
+      continue;
+    }
+    const res = await db.prepare(`SELECT * FROM "${name}"`).all();
+    const rows = Array.isArray(res?.results) ? res.results : [];
+    tableCounts[name] = rows.length;
+    tables[name] = rows;
+  }
+
+  return {
+    ok: true,
+    data: {
+      exportedAt: new Date().toISOString(),
+      schemaVersion,
+      tableCounts,
+      tables
+    }
+  };
+}

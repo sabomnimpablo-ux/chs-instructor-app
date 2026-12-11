@@ -6,11 +6,20 @@ desktop.ini
 # Secretos y entorno local
 .env
 .env.*
+.dev.vars
+**/.dev.vars
+*credentials*.json
+*secret*.json
+*.pem
+*.key
 
 # Logs, temporales y capturas QA locales
 *.log
 .tmp/
 qa_*.png
+backups/
+*.bak
+*.backup
 .wrangler/
 worker/.wrangler/
 worker/.dev.vars

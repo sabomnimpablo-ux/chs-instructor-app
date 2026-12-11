@@ -144,7 +144,7 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, scriptJs = '', kicker = 'CHUL HAK SAN · ITFU ARGENTINA' }) {
+function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, scriptJs = '', kicker = 'CHUL HAK SAN · ITFU ARGENTINA', wizardSteps = 0 }) {
   const saludoFooter = 'Dojang Chul Hak San · Taekwon-Do ITFU';
   return `<!DOCTYPE html>
 <html lang="es-AR">
@@ -354,6 +354,105 @@ function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, 
       border: 2px solid var(--gold);
     }
     .bday-name { font-size: 1.7rem; font-weight: 900; color: #FDE68A; margin: 10px 0; }
+    .topbar-wiz { padding: 14px 16px; }
+    .wiz-pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 800;
+      background: #18181B;
+      color: #FDE68A;
+      border: 1px solid #334155;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    .wiz-track {
+      max-width: 560px;
+      margin: 12px auto 0;
+      height: 6px;
+      background: #27272A;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .wiz-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 220ms ease;
+    }
+    .wiz-step { display: none; flex-direction: column; gap: 12px; }
+    .wiz-step.active { display: flex; }
+    .wiz-head h2 { margin: 0; font-size: 1.06rem; font-weight: 800; color: var(--ink); }
+    .wiz-head p { margin: 3px 0 0; font-size: 0.86rem; color: var(--muted); }
+    .chip-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .chip-btn {
+      min-height: 48px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid #CBD5E1;
+      background: #FFFFFF;
+      color: var(--ink-2);
+      font-size: 0.86rem;
+      font-weight: 700;
+      line-height: 1.25;
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 140ms ease;
+    }
+    .chip-btn.active {
+      border-color: var(--accent);
+      background: #FFF1F2;
+      color: #991B1B;
+      box-shadow: inset 0 0 0 1px var(--accent);
+    }
+    .turno-list { display: flex; flex-direction: column; gap: 8px; }
+    .turno-card {
+      width: 100%;
+      min-height: 54px;
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid #CBD5E1;
+      background: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 140ms ease;
+    }
+    .turno-card.active {
+      border-color: var(--accent);
+      background: #FFF1F2;
+      box-shadow: inset 0 0 0 1px var(--accent);
+    }
+    .turno-title { font-size: 0.92rem; font-weight: 800; color: var(--ink); }
+    .turno-sub { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
+    .turno-dot {
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      border: 2px solid #CBD5E1;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .turno-card.active .turno-dot { border-color: var(--accent); }
+    .turno-card.active .turno-dot::after {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--accent);
+    }
+    .wiz-nav { display: flex; gap: 10px; padding-top: 6px; }
+    .wiz-prev { flex: 0 0 38%; }
+    .wiz-next { flex: 1; }
+    .field-invalid { border-color: #DC2626 !important; box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.18); }
     footer {
       text-align: center;
       color: var(--muted);
@@ -363,7 +462,26 @@ function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, 
   </style>
 </head>
 <body>
-  <header class="topbar">
+  ${
+    wizardSteps > 0
+      ? `<header class="topbar topbar-wiz">
+    <div class="topbar-inner">
+      <img class="crest" src="${CREST_URL}" alt="Escudo CHS" onerror="this.style.display='none'">
+      <div class="topbar-meta">
+        <div class="topbar-kicker">${escHtml(kicker)}</div>
+        <h1 class="topbar-title">${escHtml(title)}</h1>
+        <div class="hint" style="color:#CBD5E1;margin-top:2px;">${escHtml(badge ? `${badge} · ${instructorName}` : instructorName)}</div>
+      </div>
+      <span id="wiz-step-badge" class="wiz-pill">Paso 1 de ${wizardSteps}</span>
+    </div>
+    <div class="wiz-track">
+      <div id="wiz-progress-fill" class="wiz-fill" style="width:${Math.round(100 / wizardSteps)}%;"></div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    ${bodyHtml}`
+      : `<header class="topbar">
     <div class="topbar-inner">
       <img class="crest" src="${CREST_URL}" alt="Escudo CHS" onerror="this.style.display='none'">
       <div class="topbar-meta">
@@ -381,7 +499,8 @@ function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, 
       <p>${escHtml(subtitle)}</p>
     </div>
 
-    ${bodyHtml}
+    ${bodyHtml}`
+  }
 
     <footer>${escHtml(saludoFooter)} · ${escHtml(instructorName)}</footer>
   </main>
@@ -390,7 +509,8 @@ function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, 
 </html>`;
 }
 
-function ajaxFormScript(formId, validateFnName = '') {
+function ajaxFormScript(formId, validateFnName = '', usted = false) {
+  const errConn = usted ? 'Error de conexión. Intente nuevamente.' : 'Error de conexión. Intentá nuevamente.';
   return `
     (function () {
       var form = document.getElementById('${formId}');
@@ -417,13 +537,19 @@ function ajaxFormScript(formId, validateFnName = '') {
           var json = await res.json();
           if (!res.ok || !json.ok) {
             box.innerHTML = '<div class="alert alert-err">' + (json.error || 'No se pudo enviar el formulario.') + '</div>';
+            window.scrollTo({ top: 0, behavior: 'smooth' });
           } else {
             form.style.display = 'none';
+            var pill = document.getElementById('wiz-step-badge');
+            if (pill) pill.textContent = 'Listo';
+            var fill = document.getElementById('wiz-progress-fill');
+            if (fill) fill.style.width = '100%';
             box.innerHTML = '<div class="card"><div class="alert alert-ok" style="margin-bottom:12px;">' + json.message + '</div>' +
               '<button type="button" class="btn btn-outline" onclick="window.location.reload()">Cargar otro registro</button></div>';
+            window.scrollTo({ top: 0, behavior: 'smooth' });
           }
         } catch (err) {
-          box.innerHTML = '<div class="alert alert-err">Error de conexión. Intentá nuevamente.</div>';
+          box.innerHTML = '<div class="alert alert-err">${errConn}</div>';
         } finally {
           if (submitBtn) submitBtn.disabled = false;
         }
@@ -444,6 +570,184 @@ function renderGroupOptions(groups) {
     .join('');
 }
 
+function renderTurnoCards(groups, inputName = 'grupoSel') {
+  const items = groups.length
+    ? groups.map((g) => ({
+        val: `${g.sede}|||${g.id}|||${g.label}`,
+        title: g.label,
+        sub: [g.sede, g.schedule_time && !String(g.label || '').includes(g.schedule_time) ? g.schedule_time : ''].filter(Boolean).join(' · ')
+      }))
+    : [{ val: 'Sede Principal|||default|||Turno Único', title: 'Turno Único', sub: 'Sede Principal' }];
+  const firstVal = items[0].val;
+  return `
+    <input type="hidden" name="${escHtml(inputName)}" value="${escHtml(firstVal)}">
+    <div class="turno-list">
+      ${items
+        .map(
+          (item, idx) => `
+            <button type="button" class="turno-card${idx === 0 ? ' active' : ''}" data-turno-target="${escHtml(inputName)}" data-turno-val="${escHtml(item.val)}">
+              <div>
+                <div class="turno-title">${escHtml(item.title)}</div>
+                ${item.sub ? `<div class="turno-sub">${escHtml(item.sub)}</div>` : ''}
+              </div>
+              <span class="turno-dot" aria-hidden="true"></span>
+            </button>
+          `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+function wizardFormScript(formId, totalSteps, usted) {
+  const msgRequired = usted
+    ? 'Complete los campos obligatorios marcados con * para continuar.'
+    : 'Completá los campos obligatorios marcados con * para continuar.';
+  const msgEmail = usted ? 'Ingrese un correo electrónico válido.' : 'Ingresá un correo electrónico válido.';
+  return `
+    (function () {
+      var form = document.getElementById('${formId}');
+      if (!form) return;
+      var total = ${Number(totalSteps) || 1};
+      var current = 1;
+      var errBox = document.getElementById('wiz-inline-err');
+      var pill = document.getElementById('wiz-step-badge');
+      var fill = document.getElementById('wiz-progress-fill');
+
+      function clearErrors() {
+        if (errBox) errBox.innerHTML = '';
+        form.querySelectorAll('.field-invalid').forEach(function (el) {
+          el.classList.remove('field-invalid');
+        });
+      }
+
+      form.addEventListener('input', function (e) {
+        var target = e.target;
+        if (!target) return;
+        target.classList.remove('field-invalid');
+        var row = target.closest('.check-row');
+        if (row) row.classList.remove('field-invalid');
+        if (errBox) errBox.innerHTML = '';
+      });
+
+      form.addEventListener('change', function (e) {
+        var target = e.target;
+        if (!target) return;
+        target.classList.remove('field-invalid');
+        var row = target.closest('.check-row');
+        if (row) row.classList.remove('field-invalid');
+        if (errBox) errBox.innerHTML = '';
+      });
+
+      form.querySelectorAll('.chip-btn[data-chip-target]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var targetName = btn.getAttribute('data-chip-target');
+          var val = btn.getAttribute('data-chip-val');
+          var input = form.querySelector('input[name="' + targetName + '"]');
+          if (input) {
+            input.value = val;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          form.querySelectorAll('.chip-btn[data-chip-target="' + targetName + '"]').forEach(function (other) {
+            other.classList.toggle('active', other === btn);
+          });
+        });
+      });
+
+      form.querySelectorAll('.turno-card[data-turno-target]').forEach(function (card) {
+        card.addEventListener('click', function () {
+          var targetName = card.getAttribute('data-turno-target');
+          var val = card.getAttribute('data-turno-val');
+          var input = form.querySelector('input[name="' + targetName + '"]');
+          if (input) input.value = val;
+          form.querySelectorAll('.turno-card[data-turno-target="' + targetName + '"]').forEach(function (other) {
+            other.classList.toggle('active', other === card);
+          });
+        });
+      });
+
+      function showStep(stepNum, skipScroll) {
+        current = Math.max(1, Math.min(total, stepNum));
+        form.querySelectorAll('.wiz-step[data-step]').forEach(function (stepEl) {
+          var n = Number(stepEl.getAttribute('data-step'));
+          stepEl.classList.toggle('active', n === current);
+        });
+        if (pill) pill.textContent = 'Paso ' + current + ' de ' + total;
+        if (fill) fill.style.width = Math.round((current / total) * 100) + '%';
+        clearErrors();
+        if (!skipScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+
+      function validateStep(stepNum) {
+        clearErrors();
+        var stepEl = form.querySelector('.wiz-step[data-step="' + stepNum + '"]');
+        if (!stepEl) return true;
+        var invalidEls = [];
+        var customMsg = '';
+        stepEl.querySelectorAll('[required]').forEach(function (el) {
+          var minorBox = el.closest('#minor-section');
+          if (minorBox && !minorBox.classList.contains('open')) return;
+          if (el.type === 'checkbox') {
+            if (!el.checked) {
+              invalidEls.push({ focusEl: el, markEl: el.closest('.check-row') || el });
+            }
+            return;
+          }
+          var val = String(el.value || '').trim();
+          if (!val) {
+            invalidEls.push({ focusEl: el, markEl: el });
+            return;
+          }
+          if (el.type === 'email' && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(val)) {
+            invalidEls.push({ focusEl: el, markEl: el });
+            if (!customMsg) customMsg = '${msgEmail}';
+          }
+        });
+        if (invalidEls.length > 0) {
+          invalidEls.forEach(function (item) {
+            item.markEl.classList.add('field-invalid');
+          });
+          if (errBox) {
+            errBox.innerHTML = '<div class="alert alert-err">' + (customMsg || '${msgRequired}') + '</div>';
+          }
+          try {
+            invalidEls[0].focusEl.focus();
+          } catch (_) {}
+          return false;
+        }
+        return true;
+      }
+
+      form.querySelectorAll('[data-wiz-next]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (validateStep(current)) showStep(current + 1, false);
+        });
+      });
+
+      form.querySelectorAll('[data-wiz-prev]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          showStep(current - 1, false);
+        });
+      });
+
+      window.__chsValidateWizard = function () {
+        for (var s = 1; s <= total; s++) {
+          if (!validateStep(s)) {
+            if (s !== current) {
+              showStep(s, false);
+              validateStep(s);
+            }
+            return false;
+          }
+        }
+        return true;
+      };
+
+      showStep(1, true);
+    })();
+  `;
+}
+
 function renderInscripcionPage(user, groups) {
   const usted = user.formal_address === 'usted';
   const isEs = user.currency === 'EUR';
@@ -453,118 +757,147 @@ function renderInscripcionPage(user, groups) {
   const gradeOptions = GUP_GRADES.map((g) => `<option value="${escHtml(g)}">${escHtml(g)}</option>`).join('');
   const bodyHtml = `
     <div id="form-result"></div>
-    <form id="chs-inscripcion-form" class="card form-stack">
-      <div class="field">
-        <label for="f-name">Apellido y Nombre completo *</label>
-        <input id="f-name" name="cognomeNome" type="text" required placeholder="Ej. Gómez Lucía">
-      </div>
+    <form id="chs-inscripcion-form" class="card form-stack" novalidate>
+      <div id="wiz-inline-err"></div>
 
-      <div class="grid-2">
-        <div class="field">
-          <label for="f-dob">Fecha de nacimiento *</label>
-          <input id="f-dob" name="dataDiNascita" type="text" required placeholder="dd/mm/aaaa">
+      <section class="wiz-step active" data-step="1">
+        <div class="wiz-head">
+          <h2>Paso 1: Datos del alumno</h2>
+          <p>${usted ? 'Identificación básica para su legajo en el Dojang.' : 'Identificación básica para el legajo en el Dojang.'}</p>
         </div>
-        <div class="field">
-          <label for="f-dni">${isEs ? 'DNI / NIE / Pasaporte *' : 'DNI *'}</label>
-          <input id="f-dni" name="dni" type="text" required placeholder="${isEs ? 'Ej. 12345678A o X1234567B' : 'Sin puntos'}">
-        </div>
-      </div>
 
-      <div class="field">
-        <label for="f-minor">¿El alumno es menor de 18 años? *</label>
-        <select id="f-minor" name="esMenor">
-          <option value="No">No (Mayor de edad)</option>
-          <option value="Sí">Sí (Menor de 18 años)</option>
-        </select>
-      </div>
+        <div class="field">
+          <label for="f-name">Apellido y Nombre completo *</label>
+          <input id="f-name" name="cognomeNome" type="text" required placeholder="Ej. Gómez Lucía">
+        </div>
 
-      <div id="minor-section" class="minor-box">
-        <p class="minor-title">Datos obligatorios para menores de edad</p>
-        <div class="field">
-          <label for="f-tutor">Madre / Padre / Tutor responsable *</label>
-          <input id="f-tutor" name="tutor" type="text" placeholder="Nombre y apellido del adulto">
+        <div class="grid-2">
+          <div class="field">
+            <label for="f-dob">Fecha de nacimiento *</label>
+            <input id="f-dob" name="dataDiNascita" type="text" required placeholder="dd/mm/aaaa">
+          </div>
+          <div class="field">
+            <label for="f-dni">${isEs ? 'DNI / NIE / Pasaporte *' : 'DNI *'}</label>
+            <input id="f-dni" name="dni" type="text" required placeholder="${isEs ? 'Ej. 12345678A o X1234567B' : 'Sin puntos'}">
+          </div>
         </div>
-        <div class="field">
-          <label for="f-tutor-tel">Teléfono del Tutor *</label>
-          <input id="f-tutor-tel" name="tutorTelefono" type="tel" placeholder="${escHtml(telPlaceholder)}">
-        </div>
-        <div class="field">
-          <label for="f-retiro">${isEs ? 'Personas autorizadas a recogerlo del Dojang *' : 'Personas autorizadas a retirarlo del Dojang *'}</label>
-          <textarea id="f-retiro" name="retiroAutorizados" placeholder="${isEs ? 'Indicar Nombre completo, vínculo y DNI/NIE/teléfono de cada persona autorizada' : 'Indicar Nombre completo, vínculo y DNI/teléfono de cada persona autorizada'}"></textarea>
-        </div>
-      </div>
 
-      <div class="grid-2">
         <div class="field">
-          <label for="f-tel">Teléfono / WhatsApp *</label>
-          <input id="f-tel" name="cellulare" type="tel" required placeholder="${escHtml(telPlaceholder)}">
+          <label>¿El alumno es menor de 18 años? *</label>
+          <input id="f-minor" name="esMenor" type="hidden" value="No">
+          <div class="chip-grid">
+            <button type="button" class="chip-btn active" data-chip-target="esMenor" data-chip-val="No">No (Mayor de edad)</button>
+            <button type="button" class="chip-btn" data-chip-target="esMenor" data-chip-val="Sí">Sí (Menor de 18 años)</button>
+          </div>
         </div>
-        <div class="field">
-          <label for="f-email">Correo electrónico *</label>
-          <input id="f-email" name="email" type="email" required placeholder="correo@ejemplo.com">
-        </div>
-      </div>
 
-      <div class="field">
-        <label for="f-dir">${isEs ? 'Dirección y Código Postal *' : 'Dirección / Domicilio *'}</label>
-        <input id="f-dir" name="direccion" type="text" required placeholder="${isEs ? 'Calle, número, piso, Código Postal, ciudad' : 'Calle, número, localidad'}">
-      </div>
+        <div id="minor-section" class="minor-box">
+          <p class="minor-title">Datos obligatorios para menores de edad</p>
+          <div class="field">
+            <label for="f-tutor">Madre / Padre / Tutor responsable *</label>
+            <input id="f-tutor" name="tutor" type="text" placeholder="Nombre y apellido del adulto">
+          </div>
+          <div class="field">
+            <label for="f-tutor-tel">Teléfono del Tutor *</label>
+            <input id="f-tutor-tel" name="tutorTelefono" type="tel" placeholder="${escHtml(telPlaceholder)}">
+          </div>
+          <div class="field">
+            <label for="f-retiro">${isEs ? 'Personas autorizadas a recogerlo del Dojang *' : 'Personas autorizadas a retirarlo del Dojang *'}</label>
+            <textarea id="f-retiro" name="retiroAutorizados" placeholder="${isEs ? 'Indicar Nombre completo, vínculo y DNI/NIE/teléfono de cada persona autorizada' : 'Indicar Nombre completo, vínculo y DNI/teléfono de cada persona autorizada'}"></textarea>
+          </div>
+        </div>
 
-      <div class="grid-2">
-        <div class="field">
-          <label for="f-emerg">Contacto de emergencia *</label>
-          <input id="f-emerg" name="contactoEmergencia" type="text" required placeholder="Nombre y teléfono">
+        <div class="wiz-nav">
+          <button type="button" class="btn btn-primary wiz-next" data-wiz-next>Siguiente →</button>
         </div>
-        <div class="field">
-          <label for="f-obra">${isEs ? 'Seguridad Social / Seguro médico / Mutua' : 'Obra Social / Cobertura médica'}</label>
-          <input id="f-obra" name="obraSocial" type="text" placeholder="${isEs ? 'Ej. Seguridad Social, Sanitas, Adeslas, Seguro deportivo' : 'Ej. OSEP, OSDE, Particular'}">
-        </div>
-      </div>
+      </section>
 
-      <div class="grid-2">
-        <div class="field">
-          <label for="f-grupo">Sede y Turno *</label>
-          <select id="f-grupo" name="grupoSel">
-            ${renderGroupOptions(groups)}
-          </select>
+      <section class="wiz-step" data-step="2">
+        <div class="wiz-head">
+          <h2>Paso 2: Contacto y emergencia</h2>
+          <p>Medios de aviso ante cambios de horario o emergencias.</p>
         </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="f-tel">Teléfono / WhatsApp *</label>
+            <input id="f-tel" name="cellulare" type="tel" required placeholder="${escHtml(telPlaceholder)}">
+          </div>
+          <div class="field">
+            <label for="f-email">Correo electrónico *</label>
+            <input id="f-email" name="email" type="email" required placeholder="correo@ejemplo.com">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-dir">${isEs ? 'Dirección y Código Postal *' : 'Dirección / Domicilio *'}</label>
+          <input id="f-dir" name="direccion" type="text" required placeholder="${isEs ? 'Calle, número, piso, Código Postal, ciudad' : 'Calle, número, localidad'}">
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="f-emerg">Contacto de emergencia *</label>
+            <input id="f-emerg" name="contactoEmergencia" type="text" required placeholder="Nombre y teléfono">
+          </div>
+          <div class="field">
+            <label for="f-obra">${isEs ? 'Seguridad Social / Seguro médico / Mutua' : 'Obra Social / Cobertura médica'}</label>
+            <input id="f-obra" name="obraSocial" type="text" placeholder="${isEs ? 'Ej. Seguridad Social, Sanitas, Adeslas, Seguro deportivo' : 'Ej. OSEP, OSDE, Particular'}">
+          </div>
+        </div>
+
+        <div class="wiz-nav">
+          <button type="button" class="btn btn-outline wiz-prev" data-wiz-prev>Anterior</button>
+          <button type="button" class="btn btn-primary wiz-next" data-wiz-next>Siguiente →</button>
+        </div>
+      </section>
+
+      <section class="wiz-step" data-step="3">
+        <div class="wiz-head">
+          <h2>Paso 3: Turno y confirmación</h2>
+          <p>${usted ? 'Seleccione sede, horario y confirme los datos de la ficha.' : 'Elegí sede, horario y confirmá los datos de la ficha.'}</p>
+        </div>
+
+        <div class="field">
+          <label>Sede y Turno *</label>
+          ${renderTurnoCards(groups, 'grupoSel')}
+        </div>
+
         <div class="field">
           <label for="f-grado">Grado / Cinturón actual</label>
           <select id="f-grado" name="grado">
             ${gradeOptions}
           </select>
         </div>
-      </div>
 
-      <div class="field">
-        <label for="f-salud">${isEs ? 'Observaciones médicas / Alergias / Lesiones' : 'Observaciones médicas / Alergias / Retiro'}</label>
-        <textarea id="f-salud" name="saluteNoteMediche" placeholder="Alergias, asma, medicación o aclaraciones importantes"></textarea>
-      </div>
+        <div class="field">
+          <label for="f-salud">${isEs ? 'Observaciones médicas / Alergias / Lesiones' : 'Observaciones médicas / Alergias / Retiro'}</label>
+          <textarea id="f-salud" name="saluteNoteMediche" placeholder="Alergias, asma, medicación o aclaraciones importantes"></textarea>
+        </div>
 
-      ${
-        isEs
-          ? `<div class="alert alert-ok" style="background:#F8FAFC;border-color:#CBD5E1;color:#334155;font-size:0.82rem;line-height:1.45;font-weight:500;">
-               <strong>Protección de Datos (RGPD):</strong><br>${escHtml(legalNotice)}
-             </div>
-             <label class="check-row">
-               <input type="checkbox" name="rgpdAceptado" value="Sí" required>
-               <span>He leído y acepto la política de privacidad (RGPD) y confirmo que los datos aportados son reales. *</span>
-             </label>
-             <label class="check-row">
-               <input type="checkbox" name="autorizaImagen" value="Sí">
-               <span>Autorizo el uso de fotografías o vídeos realizados durante clases, exámenes y eventos deportivos del Dojang con fines informativos de la escuela (opcional).</span>
-             </label>`
-          : `<label class="check-row">
-               <input type="checkbox" name="acepta" required>
-               <span>${
-                 usted
-                   ? 'Confirmo que los datos informados son reales para la inscripción en el Dojang Chul Hak San.'
-                   : 'Confirmo que los datos informados son reales para la inscripción en el Dojang Chul Hak San.'
-               }</span>
-             </label>`
-      }
+        ${
+          isEs
+            ? `<div class="alert alert-ok" style="background:#F8FAFC;border-color:#CBD5E1;color:#334155;font-size:0.82rem;line-height:1.45;font-weight:500;">
+                 <strong>Protección de Datos (RGPD):</strong><br>${escHtml(legalNotice)}
+               </div>
+               <label class="check-row">
+                 <input type="checkbox" name="rgpdAceptado" value="Sí" required>
+                 <span>He leído y acepto la política de privacidad (RGPD) y confirmo que los datos aportados son reales. *</span>
+               </label>
+               <label class="check-row">
+                 <input type="checkbox" name="autorizaImagen" value="Sí">
+                 <span>Autorizo el uso de fotografías o vídeos realizados durante clases, exámenes y eventos deportivos del Dojang con fines informativos de la escuela (opcional).</span>
+               </label>`
+            : `<label class="check-row">
+                 <input type="checkbox" name="acepta" required>
+                 <span>Confirmo que los datos informados son reales para la inscripción en el Dojang Chul Hak San. *</span>
+               </label>`
+        }
 
-      <button id="form-submit-btn" type="submit" class="btn btn-primary">Enviar Ficha de Inscripción</button>
+        <div class="wiz-nav">
+          <button type="button" class="btn btn-outline wiz-prev" data-wiz-prev>Anterior</button>
+          <button id="form-submit-btn" type="submit" class="btn btn-primary wiz-next">Enviar Ficha de Inscripción</button>
+        </div>
+      </section>
     </form>
   `;
 
@@ -585,20 +918,22 @@ function renderInscripcionPage(user, groups) {
       if (sel) sel.addEventListener('change', syncMinor);
       syncMinor();
     })();
-    ${ajaxFormScript('chs-inscripcion-form')}
+    ${wizardFormScript('chs-inscripcion-form', 3, usted)}
+    ${ajaxFormScript('chs-inscripcion-form', '__chsValidateWizard', usted)}
   `;
 
   return renderShell({
     title: 'Inscripción al Dojang',
     subtitle: usted
-      ? 'Complete la ficha del alumno para sumarse a las clases de Taekwon-Do ITFU.'
-      : 'Completá tus datos o los del alumno para sumarte a las clases de Taekwon-Do ITFU.',
+      ? 'Complete la ficha del alumno en 3 pasos para sumarse a las clases de Taekwon-Do ITFU.'
+      : 'Completá la ficha del alumno en 3 pasos para sumarte a las clases de Taekwon-Do ITFU.',
     badge: isEs ? 'España / Europa' : 'Argentina',
     kicker: isEs ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
     instructorName: user.display_name,
     usted,
     bodyHtml,
-    scriptJs
+    scriptJs,
+    wizardSteps: 3
   });
 }
 
@@ -606,58 +941,97 @@ function renderPruebaPage(user, groups) {
   const usted = user.formal_address === 'usted';
   const isEs = user.currency === 'EUR';
   const telPlaceholder = isEs ? 'Ej. +34 612 345 678' : '+54 9 261 ...';
+  const ageOptions = [
+    { val: 'Infantil', label: 'Infantil (hasta 11 años)' },
+    { val: 'Cadete', label: 'Cadete (12 a 14 años)' },
+    { val: 'Juvenil', label: 'Juvenil (15 a 17 años)' },
+    { val: 'Adulto', label: 'Adulto (18+ años)' }
+  ];
   const bodyHtml = `
     <div id="form-result"></div>
-    <form id="chs-prueba-form" class="card form-stack">
-      <div class="field">
-        <label for="p-name">Nombre y Apellido del interesado *</label>
-        <input id="p-name" name="nomeAllievo" type="text" required placeholder="Ej. Mateo Pérez">
-      </div>
-      <div class="grid-2">
-        <div class="field">
-          <label for="p-edad">Categoría / Edad *</label>
-          <select id="p-edad" name="fasciaEta">
-            <option value="Infantil">Infantil (hasta 11 años)</option>
-            <option value="Cadete">Cadete (12 a 14 años)</option>
-            <option value="Juvenil">Juvenil (15 a 17 años)</option>
-            <option value="Adulto">Adulto (18+ años)</option>
-          </select>
+    <form id="chs-prueba-form" class="card form-stack" novalidate>
+      <div id="wiz-inline-err"></div>
+
+      <section class="wiz-step active" data-step="1">
+        <div class="wiz-head">
+          <h2>${usted ? '¿Quién asistirá a probar?' : '¿Quién viene a probar?'}</h2>
+          <p>${usted ? 'En 2 pasos rápidos coordinamos su primera clase en el Dojang.' : 'En 2 pasos rápidos coordinamos tu primera clase en el Dojang.'}</p>
         </div>
+
+        <div class="field">
+          <label for="p-name">Nombre y Apellido del interesado *</label>
+          <input id="p-name" name="nomeAllievo" type="text" required placeholder="Ej. Mateo Pérez">
+        </div>
+
+        <div class="field">
+          <label>Categoría / Edad *</label>
+          <input id="p-edad" name="fasciaEta" type="hidden" value="Infantil">
+          <div class="chip-grid">
+            ${ageOptions
+              .map(
+                (opt, idx) =>
+                  `<button type="button" class="chip-btn${idx === 0 ? ' active' : ''}" data-chip-target="fasciaEta" data-chip-val="${escHtml(opt.val)}">${escHtml(opt.label)}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+
         <div class="field">
           <label for="p-tel">Teléfono / WhatsApp *</label>
           <input id="p-tel" name="telefono" type="tel" required placeholder="${escHtml(telPlaceholder)}">
         </div>
-      </div>
-      <div class="grid-2">
-        <div class="field">
-          <label for="p-email">Correo electrónico</label>
-          <input id="p-email" name="email" type="email" placeholder="Opcional">
+
+        <div class="wiz-nav">
+          <button type="button" class="btn btn-primary wiz-next" data-wiz-next>Siguiente →</button>
         </div>
-        <div class="field">
-          <label for="p-tutor">Madre / Padre / Tutor (si es menor)</label>
-          <input id="p-tutor" name="tutor" type="text" placeholder="Nombre del adulto">
+      </section>
+
+      <section class="wiz-step" data-step="2">
+        <div class="wiz-head">
+          <h2>${usted ? 'Seleccione sede y horario' : 'Elegí sede y horario'}</h2>
+          <p>${usted ? 'Toque el turno preferido para coordinar la clase.' : 'Tocá el turno preferido para tu clase.'}</p>
         </div>
-      </div>
-      <div class="field">
-        <label for="p-grupo">Sede y Turno preferido *</label>
-        <select id="p-grupo" name="grupoSel">
-          ${renderGroupOptions(groups)}
-        </select>
-      </div>
-      <div class="field">
-        <label for="p-note">Consulta o comentario</label>
-        <textarea id="p-note" name="noteInterne" placeholder="¿Entrenó artes marciales antes? ¿Alguna consulta?"></textarea>
-      </div>
-      ${
-        isEs
-          ? `<label class="check-row">
-               <input type="checkbox" name="rgpdAceptado" value="Sí" required>
-               <span>Acepto que el Dojang utilice estos datos únicamente para coordinar la clase de prueba (RGPD). *</span>
-             </label>`
-          : ''
-      }
-      <button id="form-submit-btn" type="submit" class="btn btn-primary">Reservar Clase de Prueba</button>
+
+        <div class="field">
+          <label>Sede y Turno preferido *</label>
+          ${renderTurnoCards(groups, 'grupoSel')}
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="p-tutor">Madre / Padre / Tutor (si es menor)</label>
+            <input id="p-tutor" name="tutor" type="text" placeholder="Nombre del adulto">
+          </div>
+          <div class="field">
+            <label for="p-email">Correo electrónico</label>
+            <input id="p-email" name="email" type="email" placeholder="Opcional">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="p-note">Consulta o comentario</label>
+          <textarea id="p-note" name="noteInterne" placeholder="¿Entrenó artes marciales antes? ¿Alguna consulta?"></textarea>
+        </div>
+
+        ${
+          isEs
+            ? `<label class="check-row">
+                 <input type="checkbox" name="rgpdAceptado" value="Sí" required>
+                 <span>Acepto que el Dojang utilice estos datos únicamente para coordinar la clase de prueba (RGPD). *</span>
+               </label>`
+            : ''
+        }
+
+        <div class="wiz-nav">
+          <button type="button" class="btn btn-outline wiz-prev" data-wiz-prev>Anterior</button>
+          <button id="form-submit-btn" type="submit" class="btn btn-primary wiz-next">Reservar Clase de Prueba</button>
+        </div>
+      </section>
     </form>
+  `;
+  const scriptJs = `
+    ${wizardFormScript('chs-prueba-form', 2, usted)}
+    ${ajaxFormScript('chs-prueba-form', '__chsValidateWizard', usted)}
   `;
   return renderShell({
     title: 'Reserva Clase de Prueba',
@@ -669,7 +1043,8 @@ function renderPruebaPage(user, groups) {
     instructorName: user.display_name,
     usted,
     bodyHtml,
-    scriptJs: ajaxFormScript('chs-prueba-form')
+    scriptJs,
+    wizardSteps: 2
   });
 }
 

@@ -13,6 +13,7 @@ import {
 } from './catalog.js';
 import {
   handleBridgeDeleteTestEvent,
+  handleBridgeExportBackup,
   handleBridgePullLineMendoza,
   handleBridgePushLiqEvents,
   handleBridgePushSnapshot,
@@ -147,7 +148,7 @@ export default {
           ok: true,
           service: 'chs-red-api',
           backendType: 'cloudflare-d1',
-          version: '1.9.0',
+          version: '1.10.0',
           serverTime: new Date().toISOString()
         });
       }
@@ -190,6 +191,7 @@ export default {
         if (action === 'BRIDGE_PULL_LINE_MENDOZA') return wrap(await handleBridgePullLineMendoza(env.DB, payload));
         if (action === 'BRIDGE_PUSH_LIQ_EVENTS') return wrap(await handleBridgePushLiqEvents(env.DB, payload));
         if (action === 'BRIDGE_DELETE_TEST_EVENT') return wrap(await handleBridgeDeleteTestEvent(env.DB, payload));
+        if (action === 'BRIDGE_EXPORT_BACKUP') return wrap(await handleBridgeExportBackup(env.DB));
         return wrap({ ok: false, errorCode: 'UNKNOWN_ACTION', error: `Acción bridge desconocida: ${action}` });
       }
 

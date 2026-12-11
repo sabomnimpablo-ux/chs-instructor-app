@@ -39,6 +39,27 @@ function downloadCsv(filename, headers, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/**
+ * Decodifica un payload base64 en Blob y dispara su descarga sin persistir el binario en almacenamiento local.
+ */
+function downloadBase64File(base64, filename, mimeType = 'application/pdf') {
+  const cleanB64 = String(base64 || '').replace(/\s+/g, '');
+  const binary = atob(cleanB64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType || 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || 'documento.pdf';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function copyToClipboard(text, ctx, label = 'Texto') {
   if (!text) {
     ctx.toast(tr('Configurá tu URL en Ajustes (Modo En Vivo) para generar enlaces.', 'Configura il tuo URL in Impostazioni (Modalità Live) per generare link.'), 'warn');
@@ -242,6 +263,8 @@ export async function renderEnlacesView(container, ctx) {
 
   let bdayName = '';
   let bdaySede = sedesOpts[0] || 'Dojang CHUL HAK SAN';
+  let busyPdfKey = '';
+  const showArezzoPdfs = !isCloudflareBackendUrl() && !isAr;
 
   function buildInstructorInviteUrl() {
     const rawApi = String(getConfig().apiUrl || '').trim();
@@ -356,7 +379,29 @@ export async function renderEnlacesView(container, ctx) {
         `;
           })
           .join('')}
-      </div>`
+      </div>
+
+      ${
+        showArezzoPdfs
+          ? `<div class="card dobok-accent">
+               <div class="card-header" style="margin-bottom:8px;">
+                 <div>
+                   <h3 class="card-title">${tr('Cartas Informativas PDF (IT)', 'Lettere Informative PDF (IT)')}</h3>
+                   <p class="card-sub">${tr('Descarga directa desde Drive oficial del Dojang.', 'Scaricamento diretto dal Drive ufficiale del Dojang.')}</p>
+                 </div>
+                 <span class="badge badge-blue">PDF</span>
+               </div>
+               <div class="form-stack">
+                 <button type="button" id="lnk-pdf-medico" class="btn btn-outline" data-drive-pdf="lettera_medico" ${busyPdfKey ? 'disabled' : ''}>
+                   ${busyPdfKey === 'lettera_medico' ? tr('Descargando PDF...', 'Scaricamento PDF...') : '🩺 Lettera Medico Curante (PDF)'}
+                 </button>
+                 <button type="button" id="lnk-pdf-famiglie" class="btn btn-outline" data-drive-pdf="lettera_famiglie" ${busyPdfKey ? 'disabled' : ''}>
+                   ${busyPdfKey === 'lettera_famiglie' ? tr('Descargando PDF...', 'Scaricamento PDF...') : '👨‍👩‍👧 Lettera Famiglie (PDF)'}
+                 </button>
+               </div>
+             </div>`
+          : ''
+      }`
       }
     `;
 
@@ -455,6 +500,41 @@ export async function renderEnlacesView(container, ctx) {
           ? `${usted ? meta?.waIntroUsted : meta?.waIntroVos || 'Te comparto el enlace CHUL HAK SAN:'}\n🔗 ${url}\n${usted ? '¡Saludos cordiales!' : '¡Nos vemos en el Dojang! 🥋'}`
           : `${meta?.waIntro || 'Ecco il link CHUL HAK SAN:'}\n🔗 ${url}\nUn abbraccio grande!`;
         window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+      });
+    });
+
+    container.querySelectorAll('[data-drive-pdf]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (busyPdfKey) return;
+        const docKey = btn.getAttribute('data-drive-pdf');
+        if (!docKey) return;
+        playTap();
+        busyPdfKey = docKey;
+        render();
+        ctx.toast(tr('Descargando PDF...', 'Scaricamento PDF...'), 'ok');
+        try {
+          const res = await callApi('PWA_GET_DRIVE_PDF', { docKey });
+          const pdfData = res?.data;
+          if (!pdfData?.base64) {
+            throw new Error(tr('El servidor no devolvió contenido PDF.', 'Il server non ha restituito il PDF.'));
+          }
+          downloadBase64File(
+            pdfData.base64,
+            pdfData.name || `${docKey}.pdf`,
+            pdfData.mimeType || 'application/pdf'
+          );
+          playSuccess();
+          ctx.toast(
+            `${tr('PDF descargado:', 'PDF scaricato:')} ${pdfData.name || `${docKey}.pdf`}`,
+            'ok'
+          );
+        } catch (err) {
+          playError();
+          ctx.toast(err.message || tr('No se pudo descargar el PDF.', 'Impossibile scaricare il PDF.'), 'err');
+        } finally {
+          busyPdfKey = '';
+          render();
+        }
       });
     });
   }

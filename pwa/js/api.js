@@ -90,7 +90,7 @@ export async function testLiveConnection(rawUrl) {
   }
 
   if (data && (data.errorCode === 'AUTH_EXPIRED' || data.ok === true)) {
-    const label = /workers\.dev/i.test(endpoint) ? 'Red CHS D1 (Workers) conectada.' : 'Backend v8.16 conectado (CORS OK).';
+    const label = /workers\.dev/i.test(endpoint) ? 'Red CHS D1 (Workers) conectada.' : 'Backend gas_bot v8.22 conectado (CORS OK).';
     return { ok: true, message: label };
   }
   return { ok: false, message: mapFriendlyApiError(data) };
