@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "workspace": "App",
+  "updated_at": "2026-12-20T14:40:00.000Z",
+  "privacy": "0_PII",
+  "status": "ok",
+  "summary": "PWA v46 y chs-red-api v1.21.0 (D1 0014): 4 flujos Hub D1 activos, BRIDGE_PULL_HUB_SUMMARY y superior_notices con 0 PII.",
+  "metrics": {
+    "pwa_version": "v46",
+    "worker_version": "1.21.0",
+    "d1_migration": "0014_hub_superior_notices",
+    "hub_d1_flows_ready": 4,
+    "bridge_hub_summary": "BRIDGE_PULL_HUB_SUMMARY",
+    "gas_bot_ref_version": "v8.35"
+  },
+  "upcoming_dates": [],
+  "open_items_count": 10,
+  "alerts": [],
+  "links": {
+    "source_docs": ["Memoria/estado_proyecto.md"]
+  }
+}

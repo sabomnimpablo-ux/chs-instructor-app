@@ -1,22 +1,30 @@
 import { handleAiChat, handleAiExecute } from './ai.js';
+import { handleAiAnalyzeImage, handleAiExtractStudents } from './aiVision.js';
 import { computeSubscriptionState, handleChangeHandle, handleChangePin, handleLogin, handleLogout, requireSession } from './auth.js';
+import { createCheckoutSessionForUser, createPortalSessionForUser, handleStripeWebhook, syncCheckoutSessionStatus } from './billing.js';
 import {
   adminBulkCatalogPct,
   adminGetNetworkCatalogOrders,
   adminSaveCatalogItem,
   createCatalogOrder,
+  createMasterReceipt,
+  deleteMasterReceipt,
   deleteTenantCatalogItem,
   getCatalogForUser,
+  getMasterReceipts,
   saveCatalogSettings,
   saveTenantCatalogItem,
-  submitOrderToSuperior
+  submitOrderToSuperior,
+  updateMasterReceiptStatus
 } from './catalog.js';
 import {
   handleBridgeDeleteTestEvent,
   handleBridgeExportBackup,
+  handleBridgePullHubSummary,
   handleBridgePullLineMendoza,
   handleBridgePushLiqEvents,
   handleBridgePushSnapshot,
+  handleBridgeTtsSpeak,
   verifyBridgeSecret
 } from './bridge.js';
 import {
@@ -28,6 +36,7 @@ import {
   adminUpdateInstructor,
   adminUpdateSubscription,
   createFeedbackRequest,
+  createSuperiorNotice,
   deleteCajaMovement,
   deleteStudentTemp,
   editCajaMovement,
@@ -44,32 +53,43 @@ import {
   getHoyData,
   getMendozaNetworkData,
   getMyDojangConfig,
+  getPaymentPlansData,
   getProfileFresh,
   getRedGlobalData,
   getStockData,
   getStudentDetail,
   getStudentsData,
+  getSuperiorNotices,
   getTorneoData,
   getVolanteoAnalytics,
   getVolanteoData,
   importStudentsBatch,
   materialUpdateStatus,
+  mergeStudents,
   recordCajaMovement,
   registerStudentFee,
   runWithIdempotency,
   saveAttendance,
   saveBillingInstructions,
   saveMyDojangConfig,
+  savePaymentPlansData,
   saveVolanteo,
   setCajaExact,
   stockUpdate,
   toggleAttendanceCell,
   torneoUpdateConfig,
   torneoUpdateEntry,
+  updateSuperiorNoticeStatus,
   updateTrialStatus,
   upsertGroupTurno,
   upsertStudent
 } from './handlers.js';
+import {
+  addInternacionalArgMovement,
+  addInternacionalPedidoEu,
+  getInternacionalData,
+  updateInternacionalStockEu
+} from './internacional.js';
 import { handlePublicPageGet, handlePublicPagePost } from './publicPages.js';
 
 const TENANT_WRITE_ACTIONS = new Set([
@@ -77,6 +97,7 @@ const TENANT_WRITE_ACTIONS = new Set([
   'PWA_TOGGLE_ATTENDANCE_CELL',
   'PWA_UPSERT_GROUP',
   'PWA_SAVE_MY_DOJANG_CONFIG',
+  'PWA_SAVE_PAYMENT_PLANS',
   'PWA_CAJA_MOVEMENT',
   'PWA_CAJA_SET_EXACT',
   'PWA_CAJA_EDIT_MOVEMENT',
@@ -84,6 +105,7 @@ const TENANT_WRITE_ACTIONS = new Set([
   'PWA_REGISTER_ABBONAMENTO',
   'PWA_UPSERT_STUDENT',
   'PWA_IMPORT_STUDENTS',
+  'PWA_MERGE_STUDENTS',
   'PWA_PROVA_UPDATE_STATUS',
   'PWA_ADD_TRIAL',
   'PWA_EXAM_ADD_CANDIDATE',
@@ -100,11 +122,21 @@ const TENANT_WRITE_ACTIONS = new Set([
   'PWA_ADMIN_BULK_CATALOG_PCT',
   'PWA_CATALOG_SAVE_LOCAL_ITEM',
   'PWA_CATALOG_DELETE_LOCAL_ITEM',
+  'PWA_MASTER_CREATE_RECEIPT',
+  'PWA_MASTER_UPDATE_RECEIPT_STATUS',
+  'PWA_MASTER_DELETE_RECEIPT',
   'PWA_CREATE_FEEDBACK',
   'PWA_ADMIN_UPDATE_FEEDBACK',
+  'PWA_CREATE_SUPERIOR_NOTICE',
+  'PWA_UPDATE_SUPERIOR_NOTICE_STATUS',
   'PWA_VOLANTEO_SAVE',
   'PWA_TORNEO_UPDATE_CONFIG',
   'PWA_TORNEO_UPDATE_ENTRY',
+  'PWA_INT_ADD_ARG_MOVEMENT',
+  'PWA_INT_ADD_PEDIDO_EU',
+  'PWA_INT_UPDATE_STOCK_EU',
+  'PWA_AI_ANALYZE_IMAGE',
+  'PWA_AI_EXTRACT_STUDENTS',
   'PWA_AI_EXECUTE'
 ]);
 
@@ -134,6 +166,10 @@ export default {
     }
 
     if (request.method === 'GET') {
+      const portalMatch = url.pathname.match(/^\/f\/([a-z0-9_-]+)\/?$/i);
+      if (portalMatch) {
+        return handlePublicPageGet(env.DB, portalMatch[1], 'portal', url);
+      }
       const publicMatch = url.pathname.match(/^\/f\/([a-z0-9_-]+)\/([a-z0-9_-]+)\/?$/i);
       if (publicMatch) {
         return handlePublicPageGet(env.DB, publicMatch[1], publicMatch[2], url);
@@ -148,13 +184,17 @@ export default {
           ok: true,
           service: 'chs-red-api',
           backendType: 'cloudflare-d1',
-          version: '1.11.0',
+          version: '1.21.0',
           serverTime: new Date().toISOString()
         });
       }
     }
 
     if (request.method === 'POST') {
+      if (url.pathname === '/webhooks/stripe') {
+        // Firma validada sobre el cuerpo crudo antes de cualquier JSON.parse.
+        return handleStripeWebhook(request, env);
+      }
       const publicPostMatch = url.pathname.match(/^\/f\/([a-z0-9_-]+)\/([a-z0-9_-]+)\/?$/i);
       if (publicPostMatch) {
         return handlePublicPagePost(env.DB, publicPostMatch[1], publicPostMatch[2], request, url);
@@ -189,14 +229,16 @@ export default {
         if (!bAuth.ok) return wrap(bAuth);
         if (action === 'BRIDGE_PUSH_SNAPSHOT') return wrap(await handleBridgePushSnapshot(env.DB, payload));
         if (action === 'BRIDGE_PULL_LINE_MENDOZA') return wrap(await handleBridgePullLineMendoza(env.DB, payload));
+        if (action === 'BRIDGE_PULL_HUB_SUMMARY') return wrap(await handleBridgePullHubSummary(env.DB, payload));
         if (action === 'BRIDGE_PUSH_LIQ_EVENTS') return wrap(await handleBridgePushLiqEvents(env.DB, payload));
         if (action === 'BRIDGE_DELETE_TEST_EVENT') return wrap(await handleBridgeDeleteTestEvent(env.DB, payload));
         if (action === 'BRIDGE_EXPORT_BACKUP') return wrap(await handleBridgeExportBackup(env.DB));
+        if (action === 'BRIDGE_TTS_SPEAK') return wrap(await handleBridgeTtsSpeak(env, payload));
         return wrap({ ok: false, errorCode: 'UNKNOWN_ACTION', error: `Acción bridge desconocida: ${action}` });
       }
 
       if (action === 'PWA_LOGIN') {
-        return wrap(await handleLogin(env.DB, payload));
+        return wrap(await handleLogin(env.DB, payload, env));
       }
 
       const auth = await requireSession(env.DB, token);
@@ -205,19 +247,47 @@ export default {
       }
       const { user, tokenHash } = auth;
 
-      if (TENANT_WRITE_ACTIONS.has(action) && computeSubscriptionState(user).isWriteBlocked) {
-        return wrap({
-          ok: false,
-          errorCode: 'SUBSCRIPTION_SUSPENDED',
-          error: 'Tu suscripción está vencida (modo solo lectura). Renová desde Ajustes → Mi Suscripción para volver a guardar cambios.'
-        });
+      if (TENANT_WRITE_ACTIONS.has(action)) {
+        const subState = computeSubscriptionState(user);
+        if (subState.isWriteBlocked) {
+          const usted = user.formal_address === 'usted';
+          return wrap({
+            ok: false,
+            errorCode: subState.status === 'trial_card_required' ? 'SUBSCRIPTION_CARD_REQUIRED' : 'SUBSCRIPTION_SUSPENDED',
+            error:
+              subState.status === 'trial_card_required'
+                ? usted
+                  ? 'Finalizó su semana de prueba. Active sus 30 días gratis con tarjeta desde Ajustes → Mi Suscripción para seguir guardando cambios (sus datos están intactos).'
+                  : 'Terminó tu semana de prueba. Activá tus 30 días gratis con tarjeta desde Ajustes → Mi Suscripción para seguir guardando cambios (tus datos están intactos).'
+                : usted
+                  ? 'Su suscripción está vencida (modo solo lectura). Puede regularizar desde Ajustes → Mi Suscripción para volver a guardar cambios.'
+                  : 'Tu suscripción está vencida (modo solo lectura). Renová desde Ajustes → Mi Suscripción para volver a guardar cambios.'
+          });
+        }
       }
 
       if (action === 'PWA_LOGOUT') return wrap(await handleLogout(env.DB, tokenHash));
       if (action === 'PWA_CHANGE_PIN') return wrap(await handleChangePin(env.DB, user, payload));
-      if (action === 'PWA_CHANGE_HANDLE') return wrap(await handleChangeHandle(env.DB, user, payload));
-      if (action === 'PWA_GET_PROFILE') return wrap(await getProfileFresh(env.DB, user));
+      if (action === 'PWA_CHANGE_HANDLE') return wrap(await handleChangeHandle(env.DB, user, payload, env));
+      if (action === 'PWA_GET_PROFILE') return wrap(await getProfileFresh(env.DB, user, env));
       if (action === 'PWA_GET_MY_DOJANG_CONFIG') return wrap(await getMyDojangConfig(env.DB, user));
+      if (action === 'PWA_GET_PAYMENT_PLANS') return wrap(await getPaymentPlansData(env.DB, user));
+
+      // Suscripción (nunca bloqueadas por estado de cobro: permiten regularizar)
+      if (action === 'PWA_BILLING_CREATE_CHECKOUT' || action === 'PWA_BILLING_CREATE_PORTAL' || action === 'PWA_BILLING_SYNC_SESSION') {
+        try {
+          if (action === 'PWA_BILLING_CREATE_CHECKOUT') return wrap(await createCheckoutSessionForUser(env.DB, env, user, payload));
+          if (action === 'PWA_BILLING_CREATE_PORTAL') return wrap(await createPortalSessionForUser(env.DB, env, user, payload));
+          return wrap(await syncCheckoutSessionStatus(env.DB, env, user, payload));
+        } catch (err) {
+          console.error(JSON.stringify({ event: 'billing_error', action, error: err instanceof Error ? err.message : String(err) }));
+          return wrap({
+            ok: false,
+            errorCode: 'BILLING_GATEWAY_ERROR',
+            error: 'No se pudo conectar con la pasarela de pago. Intentá de nuevo en unos minutos o usá el pago manual por transferencia.'
+          });
+        }
+      }
 
       // Lecturas
       if (action === 'PWA_GET_HOY') return wrap(await getHoyData(env.DB, user));
@@ -230,15 +300,20 @@ export default {
       if (action === 'PWA_GET_STOCK') return wrap(await getStockData(env.DB, user, payload));
       if (action === 'PWA_GET_CATALOG') return wrap(await getCatalogForUser(env.DB, user, payload));
       if (action === 'PWA_ADMIN_GET_NETWORK_ORDERS') return wrap(await adminGetNetworkCatalogOrders(env.DB, user));
+      if (action === 'PWA_MASTER_GET_RECEIPTS') return wrap(await getMasterReceipts(env.DB, user));
       if (action === 'PWA_GET_FEEDBACK') return wrap(await getFeedbackRequests(env.DB, user));
+      if (action === 'PWA_GET_SUPERIOR_NOTICES') return wrap(await getSuperiorNotices(env.DB, user, payload));
       if (action === 'PWA_GET_VOLANTEO') return wrap(await getVolanteoData(env.DB, user));
       if (action === 'PWA_GET_VOLANTEO_ANALYTICS') return wrap(await getVolanteoAnalytics(env.DB, user, payload));
       if (action === 'PWA_GET_MENDOZA') return wrap(await getMendozaNetworkData(env.DB, user));
       if (action === 'PWA_GET_RED_GLOBAL') return wrap(await getRedGlobalData(env.DB, user));
+      if (action === 'PWA_GET_INTERNACIONAL') return wrap(await getInternacionalData(env.DB, env, user));
       if (action === 'PWA_GET_TORNEO') return wrap(await getTorneoData(env.DB, user));
 
       // IA
       if (action === 'PWA_AI_CHAT') return wrap(await handleAiChat(env.DB, env, user, payload));
+      if (action === 'PWA_AI_ANALYZE_IMAGE') return wrap(await handleAiAnalyzeImage(env.DB, env, user, payload));
+      if (action === 'PWA_AI_EXTRACT_STUDENTS') return wrap(await handleAiExtractStudents(env.DB, env, user, payload));
       if (action === 'PWA_AI_EXECUTE') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => handleAiExecute(env.DB, user, payload)));
       }
@@ -251,7 +326,10 @@ export default {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => toggleAttendanceCell(env.DB, user, payload)));
       }
       if (action === 'PWA_SAVE_MY_DOJANG_CONFIG') {
-        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => saveMyDojangConfig(env.DB, user, payload)));
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => saveMyDojangConfig(env.DB, user, payload, env)));
+      }
+      if (action === 'PWA_SAVE_PAYMENT_PLANS') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => savePaymentPlansData(env.DB, user, payload)));
       }
       if (action === 'PWA_UPSERT_GROUP') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => upsertGroupTurno(env.DB, user, payload)));
@@ -276,6 +354,9 @@ export default {
       }
       if (action === 'PWA_IMPORT_STUDENTS') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => importStudentsBatch(env.DB, user, payload)));
+      }
+      if (action === 'PWA_MERGE_STUDENTS') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => mergeStudents(env.DB, user, payload)));
       }
       if (action === 'PWA_DELETE_STUDENT_TEST') {
         return wrap(await deleteStudentTemp(env.DB, user, payload?.id));
@@ -328,11 +409,26 @@ export default {
       if (action === 'PWA_CATALOG_DELETE_LOCAL_ITEM') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => deleteTenantCatalogItem(env.DB, user, payload)));
       }
+      if (action === 'PWA_MASTER_CREATE_RECEIPT') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => createMasterReceipt(env.DB, user, payload)));
+      }
+      if (action === 'PWA_MASTER_UPDATE_RECEIPT_STATUS') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => updateMasterReceiptStatus(env.DB, user, payload)));
+      }
+      if (action === 'PWA_MASTER_DELETE_RECEIPT') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => deleteMasterReceipt(env.DB, user, payload)));
+      }
       if (action === 'PWA_CREATE_FEEDBACK') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => createFeedbackRequest(env.DB, user, payload)));
       }
       if (action === 'PWA_ADMIN_UPDATE_FEEDBACK') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => adminUpdateFeedbackRequest(env.DB, user, payload)));
+      }
+      if (action === 'PWA_CREATE_SUPERIOR_NOTICE') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => createSuperiorNotice(env.DB, user, payload)));
+      }
+      if (action === 'PWA_UPDATE_SUPERIOR_NOTICE_STATUS') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => updateSuperiorNoticeStatus(env.DB, user, payload)));
       }
       if (action === 'PWA_VOLANTEO_SAVE') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => saveVolanteo(env.DB, user, payload)));
@@ -360,6 +456,15 @@ export default {
       }
       if (action === 'PWA_TORNEO_UPDATE_ENTRY') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => torneoUpdateEntry(env.DB, user, payload)));
+      }
+      if (action === 'PWA_INT_ADD_ARG_MOVEMENT') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => addInternacionalArgMovement(env.DB, env, user, payload, reqId)));
+      }
+      if (action === 'PWA_INT_ADD_PEDIDO_EU') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => addInternacionalPedidoEu(env.DB, env, user, payload, reqId)));
+      }
+      if (action === 'PWA_INT_UPDATE_STOCK_EU') {
+        return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => updateInternacionalStockEu(env.DB, env, user, payload, reqId)));
       }
 
       return wrap({ ok: false, errorCode: 'UNKNOWN_ACTION', error: `Acción desconocida: ${action}` });

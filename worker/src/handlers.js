@@ -1,5 +1,7 @@
-import { buildUserProfile, computeSubscriptionState, ensureInviteCode, hashPinWithSalt, normalizeHandle, randomHex, resolveFormalAddress, resolveRegionPreset } from './auth.js';
+import { buildUserProfile, computeSubscriptionState, ensureInviteCode, hashPinWithSalt, isBillingAdmin, normalizeHandle, randomHex, resolveFormalAddress, resolveRegionPreset } from './auth.js';
+import { EXPRESS_TRIAL_DAYS, PLAN_CODE_DEFAULT, SUBSCRIPTION_PRICE_CENTS } from './billing.js';
 import { resolveEffectiveCatalogTier } from './catalog.js';
+import { buildCajaPlanesList, getDobokCatalogPrice, normalizePaymentPlansInput, parsePaymentPlans } from './paymentPlans.js';
 import { refreshTenantRollup, syncExamToNetworkEvents } from './rollup.js';
 import { computeExamParticipation, getVisibleTariffsForUser } from './tariffs.js';
 
@@ -572,11 +574,11 @@ export async function getCajaData(db, user) {
     else if (s.cuota_estado === 'Próximo mes') proximoMes.push(item);
   }
 
-  const baseCuota = Number(user.cuota_default_ars || 35000);
-  const planes = [
-    { codigo: 'MENSUAL', nombre: 'Cuota Mensual', nombreIt: 'Cuota Mensual', tipo: 'Cuota', meses: 1, precioInd: baseCuota, precioFam2: Math.round(baseCuota * 1.8), precioFam3: Math.round(baseCuota * 2.5), incluyeDobok: 'No' },
-    { codigo: 'TRIMESTRAL', nombre: 'Pack Trimestral', nombreIt: 'Pack Trimestral', tipo: 'Cuota', meses: 3, precioInd: Math.round(baseCuota * 2.8), precioFam2: Math.round(baseCuota * 5.2), precioFam3: Math.round(baseCuota * 7.2), incluyeDobok: 'No' }
-  ];
+  const freshUser = (await db.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first()) || user;
+  const baseCuota = Number(freshUser.cuota_default_ars || (freshUser.currency === 'EUR' ? 50 : 35000));
+  const dobokPrice = freshUser.currency === 'EUR' ? await getDobokCatalogPrice(db, freshUser.id) : null;
+  const plansCfg = parsePaymentPlans(freshUser, dobokPrice);
+  const planes = buildCajaPlanesList(plansCfg, freshUser);
 
   const cuotasAlumnos = students.map((s) => ({
     id: s.id,
@@ -718,16 +720,51 @@ export async function registerStudentFee(db, user, payload) {
     return { ok: false, errorCode: 'NOT_FOUND', error: 'Alumno no encontrado.' };
   }
 
-  const months = String(payload?.planCode || '').includes('TRIM') ? 3 : 1;
-  const baseAmt = Number(student.cuota_monto || user.cuota_default_ars || 35000);
-  const amount = customAmount > 0 ? Math.round(customAmount) : months === 3 ? Math.round(baseAmt * 2.8) : baseAmt;
+  const freshUser = (await db.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first()) || user;
+  const dobokPrice = freshUser.currency === 'EUR' ? await getDobokCatalogPrice(db, freshUser.id) : null;
+  const plansCfg = parsePaymentPlans(freshUser, dobokPrice);
+  const planes = buildCajaPlanesList(plansCfg, freshUser);
+  const planCode = cleanText(payload?.planCode || 'MENSUAL').toUpperCase();
+  const tier = cleanText(payload?.tier || 'ind').toLowerCase();
+  const dobokSize = cleanText(payload?.dobokSize || '');
+  const matchedPlan = planes.find((p) => String(p.codigo || '').toUpperCase() === planCode) || null;
+  const months = matchedPlan
+    ? Math.max(1, Number(matchedPlan.meses || 1))
+    : planCode.includes('SEM')
+      ? 6
+      : planCode.includes('TRIM')
+        ? 3
+        : 1;
+  const baseAmt = Number(student.cuota_monto || freshUser.cuota_default_ars || 35000);
+  const resolvedPlanAmt = matchedPlan
+    ? Number(
+        tier === 'fam3'
+          ? matchedPlan.precioFam3
+          : tier === 'fam2'
+            ? matchedPlan.precioFam2
+            : matchedPlan.precioInd
+      )
+    : months === 6
+      ? Math.round(baseAmt * 5.2)
+      : months === 3
+        ? Math.round(baseAmt * 2.8)
+        : baseAmt;
+  const amount = customAmount > 0 ? Math.round(customAmount * 100) / 100 : resolvedPlanAmt > 0 ? resolvedPlanAmt : baseAmt;
 
-  const fecha = nowFormatted(user.timezone);
+  const fecha = nowFormatted(freshUser.timezone);
   const now = new Date();
   const until = new Date(now.getFullYear(), now.getMonth() + months - 1, 1);
   const nextDue = new Date(now.getFullYear(), now.getMonth() + months, 1);
   const pagadoHasta = monthLabelEs(until);
   const proximoCobro = monthLabelEs(nextDue);
+  const includesDobok = matchedPlan?.incluyeDobok === 'Sí';
+  const planLabel = matchedPlan?.nombre || (months === 6 ? 'Semestral' : months === 3 ? 'Trimestral' : 'Mensual');
+  const tierTag = tier === 'fam3' ? '3°+ Familiar' : tier === 'fam2' ? '2° Familiar' : '';
+  const detailParts = [
+    cleanText(payload?.notas || '') || `Cubre hasta ${pagadoHasta}`,
+    tierTag,
+    includesDobok ? (dobokSize ? `Incluye Dobok (${dobokSize})` : 'Incluye Dobok') : ''
+  ].filter(Boolean);
 
   await db
     .prepare('UPDATE students SET pagado_hasta = ?, proximo_cobro = ?, cuota_estado = "Al día", updated_at = datetime("now") WHERE tenant_id = ? AND id = ?')
@@ -748,17 +785,17 @@ export async function registerStudentFee(db, user, payload) {
       student.id,
       student.cognome_nome,
       student.sede,
-      `CUOTA: ${months === 3 ? 'Trimestral' : 'Mensual'}`,
+      `CUOTA: ${planLabel}`,
       amount,
       metodo,
-      cleanText(payload?.notas || `Cubre hasta ${pagadoHasta}`),
+      detailParts.join(' · '),
       now.toISOString().slice(0, 7)
     )
     .run();
 
-  await refreshTenantRollup(db, user);
-  const caja = await getCajaData(db, user);
-  return { ok: true, data: { ...caja.data, dobokRegistered: false, message: `Cuota registrada (${student.cognome_nome} · ${pagadoHasta}).` } };
+  await refreshTenantRollup(db, freshUser);
+  const caja = await getCajaData(db, freshUser);
+  return { ok: true, data: { ...caja.data, dobokRegistered: includesDobok, message: `Cobro registrado (${student.cognome_nome} · ${planLabel} · ${pagadoHasta}).` } };
 }
 
 export async function editCajaMovement(db, user, payload) {
@@ -1373,6 +1410,106 @@ export async function importStudentsBatch(db, user, payload) {
   };
 }
 
+/**
+ * Combina dos fichas de alumnos conservando el ID, cuota, sede, turno, cinturón e historial
+ * de `keepId` y actualizando sus datos personales/de contacto con los de `mergeId`.
+ */
+export async function mergeStudents(db, user, payload) {
+  const keepId = cleanText(payload?.keepId);
+  const mergeId = cleanText(payload?.mergeId);
+  if (!keepId || !mergeId || keepId === mergeId) {
+    return { ok: false, errorCode: 'VALIDATION_ERROR', error: 'Indicá dos fichas distintas para combinar.' };
+  }
+
+  const keep = await db.prepare('SELECT * FROM students WHERE tenant_id = ? AND id = ?').bind(user.id, keepId).first();
+  const source = await db.prepare('SELECT * FROM students WHERE tenant_id = ? AND id = ?').bind(user.id, mergeId).first();
+  if (!keep || !source) {
+    return { ok: false, errorCode: 'NOT_FOUND', error: 'Una de las fichas ya no existe.' };
+  }
+
+  const pick = (srcVal, keepVal) => {
+    const s = cleanText(srcVal || '');
+    return s || cleanText(keepVal || '');
+  };
+  const keepWords = cleanText(keep.cognome_nome || '').split(/\s+/).filter(Boolean);
+  const srcWords = cleanText(source.cognome_nome || '').split(/\s+/).filter(Boolean);
+  const finalName = srcWords.length > keepWords.length ? cleanText(source.cognome_nome) : cleanText(keep.cognome_nome);
+  const nameParts = finalName.split(/\s+/).filter(Boolean);
+  const finalNomeBreve = nameParts.length >= 2 ? nameParts[nameParts.length - 1] : nameParts[0] || keep.nome_breve;
+
+  const keepNote = cleanText(keep.note_famiglia || '');
+  const srcNote = cleanText(source.note_famiglia || '');
+  const finalNote =
+    keepNote && srcNote && !keepNote.toLowerCase().includes(srcNote.toLowerCase())
+      ? `${keepNote} · ${srcNote}`
+      : keepNote || srcNote;
+
+  await db
+    .prepare(
+      `UPDATE students SET
+        cognome_nome = ?, nome_breve = ?, fecha_nacimiento = ?, dni = ?, cellulare = ?,
+        email = ?, direccion = ?, es_menor = ?, tutor = ?, tutor_telefono = ?,
+        retiro_autorizados = ?, contacto_emergencia = ?, obra_social = ?, salute_note = ?,
+        autoriza_imagen = ?, rgpd_aceptado = ?, note_famiglia = ?, updated_at = datetime('now')
+       WHERE tenant_id = ? AND id = ?`
+    )
+    .bind(
+      finalName,
+      finalNomeBreve,
+      pick(source.fecha_nacimiento, keep.fecha_nacimiento),
+      pick(source.dni, keep.dni),
+      pick(source.cellulare, keep.cellulare),
+      pick(source.email, keep.email),
+      pick(source.direccion, keep.direccion),
+      pick(source.es_menor, keep.es_menor) || 'No',
+      pick(source.tutor, keep.tutor),
+      pick(source.tutor_telefono, keep.tutor_telefono),
+      pick(source.retiro_autorizados, keep.retiro_autorizados),
+      pick(source.contacto_emergencia, keep.contacto_emergencia),
+      pick(source.obra_social, keep.obra_social),
+      pick(source.salute_note, keep.salute_note),
+      pick(source.autoriza_imagen, keep.autoriza_imagen),
+      pick(source.rgpd_aceptado, keep.rgpd_aceptado),
+      finalNote,
+      user.id,
+      keepId
+    )
+    .run();
+
+  await db
+    .prepare('UPDATE OR IGNORE attendance SET student_id = ?, student_name = ? WHERE tenant_id = ? AND student_id = ?')
+    .bind(keepId, finalName, user.id, mergeId)
+    .run();
+  await db.prepare('DELETE FROM attendance WHERE tenant_id = ? AND student_id = ?').bind(user.id, mergeId).run();
+  await db
+    .prepare('UPDATE movements SET student_id = ?, alumno = ? WHERE tenant_id = ? AND student_id = ?')
+    .bind(keepId, finalName, user.id, mergeId)
+    .run();
+  await db
+    .prepare('UPDATE OR IGNORE exam_candidates SET student_id = ?, alumno = ? WHERE tenant_id = ? AND student_id = ?')
+    .bind(keepId, finalName, user.id, mergeId)
+    .run();
+  await db.prepare('DELETE FROM exam_candidates WHERE tenant_id = ? AND student_id = ?').bind(user.id, mergeId).run();
+  if (cleanText(source.cognome_nome) && cleanText(source.cognome_nome) !== finalName) {
+    await db
+      .prepare('UPDATE material_orders SET allievo = ? WHERE tenant_id = ? AND allievo = ?')
+      .bind(finalName, user.id, cleanText(source.cognome_nome))
+      .run();
+  }
+  await db.prepare('DELETE FROM students WHERE tenant_id = ? AND id = ?').bind(user.id, mergeId).run();
+  await refreshTenantRollup(db, user);
+
+  return {
+    ok: true,
+    data: {
+      merged: true,
+      keepId,
+      removedId: mergeId,
+      fullName: finalName
+    }
+  };
+}
+
 export async function deleteStudentTemp(db, user, id) {
   await db.prepare('DELETE FROM attendance WHERE tenant_id = ? AND student_id = ?').bind(user.id, id).run();
   await db.prepare('DELETE FROM students WHERE tenant_id = ? AND id = ?').bind(user.id, id).run();
@@ -1416,6 +1553,8 @@ export async function addTrial(db, user, payload) {
 }
 
 export async function getExamenData(db, user) {
+  const isEur = user.currency === 'EUR';
+  const defaultFee = isEur ? 50 : 80000;
   let exam = await db
     .prepare('SELECT * FROM exams WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1')
     .bind(user.id)
@@ -1425,9 +1564,9 @@ export async function getExamenData(db, user) {
     const newId = `EX-${user.id.toUpperCase()}-${new Date().getFullYear()}`;
     await db
       .prepare(
-        'INSERT INTO exams (id, tenant_id, fecha, tipo, evento, sede, tarifa_examen, estado, gruppi_orari, scadenza_iscrizioni, note_pubbliche) VALUES (?, ?, ?, "Examen Gup", "Próximo Examen Gup", "Sede Principal", 80000, "Abierto", "", "", "")'
+        'INSERT INTO exams (id, tenant_id, fecha, tipo, evento, sede, tarifa_examen, estado, gruppi_orari, scadenza_iscrizioni, note_pubbliche) VALUES (?, ?, ?, "Examen Gup", "Próximo Examen Gup", "Sede Principal", ?, "Abierto", "", "", "")'
       )
-      .bind(newId, user.id, todayIso(user.timezone))
+      .bind(newId, user.id, todayIso(user.timezone), defaultFee)
       .run();
     exam = await db.prepare('SELECT * FROM exams WHERE tenant_id = ? AND id = ?').bind(user.id, newId).first();
   }
@@ -1467,8 +1606,8 @@ export async function getExamenData(db, user) {
   const recaudado = cands.filter((c) => c.pagado === 'SÍ').reduce((acc, c) => acc + Number(c.total || 0), 0);
   const gastosTotal = expenses.reduce((acc, e) => acc + Number(e.costo || 0), 0);
 
-  const visibleTariffs = await getVisibleTariffsForUser(db, user);
-  const miParticipacion = await computeExamParticipation(db, exam, cands, user);
+  const visibleTariffs = isEur ? [] : await getVisibleTariffsForUser(db, user);
+  const miParticipacion = isEur ? null : await computeExamParticipation(db, exam, cands, user);
 
   return {
     ok: true,
@@ -1479,7 +1618,7 @@ export async function getExamenData(db, user) {
         tipo: exam.tipo,
         evento: exam.evento,
         sede: exam.sede,
-        tarifaExamen: Number(exam.tarifa_examen || 80000),
+        tarifaExamen: Number(exam.tarifa_examen ?? defaultFee),
         estado: exam.estado,
         gruppiOrari: exam.gruppi_orari,
         scadenzaIscrizioni: exam.scadenza_iscrizioni,
@@ -1980,7 +2119,7 @@ export async function getHoyData(db, user) {
   };
 }
 
-async function getDescendantIds(db, rootId) {
+export async function getDescendantIds(db, rootId) {
   const rows = (
     await db
       .prepare(
@@ -2139,7 +2278,8 @@ export async function getMendozaNetworkData(db, user) {
     data: {
       updatedAt: nowFormatted(user.timezone),
       inviteCode,
-      billingInstructions: user.billing_instructions || '',
+      canManageBilling: isBillingAdmin(user),
+      billingInstructions: isBillingAdmin(user) ? user.billing_instructions || '' : '',
       totalArgAlumnos,
       totalArgSedes,
       liveInstructors,
@@ -2205,7 +2345,8 @@ export async function getRedGlobalData(db, user) {
       })),
       liveInstructors: net.liveInstructors,
       mendozaLiq: net.mendozaLiq,
-      visibleTariffs: net.visibleTariffs
+      visibleTariffs: net.visibleTariffs,
+      canManageBilling: isBillingAdmin(user)
     }
   };
 }
@@ -2224,6 +2365,7 @@ export async function adminCreateInstructor(db, user, payload) {
   const hasSubLine = Boolean(payload?.hasSubLine);
   const newRole = hasSubLine ? 'director_line' : 'instructor_ar';
   const newInviteCode = hasSubLine ? randomHex(8) : null;
+  const courtesy = payload?.billingExempt === true && isBillingAdmin(user);
   const formalAddress = resolveFormalAddress(danRank, displayName);
   const rawCuota = payload?.cuotaDefault;
   const cuotaDefault = Math.max(
@@ -2265,8 +2407,8 @@ export async function adminCreateInstructor(db, user, payload) {
       `INSERT INTO users (
         id, login_handle, public_slug, display_name, role, dan_rank, superior_id, invite_code, formal_address, locale, currency, currency_symbol,
         student_id_prefix, timezone, pin_salt, pin_hash, status, ai_quota_day, sedes_note, cuota_default_ars,
-        billing_exempt, subscription_status, paid_until, plan_code
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Activo', 50, ?, ?, 0, 'trial', date('now', '+30 days'), 'red_chs')`
+        billing_exempt, subscription_status, paid_until, plan_code, trial_used
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Activo', 50, ?, ?, ?, ?, ?, ?, 0)`
     )
     .bind(
       userId,
@@ -2286,7 +2428,11 @@ export async function adminCreateInstructor(db, user, payload) {
       salt,
       hash,
       sedeInicial,
-      cuotaDefault
+      cuotaDefault,
+      courtesy ? 1 : 0,
+      courtesy ? 'active' : 'trial',
+      courtesy ? '' : addDaysIso(new Date().toISOString().slice(0, 10), EXPRESS_TRIAL_DAYS),
+      courtesy ? 'exempt' : PLAN_CODE_DEFAULT
     )
     .run();
 
@@ -2320,7 +2466,8 @@ export async function adminCreateInstructor(db, user, payload) {
         displayName,
         danRank,
         sedeInicial,
-        status: 'Activo'
+        status: 'Activo',
+        subscription: computeSubscriptionState(createdUser)
       }
     }
   };
@@ -2355,10 +2502,12 @@ export async function adminUpdateInstructor(db, user, payload) {
   if (hasTierField) {
     const rawTier = payload.catalogTier;
     if (rawTier === null || rawTier === '' || Number(rawTier) === 0) {
-      nextTier = null;
+      nextTier = target.role === 'master' ? 5 : null;
     } else {
       const parsedTier = Math.round(Number(rawTier));
-      if (Number.isFinite(parsedTier) && parsedTier >= 1 && parsedTier <= 5) {
+      if (target.role === 'master') {
+        if (parsedTier === 5) nextTier = 5;
+      } else if ([1, 2, 3].includes(parsedTier)) {
         nextTier = parsedTier;
       }
     }
@@ -2697,9 +2846,9 @@ export async function readDojangsWithTurnos(db, tenantId) {
   return list;
 }
 
-export async function getProfileFresh(db, user) {
+export async function getProfileFresh(db, user, env = null) {
   const fresh = (await db.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first()) || user;
-  const profile = await buildUserProfile(db, fresh);
+  const profile = await buildUserProfile(db, fresh, env);
   return { ok: true, data: { profile } };
 }
 
@@ -2731,7 +2880,7 @@ export async function getMyDojangConfig(db, user) {
   };
 }
 
-export async function saveMyDojangConfig(db, user, payload) {
+export async function saveMyDojangConfig(db, user, payload, env = null) {
   const fresh = (await db.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first()) || user;
   const displayName = cleanText(payload?.displayName || fresh.display_name);
   if (!displayName) {
@@ -2790,10 +2939,54 @@ export async function saveMyDojangConfig(db, user, payload) {
 
   const updatedUser = await db.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
   await refreshTenantRollup(db, updatedUser);
-  const profile = await buildUserProfile(db, updatedUser);
+  const profile = await buildUserProfile(db, updatedUser, env);
   const config = (await getMyDojangConfig(db, updatedUser)).data;
 
   return { ok: true, data: { profile, config } };
+}
+
+export async function getPaymentPlansData(db, user) {
+  const fresh = (await db.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first()) || user;
+  const dobokPrice = fresh.currency === 'EUR' ? await getDobokCatalogPrice(db, fresh.id) : null;
+  const plans = parsePaymentPlans(fresh, dobokPrice);
+  const planesActivos = buildCajaPlanesList(plans, fresh);
+  return {
+    ok: true,
+    data: {
+      plans,
+      planesActivos,
+      currency: fresh.currency || 'ARS',
+      currencySymbol: fresh.currency_symbol || '$',
+      publicSlug: fresh.public_slug || fresh.id
+    }
+  };
+}
+
+export async function savePaymentPlansData(db, user, payload) {
+  const fresh = (await db.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first()) || user;
+  const dobokPrice = fresh.currency === 'EUR' ? await getDobokCatalogPrice(db, fresh.id) : null;
+  const rawInput = payload?.plans && typeof payload.plans === 'object' ? payload.plans : payload;
+  const normalized = normalizePaymentPlansInput(rawInput, fresh, dobokPrice);
+  const mensual = normalized.abonos.find((a) => a.codigo === 'MENSUAL');
+  const nextCuotaDefault =
+    mensual && mensual.precioInd > 0
+      ? Math.round(mensual.precioInd)
+      : Number(fresh.cuota_default_ars ?? (fresh.currency === 'EUR' ? 50 : 35000));
+
+  await db
+    .prepare('UPDATE users SET payment_plans_json = ?, cuota_default_ars = ?, updated_at = datetime("now") WHERE id = ?')
+    .bind(JSON.stringify(normalized), nextCuotaDefault, fresh.id)
+    .run();
+
+  const updatedUser = { ...fresh, payment_plans_json: JSON.stringify(normalized), cuota_default_ars: nextCuotaDefault };
+  return {
+    ok: true,
+    data: {
+      plans: normalized,
+      planesActivos: buildCajaPlanesList(normalized, updatedUser),
+      cuotaDefault: nextCuotaDefault
+    }
+  };
 }
 
 export async function adminGetInstructorDetail(db, user, payload) {
@@ -2881,8 +3074,8 @@ function addDaysIso(baseIso, days) {
 }
 
 export async function adminUpdateSubscription(db, user, payload) {
-  if (user.role !== 'director_line' && user.role !== 'master') {
-    return { ok: false, errorCode: 'FORBIDDEN', error: 'Sin permisos.' };
+  if (!isBillingAdmin(user)) {
+    return { ok: false, errorCode: 'FORBIDDEN', error: 'Solo la Dirección de cobros puede modificar suscripciones.' };
   }
   const targetId = String(payload?.userId || '').trim().toLowerCase();
   if (!targetId) return { ok: false, errorCode: 'VALIDATION_ERROR', error: 'Falta userId.' };
@@ -2900,8 +3093,9 @@ export async function adminUpdateSubscription(db, user, payload) {
   let nextExempt = payload?.billingExempt !== undefined ? (payload.billingExempt ? 1 : 0) : Number(target.billing_exempt || 0);
   let nextStatus = String(target.subscription_status || 'trial');
   let nextPaidUntil = String(target.paid_until || '');
-  let nextPlan = cleanText(payload?.planCode || target.plan_code || 'red_chs');
+  let nextPlan = cleanText(payload?.planCode || target.plan_code || PLAN_CODE_DEFAULT);
   const nextNotes = payload?.billingNotes !== undefined ? cleanText(payload.billingNotes) : target.billing_notes || '';
+  let manualCredit = null;
 
   if (payload?.billingExempt === true) {
     nextExempt = 1;
@@ -2913,7 +3107,8 @@ export async function adminUpdateSubscription(db, user, payload) {
     nextPaidUntil = addDaysIso(base, days);
     nextStatus = 'active';
     nextExempt = 0;
-    if (nextPlan === 'exempt') nextPlan = 'red_chs';
+    if (nextPlan === 'exempt' || nextPlan === 'red_chs') nextPlan = PLAN_CODE_DEFAULT;
+    manualCredit = { days, periodEnd: nextPaidUntil };
   } else {
     if (payload?.paidUntil !== undefined) {
       const pu = String(payload.paidUntil || '').trim();
@@ -2937,6 +3132,17 @@ export async function adminUpdateSubscription(db, user, payload) {
     .bind(nextExempt, nextStatus, nextPaidUntil, nextPlan, nextNotes, targetId)
     .run();
 
+  if (manualCredit) {
+    const months = Math.max(1, Math.round(manualCredit.days / 30));
+    await db
+      .prepare(
+        `INSERT INTO subscription_payments (tenant_id, source, amount_cents, currency, period_end, external_ref, note, created_by)
+         VALUES (?, 'manual', ?, 'EUR', ?, NULL, ?, ?)`
+      )
+      .bind(targetId, SUBSCRIPTION_PRICE_CENTS * months, manualCredit.periodEnd, cleanText(`Acreditación manual +${manualCredit.days}d`), user.id)
+      .run();
+  }
+
   const updated = await db.prepare('SELECT * FROM users WHERE id = ?').bind(targetId).first();
   return {
     ok: true,
@@ -2948,8 +3154,8 @@ export async function adminUpdateSubscription(db, user, payload) {
 }
 
 export async function saveBillingInstructions(db, user, payload) {
-  if (user.role !== 'director_line' && user.role !== 'master') {
-    return { ok: false, errorCode: 'FORBIDDEN', error: 'Sin permisos.' };
+  if (!isBillingAdmin(user)) {
+    return { ok: false, errorCode: 'FORBIDDEN', error: 'Solo la Dirección de cobros puede editar los datos de cobro.' };
   }
   const instructions = cleanText(payload?.billingInstructions ?? '');
   await db
@@ -3066,4 +3272,237 @@ export async function adminUpdateFeedbackRequest(db, user, payload) {
     .run();
 
   return getFeedbackRequests(db, user);
+}
+
+const NOTICE_CATEGORIES = ['Novedad', 'Consulta', 'Logística', 'Evento', 'Otro'];
+const NOTICE_PRIORITIES = ['baja', 'normal', 'alta'];
+const NOTICE_STATUSES = ['Pendiente', 'Leído', 'Resuelto'];
+
+function mapSuperiorNoticeRow(r) {
+  return {
+    id: r.id,
+    instructorId: r.tenant_id,
+    tenantId: r.tenant_id,
+    instructorName: r.instructor_name,
+    superiorId: r.superior_id,
+    category: r.category,
+    priority: r.priority,
+    title: r.title,
+    message: r.message,
+    status: r.status,
+    reply: r.reply || '',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
+  };
+}
+
+export async function createSuperiorNotice(db, user, payload) {
+  const usted = user.formal_address === 'usted';
+  const title = cleanText(payload?.title || '').slice(0, 140);
+  const message = cleanText(payload?.message || payload?.detail || '').slice(0, 1000);
+  if (!title || !message) {
+    return {
+      ok: false,
+      errorCode: 'VALIDATION_ERROR',
+      error: usted
+        ? 'Complete el asunto y el mensaje del aviso.'
+        : 'Completá el asunto y el mensaje del aviso.'
+    };
+  }
+
+  let superiorId = String(user.superior_id || '').trim().toLowerCase();
+  if (!superiorId) {
+    if (user.role === 'master') {
+      return {
+        ok: false,
+        errorCode: 'VALIDATION_ERROR',
+        error: 'Esta cuenta es la autoridad principal y no tiene un superior asignado.'
+      };
+    }
+    const fallbackSup = await db
+      .prepare("SELECT id FROM users WHERE id IN ('pablo', 'emanuel') AND status = 'Activo' ORDER BY CASE id WHEN 'pablo' THEN 0 ELSE 1 END LIMIT 1")
+      .first();
+    superiorId = fallbackSup?.id || '';
+  }
+  if (!superiorId) {
+    return {
+      ok: false,
+      errorCode: 'VALIDATION_ERROR',
+      error: 'No hay un superior asignado para recibir avisos.'
+    };
+  }
+
+  const rawCat = cleanText(payload?.category || 'Novedad');
+  const category = NOTICE_CATEGORIES.includes(rawCat) ? rawCat : 'Novedad';
+  const rawPrio = String(payload?.priority || 'normal').trim().toLowerCase();
+  const priority = NOTICE_PRIORITIES.includes(rawPrio) ? rawPrio : 'normal';
+  const id = `NOT-${Date.now().toString(36).toUpperCase()}${randomHex(2).toUpperCase()}`;
+
+  await db
+    .prepare(
+      `INSERT INTO superior_notices
+       (id, tenant_id, superior_id, instructor_name, category, priority, title, message, status, reply)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pendiente', '')`
+    )
+    .bind(
+      id,
+      user.id,
+      superiorId,
+      cleanText(user.display_name || user.id),
+      category,
+      priority,
+      title,
+      message
+    )
+    .run();
+
+  const created = await db.prepare('SELECT * FROM superior_notices WHERE id = ?').bind(id).first();
+  return {
+    ok: true,
+    data: {
+      item: mapSuperiorNoticeRow(created)
+    }
+  };
+}
+
+export async function getSuperiorNotices(db, user, payload = {}) {
+  const limit = Math.min(50, Math.max(1, Math.round(Number(payload?.limit || 30) || 30)));
+  const isMaster = user.role === 'master';
+  const canManage = isMaster || user.role === 'director_line';
+
+  let superiorName = '';
+  if (user.superior_id) {
+    const supRow = await db.prepare('SELECT display_name FROM users WHERE id = ?').bind(user.superior_id).first();
+    superiorName = supRow?.display_name || user.superior_id;
+  }
+
+  const sentRows = (
+    await db
+      .prepare('SELECT * FROM superior_notices WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?')
+      .bind(user.id, limit)
+      .all()
+  )?.results || [];
+  const sentItems = sentRows.map(mapSuperiorNoticeRow);
+
+  let inboxItems = [];
+  let pendingCount = sentItems.filter((i) => i.status === 'Pendiente').length;
+  let totalCount = sentItems.length;
+
+  if (canManage) {
+    let whereSql = '';
+    let whereArgs = [];
+    if (isMaster) {
+      whereSql = 'tenant_id != ?';
+      whereArgs = [user.id];
+    } else {
+      const descIds = await getDescendantIds(db, user.id);
+      if (descIds.length) {
+        const placeholders = descIds.map(() => '?').join(',');
+        whereSql = `tenant_id != ? AND (superior_id = ? OR tenant_id IN (${placeholders}))`;
+        whereArgs = [user.id, user.id, ...descIds];
+      } else {
+        whereSql = 'tenant_id != ? AND superior_id = ?';
+        whereArgs = [user.id, user.id];
+      }
+    }
+
+    const counts = await db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                COALESCE(SUM(CASE WHEN status = 'Pendiente' THEN 1 ELSE 0 END), 0) AS pending
+         FROM superior_notices
+         WHERE ${whereSql}`
+      )
+      .bind(...whereArgs)
+      .first();
+
+    totalCount = Number(counts?.total || 0);
+    pendingCount = Number(counts?.pending || 0);
+
+    const rows = (
+      await db
+        .prepare(
+          `SELECT * FROM superior_notices
+           WHERE ${whereSql}
+           ORDER BY CASE status WHEN 'Pendiente' THEN 0 WHEN 'Leído' THEN 1 ELSE 2 END, created_at DESC
+           LIMIT ?`
+        )
+        .bind(...whereArgs, limit)
+        .all()
+    )?.results || [];
+    inboxItems = rows.map(mapSuperiorNoticeRow);
+  }
+
+  return {
+    ok: true,
+    data: {
+      canManage,
+      superiorId: user.superior_id || null,
+      superiorName,
+      pendingCount,
+      totalCount,
+      items: canManage ? inboxItems : sentItems,
+      inboxItems,
+      sentItems
+    }
+  };
+}
+
+export async function updateSuperiorNoticeStatus(db, user, payload) {
+  const usted = user.formal_address === 'usted';
+  const id = cleanText(payload?.id || '');
+  if (!id) {
+    return { ok: false, errorCode: 'VALIDATION_ERROR', error: 'Falta el identificador del aviso.' };
+  }
+
+  const existing = await db.prepare('SELECT * FROM superior_notices WHERE id = ?').bind(id).first();
+  if (!existing) {
+    return { ok: false, errorCode: 'NOT_FOUND', error: 'Aviso no encontrado.' };
+  }
+
+  const isMaster = user.role === 'master';
+  const isSelf = existing.tenant_id === user.id;
+  let authorized = isMaster && !isSelf;
+  if (!authorized && !isSelf && existing.superior_id === user.id) {
+    authorized = true;
+  }
+  if (!authorized && !isSelf && user.role === 'director_line') {
+    const descIds = await getDescendantIds(db, user.id);
+    if (descIds.includes(existing.tenant_id)) authorized = true;
+  }
+
+  if (!authorized) {
+    return {
+      ok: false,
+      errorCode: 'FORBIDDEN',
+      error: usted
+        ? 'No tiene permisos para actualizar este aviso.'
+        : 'No tenés permisos para actualizar este aviso.'
+    };
+  }
+
+  const rawStatus = payload?.status !== undefined ? cleanText(payload.status) : existing.status;
+  if (!NOTICE_STATUSES.includes(rawStatus)) {
+    return {
+      ok: false,
+      errorCode: 'VALIDATION_ERROR',
+      error: 'Estado inválido. Use Pendiente, Leído o Resuelto.'
+    };
+  }
+
+  const reply = cleanText(payload?.reply ?? existing.reply ?? '').slice(0, 1000);
+  await db
+    .prepare("UPDATE superior_notices SET status = ?, reply = ?, updated_at = datetime('now') WHERE id = ?")
+    .bind(rawStatus, reply, id)
+    .run();
+
+  const updated = await db.prepare('SELECT * FROM superior_notices WHERE id = ?').bind(id).first();
+  const listRes = await getSuperiorNotices(db, user, {});
+  return {
+    ok: true,
+    data: {
+      ...listRes.data,
+      item: mapSuperiorNoticeRow(updated)
+    }
+  };
 }

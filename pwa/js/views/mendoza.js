@@ -11,6 +11,7 @@ import {
   setRedAdminSession
 } from '../storage.js';
 import { playError, playSuccess, playTap } from '../sound.js';
+import { withSubmitLock } from '../offlineQueue.js';
 
 const DEFAULT_RED_API_URL = 'https://chs-red-api.chs-red-api.workers.dev';
 
@@ -44,13 +45,43 @@ export async function renderMendozaView(container, ctx) {
   const profile = getProfile();
   const isMaster = profile.role === 'master';
   const isDirectD1 = isCloudflareBackendUrl();
+  const isEurDirect = isDirectD1 && profile.currency === 'EUR';
   const isDemo = getConfig().mode === 'demo';
   const usted = isUsted();
   let subTab = isMaster ? 'global' : 'red';
   let data = getModuleCache('mendoza')?.data || null;
   let globalData = isMaster ? getModuleCache('red_global')?.data || null : null;
   let secondaryMzaData = null;
+  // Solo el Maestro y Pablo administran cobros (Datos de cobro, +30d, Cortesía, Suspender).
+  const canManageBilling = () =>
+    Boolean(
+      secondaryMzaData?.canManageBilling ||
+        getRedAdminSession()?.profile?.features?.canManageBilling ||
+        data?.canManageBilling ||
+        globalData?.canManageBilling ||
+        profile.features?.canManageBilling
+    );
+  const subBadgeClass = (sub) =>
+    sub?.status === 'suspended' || sub?.status === 'trial_card_required'
+      ? 'badge-red'
+      : sub?.status === 'grace' || sub?.status === 'past_due'
+        ? 'badge-amber'
+        : sub?.status === 'active' || sub?.status === 'exempt'
+          ? 'badge-green'
+          : 'badge-blue';
+  const subOriginLabel = (sub) => {
+    if (!sub) return '';
+    if (sub.status === 'exempt') return 'Cortesía';
+    if (sub.status === 'trial_card_required') return 'Falta tarjeta';
+    if (sub.status === 'past_due') return 'Pago fallido';
+    if (sub.cancelAtPeriodEnd) return 'Cancelación programada';
+    if (sub.status === 'trial') return 'Prueba 7d';
+    if (sub.source === 'stripe') return 'Stripe automático';
+    if (sub.source === 'manual') return 'Manual';
+    return '';
+  };
   let feedbackData = null;
+  let noticesData = null;
   let notice = '';
   let showInformativos = false;
   let destroyed = false;
@@ -137,32 +168,35 @@ export async function renderMendozaView(container, ctx) {
       </form>
     `;
     ctx.openModal(tr('Conectar Red Mendoza', 'Collega Rete Mendoza'), html, (modalEl) => {
-      modalEl.querySelector('#mza-connect-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#mza-connect-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const btn = modalEl.querySelector('#rc-submit');
-        if (btn) btn.disabled = true;
-        try {
-          const apiUrl = modalEl.querySelector('#rc-url').value.trim();
-          const userId = modalEl.querySelector('#rc-uid').value.trim().toLowerCase();
-          const pin = modalEl.querySelector('#rc-pin').value.trim();
-          const res = await callRedAdminApi('PWA_LOGIN', { userId, pin }, { apiUrl, token: '' });
-          setRedAdminSession({
-            apiUrl,
-            userId,
-            token: res.data.token,
-            expiresAt: res.data.expiresAt,
-            profile: res.data.profile || null
-          });
-          playSuccess();
-          ctx.closeModal();
-          ctx.toast('Gestión Red Mendoza conectada.', 'ok');
-          await load(false);
-        } catch (err) {
-          playError();
-          ctx.toast(err.message || 'No se pudo conectar.', 'err');
-        } finally {
-          if (btn) btn.disabled = false;
-        }
+        await withSubmitLock(formEl, async () => {
+          const btn = modalEl.querySelector('#rc-submit');
+          if (btn) btn.disabled = true;
+          try {
+            const apiUrl = modalEl.querySelector('#rc-url').value.trim();
+            const userId = modalEl.querySelector('#rc-uid').value.trim().toLowerCase();
+            const pin = modalEl.querySelector('#rc-pin').value.trim();
+            const res = await callRedAdminApi('PWA_LOGIN', { userId, pin }, { apiUrl, token: '' });
+            setRedAdminSession({
+              apiUrl,
+              userId,
+              token: res.data.token,
+              expiresAt: res.data.expiresAt,
+              profile: res.data.profile || null
+            });
+            playSuccess();
+            ctx.closeModal();
+            ctx.toast('Gestión Red Mendoza conectada.', 'ok');
+            await load(false);
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo conectar.', 'err');
+          } finally {
+            if (btn) btn.disabled = false;
+          }
+        });
       });
     });
   }
@@ -180,24 +214,27 @@ export async function renderMendozaView(container, ctx) {
       </form>
     `;
     ctx.openModal('Datos de Cobro (Suscripciones)', html, (modalEl) => {
-      modalEl.querySelector('#mza-billing-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#mza-billing-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const btn = modalEl.querySelector('#mza-bi-save');
-        if (btn) btn.disabled = true;
-        try {
-          await adminCtx.call('PWA_SAVE_BILLING_INSTRUCTIONS', {
-            billingInstructions: modalEl.querySelector('#mza-bi-txt').value.trim()
-          });
-          playSuccess();
-          ctx.closeModal();
-          ctx.toast('Datos de cobro guardados.', 'ok');
-          await load(false);
-        } catch (err) {
-          playError();
-          ctx.toast(err.message || 'No se pudieron guardar los datos.', 'err');
-        } finally {
-          if (btn) btn.disabled = false;
-        }
+        await withSubmitLock(formEl, async () => {
+          const btn = modalEl.querySelector('#mza-bi-save');
+          if (btn) btn.disabled = true;
+          try {
+            await adminCtx.call('PWA_SAVE_BILLING_INSTRUCTIONS', {
+              billingInstructions: modalEl.querySelector('#mza-bi-txt').value.trim()
+            });
+            playSuccess();
+            ctx.closeModal();
+            ctx.toast('Datos de cobro guardados.', 'ok');
+            await load(false);
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudieron guardar los datos.', 'err');
+          } finally {
+            if (btn) btn.disabled = false;
+          }
+        });
       });
     });
   }
@@ -252,6 +289,15 @@ export async function renderMendozaView(container, ctx) {
           <input id="ni-has-line" type="checkbox">
           <span>Tiene instructores a cargo (habilitar Mi Red e invitación)</span>
         </label>
+        ${
+          canManageBilling()
+            ? `<label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;cursor:pointer;">
+                 <input id="ni-courtesy" type="checkbox">
+                 <span>Alta con Cortesía (exento de suscripción)</span>
+               </label>`
+            : ''
+        }
+        <div class="hint" style="margin:0;">Las cuentas nuevas empiezan con 7 días gratis sin tarjeta.</div>
         <button type="submit" class="btn btn-primary">Crear Instructor en Red CHS</button>
       </form>
     `;
@@ -267,28 +313,32 @@ export async function renderMendozaView(container, ctx) {
           cuotaIn.value = isEur ? '50' : '35000';
         }
       });
-      modalEl.querySelector('#mza-new-inst-form')?.addEventListener('submit', async (e) => {
+      const newInstForm = modalEl.querySelector('#mza-new-inst-form');
+      newInstForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        try {
-          const userId = modalEl.querySelector('#ni-id').value.trim().toLowerCase();
-          const res = await adminCtx.call('PWA_ADMIN_CREATE_INSTRUCTOR', {
-            userId,
-            danRank: Number(modalEl.querySelector('#ni-dan').value),
-            displayName: modalEl.querySelector('#ni-name').value.trim(),
-            sede: modalEl.querySelector('#ni-sede').value.trim(),
-            pin: modalEl.querySelector('#ni-pin').value.trim(),
-            region: regSel?.value || 'AR',
-            hasSubLine: Boolean(modalEl.querySelector('#ni-has-line')?.checked),
-            cuotaDefault: Number(cuotaIn?.value || 0)
-          });
-          playSuccess();
-          ctx.closeModal();
-          ctx.toast(`Instructor ${res?.data?.instructor?.displayName || userId} creado.`, 'ok');
-          await load(false);
-        } catch (err) {
-          playError();
-          ctx.toast(err.message || 'No se pudo crear el instructor.', 'err');
-        }
+        await withSubmitLock(newInstForm, async () => {
+          try {
+            const userId = modalEl.querySelector('#ni-id').value.trim().toLowerCase();
+            const res = await adminCtx.call('PWA_ADMIN_CREATE_INSTRUCTOR', {
+              userId,
+              danRank: Number(modalEl.querySelector('#ni-dan').value),
+              displayName: modalEl.querySelector('#ni-name').value.trim(),
+              sede: modalEl.querySelector('#ni-sede').value.trim(),
+              pin: modalEl.querySelector('#ni-pin').value.trim(),
+              region: regSel?.value || 'AR',
+              hasSubLine: Boolean(modalEl.querySelector('#ni-has-line')?.checked),
+              ...(canManageBilling() && modalEl.querySelector('#ni-courtesy')?.checked ? { billingExempt: true } : {}),
+              cuotaDefault: Number(cuotaIn?.value || 0)
+            });
+            playSuccess();
+            ctx.closeModal();
+            ctx.toast(`Instructor ${res?.data?.instructor?.displayName || userId} creado.`, 'ok');
+            await load(false);
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo crear el instructor.', 'err');
+          }
+        });
       });
     });
   }
@@ -333,7 +383,7 @@ export async function renderMendozaView(container, ctx) {
             <div class="kv-item"><small>DNI / Nac.</small><strong>${esc(inst.dni || '—')} ${inst.fechaNacimiento ? `· ${esc(inst.fechaNacimiento)}` : ''}</strong></div>
             <div class="kv-item"><small>Alumnos cargados / declarados</small><strong>${rollup?.activeStudents ?? 0} en App · ~${inst.declaredStudentsTotal} declarados</strong></div>
             <div class="kv-item"><small>Cuota base (${esc(inst.currency || 'ARS')})</small><strong>${fmtInstMoney(inst.cuotaDefault, inst.currency)}</strong></div>
-            <div class="kv-item"><small>Escalón Catálogo</small><strong>Escalón ${inst.catalogTier || inst.danRank || 1}${inst.catalogTierOverride ? ' (manual)' : ' (auto Dan)'}</strong></div>
+            <div class="kv-item"><small>Escalón Catálogo</small><strong>${inst.role === 'master' ? 'Escalón 5 (Sahyonim · sin traslado)' : `Escalón ${inst.catalogTier || 1} (manual)`}</strong></div>
           </div>
           ${inst.onboardingNotes ? `<div class="alert-box alert-blue">${esc(inst.onboardingNotes)}</div>` : ''}
 
@@ -346,8 +396,10 @@ export async function renderMendozaView(container, ctx) {
             ${inst.phone ? `<a href="https://wa.me/${esc(inst.phone.replace(/\D+/g, ''))}" target="_blank" rel="noopener" class="btn btn-success btn-sm">WhatsApp</a>` : ''}
           </div>
 
-          <form id="id-sub-upd" class="card form-stack" style="margin:4px 0 0;padding:12px;">
-            <strong style="font-size:0.86rem;">Suscripción (${esc(inst.subscription?.label || 'Prueba')}${inst.subscription?.paidUntil ? ` · hasta ${esc(inst.subscription.paidUntil)}` : ''})</strong>
+          ${
+            canManageBilling()
+              ? `<form id="id-sub-upd" class="card form-stack" style="margin:4px 0 0;padding:12px;">
+            <strong style="font-size:0.86rem;">Suscripción (${esc(inst.subscription?.label || 'Prueba')}${inst.subscription?.paidUntil ? ` · hasta ${esc(inst.subscription.paidUntil)}` : ''})${subOriginLabel(inst.subscription) ? ` <span class="badge ${subBadgeClass(inst.subscription)}">${esc(subOriginLabel(inst.subscription))}</span>` : ''}</strong>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" id="ids-plus30" class="btn btn-primary btn-sm" style="flex:1;">+30 días</button>
               <button type="button" id="ids-exempt" class="btn btn-outline btn-sm">${inst.subscription?.billingExempt ? 'Quitar cortesía' : 'Cortesía'}</button>
@@ -360,7 +412,12 @@ export async function renderMendozaView(container, ctx) {
               </div>
               <button type="submit" class="btn btn-outline btn-sm">Fijar fecha</button>
             </div>
-          </form>
+          </form>`
+              : `<div class="card" style="margin:4px 0 0;padding:12px;">
+            <strong style="font-size:0.86rem;">Suscripción: ${esc(inst.subscription?.label || 'Prueba')}${inst.subscription?.paidUntil ? ` · hasta ${esc(inst.subscription.paidUntil)}` : ''}</strong>
+            ${subOriginLabel(inst.subscription) ? `<div style="margin-top:6px;"><span class="badge ${subBadgeClass(inst.subscription)}">${esc(subOriginLabel(inst.subscription))}</span></div>` : ''}
+          </div>`
+          }
 
           <form id="id-admin-upd" class="card form-stack" style="margin:4px 0 0;padding:12px;">
             <strong style="font-size:0.86rem;">Administrar acceso</strong>
@@ -399,13 +456,21 @@ export async function renderMendozaView(container, ctx) {
                   : '<div></div>'
               }
             </div>
-            <div class="field">
-              <label for="idu-tier">Escalón Catálogo AR</label>
-              <select id="idu-tier">
-                <option value="" ${!inst.catalogTierOverride ? 'selected' : ''}>Automático (según Dan: Escalón ${Math.min(5, Math.max(1, Number(inst.danRank || 1)))})</option>
-                ${[1, 2, 3, 4, 5].map((t) => `<option value="${t}" ${Number(inst.catalogTierOverride) === t ? 'selected' : ''}>Escalón ${t} (manual)</option>`).join('')}
-              </select>
-            </div>
+            ${
+              inst.role === 'master'
+                ? `<div class="field">
+                     <label>Escalón Catálogo AR</label>
+                     <input type="text" value="Escalón 5 (Sahyonim · sin traslado)" disabled>
+                   </div>`
+                : `<div class="field">
+                     <label for="idu-tier">Escalón Catálogo AR</label>
+                     <select id="idu-tier">
+                       <option value="1" ${Number(inst.catalogTier || 1) === 1 ? 'selected' : ''}>Escalón 1 (por defecto)</option>
+                       <option value="2" ${Number(inst.catalogTier) === 2 ? 'selected' : ''}>Escalón 2 (manual)</option>
+                       <option value="3" ${Number(inst.catalogTier) === 3 ? 'selected' : ''}>Escalón 3 (manual)</option>
+                     </select>
+                   </div>`
+            }
             <div class="field">
               <label for="idu-pin">Resetear PIN (opcional, 4-6 dígitos)</label>
               <input id="idu-pin" type="password" inputmode="numeric" minlength="4" maxlength="6" placeholder="Dejar vacío para no cambiar">
@@ -444,32 +509,38 @@ export async function renderMendozaView(container, ctx) {
             inst.subscription?.status === 'suspended' ? 'Cuenta reactivada.' : 'Cuenta suspendida (solo lectura).'
           )
         );
-        modalEl.querySelector('#id-sub-upd')?.addEventListener('submit', (ev) => {
+        const subUpdForm = modalEl.querySelector('#id-sub-upd');
+        subUpdForm?.addEventListener('submit', async (ev) => {
           ev.preventDefault();
-          const dt = modalEl.querySelector('#ids-date').value;
-          if (!dt) return;
-          runSubUpdate({ paidUntil: dt, status: 'active', billingExempt: false }, `Vencimiento fijado: ${dt}.`);
+          await withSubmitLock(subUpdForm, async () => {
+            const dt = modalEl.querySelector('#ids-date').value;
+            if (!dt) return;
+            await runSubUpdate({ paidUntil: dt, status: 'active', billingExempt: false }, `Vencimiento fijado: ${dt}.`);
+          });
         });
-        modalEl.querySelector('#id-admin-upd')?.addEventListener('submit', async (ev) => {
+        const adminUpdForm = modalEl.querySelector('#id-admin-upd');
+        adminUpdForm?.addEventListener('submit', async (ev) => {
           ev.preventDefault();
-          try {
-            await adminCtx.call('PWA_ADMIN_UPDATE_INSTRUCTOR', {
-              userId: inst.userId,
-              status: modalEl.querySelector('#idu-status').value,
-              danRank: Number(modalEl.querySelector('#idu-dan').value),
-              region: modalEl.querySelector('#idu-region')?.value || undefined,
-              role: modalEl.querySelector('#idu-role')?.value || undefined,
-              catalogTier: modalEl.querySelector('#idu-tier').value ? Number(modalEl.querySelector('#idu-tier').value) : null,
-              newPin: modalEl.querySelector('#idu-pin').value.trim()
-            });
-            playSuccess();
-            ctx.closeModal();
-            ctx.toast('Instructor actualizado.', 'ok');
-            await load(false);
-          } catch (err) {
-            playError();
-            ctx.toast(err.message || 'No se pudo actualizar.', 'err');
-          }
+          await withSubmitLock(adminUpdForm, async () => {
+            try {
+              await adminCtx.call('PWA_ADMIN_UPDATE_INSTRUCTOR', {
+                userId: inst.userId,
+                status: modalEl.querySelector('#idu-status').value,
+                danRank: Number(modalEl.querySelector('#idu-dan').value),
+                region: modalEl.querySelector('#idu-region')?.value || undefined,
+                role: modalEl.querySelector('#idu-role')?.value || undefined,
+                catalogTier: inst.role === 'master' ? 5 : Number(modalEl.querySelector('#idu-tier')?.value || 1),
+                newPin: modalEl.querySelector('#idu-pin').value.trim()
+              });
+              playSuccess();
+              ctx.closeModal();
+              ctx.toast('Instructor actualizado.', 'ok');
+              await load(false);
+            } catch (err) {
+              playError();
+              ctx.toast(err.message || 'No se pudo actualizar.', 'err');
+            }
+          });
         });
       });
     } catch (err) {
@@ -482,14 +553,42 @@ export async function renderMendozaView(container, ctx) {
   async function openNetworkCatalogModal(adminCtx, initialTab = 'orders') {
     ctx.openModal('Catálogo y Pedidos Red AR', `<div class="loading-state">Cargando pedidos consolidados y lista de precios...</div>`);
     try {
-      const [ordRes, catRes] = await Promise.all([
+      const [ordRes, catRes, recRes] = await Promise.all([
         adminCtx.call('PWA_ADMIN_GET_NETWORK_ORDERS', {}),
-        adminCtx.call('PWA_GET_CATALOG', { includeAllTiers: true, includeInactive: true })
+        adminCtx.call('PWA_GET_CATALOG', { includeAllTiers: true, includeInactive: true }),
+        isMaster ? adminCtx.call('PWA_MASTER_GET_RECEIPTS', {}) : Promise.resolve(null)
       ]);
       let netOrders = ordRes.data || { orders: [], consolidated: [] };
       let netCatalog = catRes.data || { items: [] };
-      let modalTab = initialTab;
+      let masterReceiptsData = recRes?.data || { summary: { pendingARS: 0, paidARS: 0, count: 0 }, receipts: [] };
+      const canManagePrices = Boolean(netCatalog.canManageCatalog);
+      const canMasterReceipts = isMaster || Boolean(netCatalog.canManageMasterReceipts);
+      let modalTab =
+        initialTab === 'receipts' && canMasterReceipts
+          ? 'receipts'
+          : initialTab === 'prices' && canManagePrices
+            ? 'prices'
+            : 'orders';
       let searchTxt = '';
+      let receiptSearch = '';
+      const todayDefault = new Date().toISOString().slice(0, 10);
+      let draftFechaPedido = todayDefault;
+      let draftFechaLlegada = todayDefault;
+      let draftNotas = '';
+      let draftSyncStock = true;
+      let draftLines = [];
+      let selectedCatalogId = (netCatalog.items || [])[0]?.id || '';
+      let selectedVariante = ((netCatalog.items || [])[0]?.variantes || ['Único'])[0] || 'Único';
+      let receiptBusy = false;
+
+      const getEsc5Unit = (it) => {
+        if (!it) return 0;
+        const e5 = it.escalones?.['5'];
+        if (e5 !== null && e5 !== undefined && Number.isFinite(Number(e5))) {
+          return Math.max(0, Math.round(Number(e5)));
+        }
+        return Math.max(0, Math.round(Number(it.miPrecioBaseARS ?? it.miPrecioARS ?? 0)));
+      };
 
       const renderModalBody = (modalEl) => {
         const body = modalEl.querySelector('#mza-cat-modal-root');
@@ -502,10 +601,32 @@ export async function renderMendozaView(container, ctx) {
           ? items.filter((i) => `${i.nombre} ${i.categoria} ${i.subcategoria}`.toLowerCase().includes(q))
           : items;
 
+        const rq = receiptSearch.trim().toLowerCase();
+        const receiptCatalogItems = rq
+          ? items.filter((i) => i.active !== false && `${i.nombre} ${i.categoria} ${i.subcategoria}`.toLowerCase().includes(rq))
+          : items.filter((i) => i.active !== false);
+        const activePickItem =
+          receiptCatalogItems.find((i) => i.id === selectedCatalogId) || receiptCatalogItems[0] || null;
+        if (activePickItem && activePickItem.id !== selectedCatalogId) {
+          selectedCatalogId = activePickItem.id;
+          selectedVariante = (activePickItem.variantes || ['Único'])[0] || 'Único';
+        }
+        const activeVars = activePickItem && Array.isArray(activePickItem.variantes) && activePickItem.variantes.length
+          ? activePickItem.variantes
+          : ['Único'];
+        if (!activeVars.includes(selectedVariante)) {
+          selectedVariante = activeVars[0];
+        }
+
+        const receipts = masterReceiptsData.receipts || [];
+        const recSummary = masterReceiptsData.summary || { pendingARS: 0, paidARS: 0, count: 0 };
+        const draftTotal = draftLines.reduce((acc, l) => acc + Number(l.subtotalARS || 0), 0);
+
         body.innerHTML = `
           <div class="mode-switch" style="margin-bottom:10px;">
             <button type="button" class="mode-btn ${modalTab === 'orders' ? 'active' : ''}" data-nc-tab="orders">Pedidos Red (${orders.length})</button>
-            <button type="button" class="mode-btn ${modalTab === 'prices' ? 'active' : ''}" data-nc-tab="prices">Precios AR (${items.length})</button>
+            ${canManagePrices ? `<button type="button" class="mode-btn ${modalTab === 'prices' ? 'active' : ''}" data-nc-tab="prices">Precios AR (${items.length})</button>` : ''}
+            ${canMasterReceipts ? `<button type="button" class="mode-btn ${modalTab === 'receipts' ? 'active' : ''}" data-nc-tab="receipts">Recepción / Sahyonim (${receipts.length})</button>` : ''}
           </div>
           ${
             modalTab === 'orders'
@@ -551,32 +672,157 @@ export async function renderMendozaView(container, ctx) {
                     : `<p class="hint">Ningún instructor elevó pedidos a Dirección todavía.</p>`
                 }
               `
-              : `
-                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-                  <button type="button" id="nc-bulk-pct" class="btn btn-outline btn-sm" style="flex:1;">Ajuste % inflación</button>
-                  <button type="button" id="nc-add-item" class="btn btn-primary btn-sm" style="flex:1;">+ Nuevo artículo</button>
-                </div>
-                <div class="field" style="margin-bottom:8px;">
-                  <input id="nc-search" type="search" value="${esc(searchTxt)}" placeholder="Buscar artículo para editar precios...">
-                </div>
-                <div class="form-stack">
-                  ${filteredItems
-                    .slice(0, 65)
-                    .map((it) => {
-                      const e = it.escalones || {};
-                      return `
-                        <div class="dojang-edit-card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                          <div style="min-width:0;flex:1;">
-                            <strong>${esc(it.nombre)}</strong> ${it.soloInstructor ? '<span class="badge badge-amber">Solo inst.</span>' : ''}
-                            <div class="hint">${esc(it.categoria)} · Púb: ${it.precioPublicoARS === null ? '—' : fmtCatArs(it.precioPublicoARS)}</div>
-                            <div class="hint">E1: ${e['1'] ?? '—'} · E2: ${e['2'] ?? '—'} · E3: ${e['3'] ?? '—'} · E4: ${e['4'] ?? 'est.'} · E5: ${e['5'] ?? '—'}</div>
+              : modalTab === 'prices' && canManagePrices
+                ? `
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                    <button type="button" id="nc-bulk-pct" class="btn btn-outline btn-sm" style="flex:1;">Ajuste % inflación</button>
+                    <button type="button" id="nc-add-item" class="btn btn-primary btn-sm" style="flex:1;">+ Nuevo artículo</button>
+                  </div>
+                  <div class="field" style="margin-bottom:8px;">
+                    <input id="nc-search" type="search" value="${esc(searchTxt)}" placeholder="Buscar artículo para editar precios...">
+                  </div>
+                  <div class="form-stack">
+                    ${filteredItems
+                      .slice(0, 65)
+                      .map((it) => {
+                        const e = it.escalones || {};
+                        const pubBase = it.precioPublicoBaseARS ?? it.precioPublicoARS;
+                        return `
+                          <div class="dojang-edit-card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                            <div style="min-width:0;flex:1;">
+                              <strong>${esc(it.nombre)}</strong> ${it.soloInstructor ? '<span class="badge badge-amber">Solo inst.</span>' : ''}
+                              <div class="hint">${esc(it.categoria)} · Púb Base: ${pubBase === null ? '—' : fmtCatArs(pubBase)} · Traslado: +${fmtCatArs(it.trasladoARS || 0)}</div>
+                              <div class="hint">E1: ${e['1'] ?? '—'} · E2: ${e['2'] ?? '—'} · E3: ${e['3'] ?? '—'} · E5: ${e['5'] ?? '—'}</div>
+                            </div>
+                            <button type="button" class="btn btn-outline btn-sm" data-nc-edit="${esc(it.id)}">Editar</button>
+                          </div>`;
+                      })
+                      .join('')}
+                  </div>
+                `
+                : `
+                  <div class="alert-box alert-blue" style="margin-bottom:10px;">
+                    Cálculo exclusivo en <strong>Escalón 5 (sin traslado)</strong> para liquidar a <strong>Sahyonim Mariano Saez</strong>. Al guardar, las cantidades se suman automáticamente a <strong>Mi Stock</strong>.
+                  </div>
+                  <div class="kv-grid" style="margin-bottom:10px;">
+                    <div class="kv-item">
+                      <small>Pendiente a Sahyonim</small>
+                      <strong>${esc(fmtCatArs(recSummary.pendingARS || 0))}</strong>
+                    </div>
+                    <div class="kv-item">
+                      <small>Pagado a Sahyonim</small>
+                      <strong>${esc(fmtCatArs(recSummary.paidARS || 0))}</strong>
+                    </div>
+                  </div>
+
+                  <div class="dojang-edit-card form-stack" style="margin-bottom:12px;">
+                    <strong style="font-size:0.9rem;">+ Registrar llegada de mercadería</strong>
+                    <div class="grid-2">
+                      <div class="field">
+                        <label for="mr-fecha-ped">Fecha de pedido</label>
+                        <input id="mr-fecha-ped" type="date" value="${esc(draftFechaPedido)}">
+                      </div>
+                      <div class="field">
+                        <label for="mr-fecha-lleg">Fecha de llegada</label>
+                        <input id="mr-fecha-lleg" type="date" value="${esc(draftFechaLlegada)}">
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label for="mr-item-search">Buscar artículo del catálogo</label>
+                      <input id="mr-item-search" type="search" value="${esc(receiptSearch)}" placeholder="Ej. Dobok, Tibial, Libreta...">
+                    </div>
+                    <div class="field">
+                      <label for="mr-item-select">Artículo (Esc. 5 sin traslado)</label>
+                      <select id="mr-item-select">
+                        ${
+                          receiptCatalogItems.length
+                            ? receiptCatalogItems
+                                .map((it) => `<option value="${esc(it.id)}" ${it.id === selectedCatalogId ? 'selected' : ''}>${esc(it.nombre)} — ${esc(fmtCatArs(getEsc5Unit(it)))}</option>`)
+                                .join('')
+                            : '<option value="">Sin artículos</option>'
+                        }
+                      </select>
+                    </div>
+                    <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">
+                      <div class="field" style="flex:1;min-width:110px;">
+                        <label for="mr-var-select">Variante / Talle</label>
+                        <select id="mr-var-select">
+                          ${activeVars.map((v) => `<option value="${esc(v)}" ${v === selectedVariante ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+                        </select>
+                      </div>
+                      <div class="field" style="width:76px;">
+                        <label for="mr-qty">Cant.</label>
+                        <input id="mr-qty" type="number" min="1" max="999" value="1">
+                      </div>
+                      <button type="button" id="mr-add-line" class="btn btn-outline btn-sm" style="min-height:42px;">+ Agregar</button>
+                    </div>
+
+                    ${
+                      draftLines.length
+                        ? `<div class="kv-list" style="margin-top:4px;">
+                            ${draftLines
+                              .map(
+                                (l, idx) => `
+                                <div class="list-item" style="gap:8px;">
+                                  <div style="min-width:0;flex:1;">
+                                    <strong>${l.qty}× ${esc(l.nombre)}</strong>
+                                    <div class="hint">${esc(l.variante)} · Esc. 5: ${esc(fmtCatArs(l.esc5Unit))} c/u</div>
+                                  </div>
+                                  <div style="display:flex;align-items:center;gap:6px;">
+                                    <strong>${esc(fmtCatArs(l.subtotalARS))}</strong>
+                                    <button type="button" class="btn btn-outline btn-sm" data-mr-rm-idx="${idx}" aria-label="Quitar">✕</button>
+                                  </div>
+                                </div>`
+                              )
+                              .join('')}
                           </div>
-                          <button type="button" class="btn btn-outline btn-sm" data-nc-edit="${esc(it.id)}">Editar</button>
-                        </div>`;
-                    })
-                    .join('')}
-                </div>
-              `
+                          <div class="kv-item" style="background:#080808;color:#F8FAFC;">
+                            <small style="color:#CBD5E1;">Total a pagar a Sahyonim Mariano Saez (Esc. 5 sin traslado)</small>
+                            <strong style="color:#FDE68A;">${esc(fmtCatArs(draftTotal))}</strong>
+                          </div>`
+                        : `<p class="hint" style="margin:0;">Agregue los artículos recibidos para calcular el total automático a Sahyonim Mariano Saez.</p>`
+                    }
+
+                    <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;">
+                      <input id="mr-sync-stock" type="checkbox" ${draftSyncStock ? 'checked' : ''}>
+                      Sumar cantidades automáticamente a <strong>Mi Stock</strong>
+                    </label>
+                    <div class="field">
+                      <label for="mr-notas">Notas (opcional)</label>
+                      <input id="mr-notas" type="text" value="${esc(draftNotas)}" placeholder="Ej. Encomienda / remito">
+                    </div>
+                    <button type="button" id="mr-save-btn" class="btn btn-primary" ${receiptBusy || !draftLines.length ? 'disabled' : ''}>
+                      ${receiptBusy ? 'Guardando...' : `Guardar recepción (${draftLines.length})`}
+                    </button>
+                  </div>
+
+                  <strong style="display:block;margin-bottom:6px;">Historial de Recepciones (${receipts.length})</strong>
+                  ${
+                    receipts.length
+                      ? receipts
+                          .map((r) => {
+                            const isPaid = r.estadoPago === 'Pagado';
+                            const itemsTxt = (r.items || []).map((x) => `${x.qty}× ${x.nombre} (${x.variante})`).join(' · ');
+                            return `
+                              <div class="dojang-edit-card">
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                                  <strong>Llegó ${esc(r.fechaLlegada)}</strong>
+                                  <span class="badge ${isPaid ? 'badge-green' : 'badge-amber'}">${esc(r.estadoPago)}</span>
+                                </div>
+                                <div class="hint">${esc(r.id)} · Pedido: ${esc(r.fechaPedido)}${isPaid && r.fechaPago ? ` · Pagado: ${esc(r.fechaPago)}` : ''} · <strong>${esc(fmtCatArs(r.totalSahyonimARS))}</strong></div>
+                                <div style="font-size:0.85rem;margin-top:4px;">${esc(itemsTxt)}</div>
+                                ${r.notas ? `<div class="hint" style="margin-top:4px;">Nota: ${esc(r.notas)}</div>` : ''}
+                                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+                                  <button type="button" class="btn btn-outline btn-sm" data-mr-toggle="${esc(r.id)}">${isPaid ? 'Pasar a Pendiente' : 'Marcar Pagado'}</button>
+                                  <button type="button" class="btn btn-outline btn-sm" data-mr-wa="${esc(r.id)}">Copiar detalle WA</button>
+                                  <button type="button" class="btn btn-outline btn-sm" style="color:#DC2626;border-color:#FCA5A5;" data-mr-del="${esc(r.id)}">Eliminar</button>
+                                </div>
+                              </div>`;
+                          })
+                          .join('')
+                      : `<p class="hint">Todavía no registró recepciones de mercadería.</p>`
+                  }
+                `
           }
         `;
 
@@ -637,6 +883,160 @@ export async function renderMendozaView(container, ctx) {
             });
           });
         });
+
+        // Eventos pestaña Recepción / Sahyonim
+        body.querySelector('#mr-fecha-ped')?.addEventListener('change', (ev) => {
+          draftFechaPedido = ev.target.value || todayDefault;
+        });
+        body.querySelector('#mr-fecha-lleg')?.addEventListener('change', (ev) => {
+          draftFechaLlegada = ev.target.value || todayDefault;
+        });
+        body.querySelector('#mr-sync-stock')?.addEventListener('change', (ev) => {
+          draftSyncStock = ev.target.checked;
+        });
+        body.querySelector('#mr-notas')?.addEventListener('input', (ev) => {
+          draftNotas = ev.target.value || '';
+        });
+
+        body.querySelector('#mr-item-search')?.addEventListener('input', (ev) => {
+          receiptSearch = ev.target.value || '';
+          const pos = ev.target.selectionStart;
+          renderModalBody(modalEl);
+          const inp = modalEl.querySelector('#mr-item-search');
+          if (inp) {
+            inp.focus();
+            if (typeof pos === 'number') inp.setSelectionRange(pos, pos);
+          }
+        });
+
+        body.querySelector('#mr-item-select')?.addEventListener('change', (ev) => {
+          selectedCatalogId = ev.target.value;
+          const chosen = items.find((i) => i.id === selectedCatalogId);
+          selectedVariante = (chosen?.variantes || ['Único'])[0] || 'Único';
+          renderModalBody(modalEl);
+        });
+
+        body.querySelector('#mr-var-select')?.addEventListener('change', (ev) => {
+          selectedVariante = ev.target.value;
+        });
+
+        body.querySelector('#mr-add-line')?.addEventListener('click', () => {
+          const cid = modalEl.querySelector('#mr-item-select')?.value || selectedCatalogId;
+          const item = items.find((i) => i.id === cid);
+          if (!item) return;
+          const variante = modalEl.querySelector('#mr-var-select')?.value || selectedVariante || 'Único';
+          const qty = Math.max(1, Math.min(999, Math.round(Number(modalEl.querySelector('#mr-qty')?.value || 1))));
+          const esc5Unit = getEsc5Unit(item);
+          const existing = draftLines.find((l) => l.catalogId === item.id && l.variante === variante);
+          if (existing) {
+            existing.qty += qty;
+            existing.subtotalARS = existing.qty * existing.esc5Unit;
+          } else {
+            draftLines.push({
+              catalogId: item.id,
+              nombre: item.nombre,
+              variante,
+              qty,
+              esc5Unit,
+              subtotalARS: qty * esc5Unit
+            });
+          }
+          playTap();
+          renderModalBody(modalEl);
+        });
+
+        body.querySelectorAll('[data-mr-rm-idx]').forEach((b) => {
+          b.addEventListener('click', () => {
+            const idx = Number(b.getAttribute('data-mr-rm-idx'));
+            draftLines.splice(idx, 1);
+            playTap();
+            renderModalBody(modalEl);
+          });
+        });
+
+        body.querySelector('#mr-save-btn')?.addEventListener('click', async () => {
+          if (!draftLines.length || receiptBusy) return;
+          receiptBusy = true;
+          renderModalBody(modalEl);
+          try {
+            const res = await adminCtx.call('PWA_MASTER_CREATE_RECEIPT', {
+              fechaPedido: draftFechaPedido,
+              fechaLlegada: draftFechaLlegada,
+              syncStock: draftSyncStock,
+              notas: draftNotas,
+              items: draftLines.map((l) => ({ catalogId: l.catalogId, variante: l.variante, qty: l.qty }))
+            });
+            masterReceiptsData = res.data || masterReceiptsData;
+            draftLines = [];
+            draftNotas = '';
+            receiptBusy = false;
+            playSuccess();
+            ctx.toast(draftSyncStock ? 'Recepción guardada y sumada a Mi Stock.' : 'Recepción guardada.', 'ok');
+            renderModalBody(modalEl);
+          } catch (err) {
+            receiptBusy = false;
+            playError();
+            ctx.toast(err.message || 'No se pudo guardar la recepción.', 'err');
+            renderModalBody(modalEl);
+          }
+        });
+
+        body.querySelectorAll('[data-mr-toggle]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const id = b.getAttribute('data-mr-toggle');
+            const rec = (masterReceiptsData.receipts || []).find((x) => x.id === id);
+            if (!rec) return;
+            const nextStatus = rec.estadoPago === 'Pagado' ? 'Pendiente' : 'Pagado';
+            try {
+              const res = await adminCtx.call('PWA_MASTER_UPDATE_RECEIPT_STATUS', { id, estadoPago: nextStatus });
+              masterReceiptsData = res.data || masterReceiptsData;
+              playSuccess();
+              ctx.toast(`Recepción marcada como ${nextStatus}.`, 'ok');
+              renderModalBody(modalEl);
+            } catch (err) {
+              playError();
+              ctx.toast(err.message || 'No se pudo actualizar el estado.', 'err');
+            }
+          });
+        });
+
+        body.querySelectorAll('[data-mr-wa]').forEach((b) => {
+          b.addEventListener('click', () => {
+            const id = b.getAttribute('data-mr-wa');
+            const rec = (masterReceiptsData.receipts || []).find((x) => x.id === id);
+            if (!rec) return;
+            const lines = (rec.items || []).map((x) => `• ${x.qty}× ${x.nombre} (${x.variante}) — ${fmtCatArs(x.subtotalARS)}`);
+            const msg = [
+              `Estimado Sahyonim Mariano Saez, le comparto el detalle de mercadería recibida el ${rec.fechaLlegada} (pedido ${rec.fechaPedido}):`,
+              ...lines,
+              `Total Escalón 5 (sin traslado): ${fmtCatArs(rec.totalSahyonimARS)}.`,
+              `Estado: ${rec.estadoPago}.`
+            ].join('\n');
+            copyText(msg, 'Detalle formal para Sahyonim');
+          });
+        });
+
+        body.querySelectorAll('[data-mr-del]').forEach((b) => {
+          b.addEventListener('click', async () => {
+            const id = b.getAttribute('data-mr-del');
+            const rec = (masterReceiptsData.receipts || []).find((x) => x.id === id);
+            if (!rec) return;
+            const msg = rec.stockSynced
+              ? `¿Eliminar recepción ${id}? También se descontarán esas cantidades de Mi Stock.`
+              : `¿Eliminar recepción ${id}?`;
+            if (!window.confirm(msg)) return;
+            try {
+              const res = await adminCtx.call('PWA_MASTER_DELETE_RECEIPT', { id, revertStock: rec.stockSynced });
+              masterReceiptsData = res.data || masterReceiptsData;
+              playSuccess();
+              ctx.toast('Recepción eliminada.', 'ok');
+              renderModalBody(modalEl);
+            } catch (err) {
+              playError();
+              ctx.toast(err.message || 'No se pudo eliminar.', 'err');
+            }
+          });
+        });
       };
 
       ctx.openModal('Catálogo y Pedidos Red AR', `<div id="mza-cat-modal-root"></div>`, (modalEl) => {
@@ -647,6 +1047,53 @@ export async function renderMendozaView(container, ctx) {
       ctx.closeModal();
       ctx.toast(err.message || 'No se pudo cargar Catálogo Red.', 'err');
     }
+  }
+
+  function openManageNoticeModal(callNoticeApi, item) {
+    const html = `
+      <form id="mza-notice-form" class="form-stack">
+        <div class="alert-box alert-blue" style="margin:0;">
+          <strong>${esc(item.instructorName)}</strong> · ${esc(item.category)}${item.priority === 'alta' ? ' · 🔴 Prioridad alta' : ''}<br>
+          <strong>${esc(item.title)}</strong><br>
+          <span style="font-size:0.84rem;">${esc(item.message)}</span>
+        </div>
+        <div class="field">
+          <label for="mn-status">Estado</label>
+          <select id="mn-status">
+            ${['Pendiente', 'Leído', 'Resuelto'].map((st) => `<option value="${st}" ${item.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label for="mn-reply">${usted ? 'Su respuesta para el instructor' : 'Respuesta para el instructor'}</label>
+          <textarea id="mn-reply" rows="3" maxlength="1000" placeholder="${usted ? 'Escriba una respuesta breve...' : 'Ej. Recibido, lo coordinamos esta semana.'}">${esc(item.reply || '')}</textarea>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg">${usted ? 'Guardar actualización' : 'Guardar respuesta'}</button>
+      </form>
+    `;
+    ctx.openModal(`Aviso · ${item.id}`, html, (modalEl) => {
+      const ntForm = modalEl.querySelector('#mza-notice-form');
+      ntForm?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await withSubmitLock(ntForm, async () => {
+          playTap();
+          try {
+            const res = await callNoticeApi('PWA_UPDATE_SUPERIOR_NOTICE_STATUS', {
+              id: item.id,
+              status: modalEl.querySelector('#mn-status').value,
+              reply: modalEl.querySelector('#mn-reply').value.trim()
+            });
+            noticesData = res?.data || noticesData;
+            playSuccess();
+            ctx.closeModal();
+            ctx.toast('Aviso actualizado.', 'ok');
+            render();
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo actualizar el aviso.', 'err');
+          }
+        });
+      });
+    });
   }
 
   function openManageFeedbackModal(adminCtx, item) {
@@ -671,24 +1118,27 @@ export async function renderMendozaView(container, ctx) {
       </form>
     `;
     ctx.openModal(`Buzón App · ${item.id}`, html, (modalEl) => {
-      modalEl.querySelector('#mza-fb-form')?.addEventListener('submit', async (e) => {
+      const fbForm = modalEl.querySelector('#mza-fb-form');
+      fbForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        playTap();
-        try {
-          const res = await adminCtx.call('PWA_ADMIN_UPDATE_FEEDBACK', {
-            id: item.id,
-            status: modalEl.querySelector('#mfb-status').value,
-            adminReply: modalEl.querySelector('#mfb-reply').value.trim()
-          });
-          feedbackData = res?.data || feedbackData;
-          playSuccess();
-          ctx.closeModal();
-          ctx.toast('Buzón actualizado.', 'ok');
-          render();
-        } catch (err) {
-          playError();
-          ctx.toast(err.message || 'No se pudo actualizar el pedido.', 'err');
-        }
+        await withSubmitLock(fbForm, async () => {
+          playTap();
+          try {
+            const res = await adminCtx.call('PWA_ADMIN_UPDATE_FEEDBACK', {
+              id: item.id,
+              status: modalEl.querySelector('#mfb-status').value,
+              adminReply: modalEl.querySelector('#mfb-reply').value.trim()
+            });
+            feedbackData = res?.data || feedbackData;
+            playSuccess();
+            ctx.closeModal();
+            ctx.toast('Buzón actualizado.', 'ok');
+            render();
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo actualizar el pedido.', 'err');
+          }
+        });
       });
     });
   }
@@ -719,14 +1169,8 @@ export async function renderMendozaView(container, ctx) {
         const loaded = Number(r.activosCount || 0);
         const alumText = declared > 0 && loaded < declared ? `${loaded} App / ~${declared} decl.` : `${loaded} alum.`;
         const sub = r.subscription || null;
-        const subBadgeCls =
-          sub?.status === 'suspended'
-            ? 'badge-red'
-            : sub?.status === 'grace'
-              ? 'badge-amber'
-              : sub?.status === 'active' || sub?.status === 'exempt'
-                ? 'badge-green'
-                : 'badge-blue';
+        const subBadgeCls = subBadgeClass(sub);
+        const subOrigin = subOriginLabel(sub);
         return `
           <div class="card">
             <div class="card-header" style="margin-bottom:8px;">
@@ -737,6 +1181,7 @@ export async function renderMendozaView(container, ctx) {
               <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
                 <span class="badge badge-gold">${Number(r.sedesCount || 0)} sedes · ${esc(alumText)}</span>
                 ${sub ? `<span class="badge ${subBadgeCls}">${esc(sub.label)}${sub.daysLeft !== null && sub.daysLeft >= 0 ? ` (${sub.daysLeft}d)` : ''}</span>` : ''}
+                ${subOrigin && subOrigin !== 'Cortesía' ? `<span class="badge">${esc(subOrigin)}</span>` : ''}
               </div>
             </div>
             <div class="kv-grid" style="margin-bottom:8px;">
@@ -749,7 +1194,7 @@ export async function renderMendozaView(container, ctx) {
               canManage
                 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
                      <button type="button" class="btn btn-primary btn-sm" data-inst-detail="${esc(r.userId)}">Ficha y Dojangs</button>
-                     ${sub && !sub.billingExempt ? `<button type="button" class="btn btn-outline btn-sm" data-inst-plus30="${esc(r.userId)}">+30d</button>` : ''}
+                     ${sub && !sub.billingExempt && canManageBilling() ? `<button type="button" class="btn btn-outline btn-sm" data-inst-plus30="${esc(r.userId)}">+30d</button>` : ''}
                      <button type="button" class="btn btn-outline btn-sm" data-copy-inst="${esc(r.loginHandle || r.userId)}">App</button>
                      <button type="button" class="btn btn-outline btn-sm" data-copy-stu="${esc(r.publicSlug || r.userId)}">Enlace Alumnos</button>
                      ${r.phone ? `<a href="https://wa.me/${esc(String(r.phone).replace(/\D+/g, ''))}" target="_blank" rel="noopener" class="btn btn-success btn-sm">WA</a>` : ''}
@@ -804,7 +1249,7 @@ export async function renderMendozaView(container, ctx) {
       <div class="card hero-card mendoza-hero">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
           <div>
-            <div class="hero-label">${isMaster ? 'Tablero Global y Línea Red' : isMiRed ? 'Saldo Pendiente Mi Red' : tr('Saldo Pendiente Línea Mendoza', 'Saldo in Sospeso Linea Mendoza')}</div>
+            <div class="hero-label">${isMaster ? 'Tablero Global y Línea Red' : isEurDirect ? 'Saldo Pendiente Red Mendoza' : isMiRed ? 'Saldo Pendiente Mi Red' : tr('Saldo Pendiente Línea Mendoza', 'Saldo in Sospeso Linea Mendoza')}</div>
             <div class="hero-amount">${fmtArs(liq.saldoPendienteARS)}</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -845,7 +1290,7 @@ export async function renderMendozaView(container, ctx) {
                <div class="card-header" style="margin-bottom:8px;">
                  <div>
                    <h3 class="card-title">${tr('Enlace para Instructores', 'Link per Istruttori')}</h3>
-                   <p class="card-sub">${tr('Mandáselo por WhatsApp para que carguen salones, Dojangs, alumnos base y armen su App.', 'Invia su WhatsApp per registrare Dojang, orari, allievi base e attivare la loro App.')}</p>
+                   <p class="card-sub">${tr('Exclusivo para instructores directos de tu línea (al abrirlo verán tu nombre como Sabonim superior).', 'Esclusivo per istruttori diretti della tua linea (vedranno il tuo nome come Sabonim superiore).')}</p>
                  </div>
                  ${adminCtx.mode === 'secondary' ? `<button type="button" id="mza-disconnect-btn" class="btn btn-outline btn-sm">${tr('Desconectar', 'Scollega')}</button>` : ''}
                </div>
@@ -853,8 +1298,8 @@ export async function renderMendozaView(container, ctx) {
                  ${inviteUrl ? `<a href="${esc(inviteUrl)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">${tr('Abrir', 'Apri')}</a>` : ''}
                  <button type="button" id="mza-copy-invite" class="btn btn-outline btn-sm" style="flex:1;">${tr('Copiar enlace instructores', 'Copia link istruttori')}</button>
                  <button type="button" id="mza-wa-invite" class="btn btn-success btn-sm" style="flex:1;">${tr('Enviar por WA', 'Invia su WA')}</button>
-                 <button type="button" id="mza-billing-btn" class="btn btn-outline btn-sm">${tr('Datos de cobro', 'Dati incasso')}</button>
-                 <button type="button" id="mza-catalog-btn" class="btn btn-primary btn-sm" style="flex:1;">${tr('Catálogo y Pedidos Red', 'Catalogo e Ordini Rete')}</button>
+                 ${canManageBilling() ? `<button type="button" id="mza-billing-btn" class="btn btn-outline btn-sm">${tr('Datos de cobro', 'Dati incasso')}</button>` : ''}
+                 ${!isEurDirect ? `<button type="button" id="mza-catalog-btn" class="btn btn-primary btn-sm" style="flex:1;">${tr('Catálogo y Pedidos Red', 'Catalogo e Ordini Rete')}</button>` : ''}
                </div>
              </div>`
           : ''
@@ -877,6 +1322,13 @@ export async function renderMendozaView(container, ctx) {
           ${tr('Liquidación', 'Rendiconto')} (${eventos.length})
         </button>
         ${
+          adminCtx || isDemo
+            ? `<button type="button" class="subtab-btn ${subTab === 'avisos' ? 'active' : ''}" data-mza-tab="avisos">
+                 📣 Avisos (${Number(noticesData?.pendingCount ?? 0)})
+               </button>`
+            : ''
+        }
+        ${
           adminCtx?.userId === 'pablo'
             ? `<button type="button" class="subtab-btn ${subTab === 'buzon' ? 'active' : ''}" data-mza-tab="buzon">
                  💬 Buzón App (${Number(feedbackData?.pendingCount ?? 0)})
@@ -886,7 +1338,59 @@ export async function renderMendozaView(container, ctx) {
       </div>
 
       ${
-        subTab === 'buzon' && adminCtx?.userId === 'pablo'
+        subTab === 'avisos' && (adminCtx || isDemo)
+          ? (() => {
+              const ntItems = Array.isArray(noticesData?.inboxItems)
+                ? noticesData.inboxItems
+                : Array.isArray(noticesData?.items)
+                  ? noticesData.items
+                  : [];
+              const sentItems = Array.isArray(noticesData?.sentItems) ? noticesData.sentItems : [];
+              const inboxHtml = ntItems.length
+                ? ntItems
+                    .map((nt) => {
+                      const stCls = nt.status === 'Resuelto' ? 'badge-green' : nt.status === 'Leído' ? 'badge-blue' : 'badge-amber';
+                      return `
+                        <div class="card">
+                          <div class="card-header" style="margin-bottom:6px;">
+                            <div>
+                              <strong>${nt.priority === 'alta' ? '🔴 ' : ''}${esc(nt.title)}</strong>
+                              <div class="hint">${esc(nt.instructorName)} · ${esc(nt.category)}</div>
+                            </div>
+                            <span class="badge ${stCls}">${esc(nt.status)}</span>
+                          </div>
+                          <p style="margin:0 0 8px;font-size:0.88rem;">${esc(nt.message)}</p>
+                          ${nt.reply ? `<div class="alert-box alert-blue" style="margin:0 0 8px;padding:7px 10px;font-size:0.82rem;"><strong>${usted ? 'Su respuesta:' : 'Tu respuesta:'}</strong> ${esc(nt.reply)}</div>` : ''}
+                          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                            <span class="hint">${esc(nt.id)} · ${esc(String(nt.createdAt || '').slice(0, 10))}</span>
+                            <button type="button" class="btn btn-primary btn-sm" data-nt-manage="${esc(nt.id)}">Responder / Estado</button>
+                          </div>
+                        </div>`;
+                    })
+                    .join('')
+                : `<div class="card"><div class="empty-state">${usted ? 'No hay avisos recibidos de su línea todavía.' : 'No hay avisos de tu línea todavía.'}</div></div>`;
+              const sentHtml = sentItems.length
+                ? `<details class="card" style="padding:10px 12px;margin-top:8px;">
+                     <summary style="cursor:pointer;font-size:0.86rem;font-weight:700;">Mis avisos enviados (${sentItems.length})</summary>
+                     <div class="form-stack" style="margin-top:8px;">
+                       ${sentItems
+                         .map((s) => {
+                           const stCls = s.status === 'Resuelto' ? 'badge-green' : s.status === 'Leído' ? 'badge-blue' : 'badge-amber';
+                           return `<div class="dojang-edit-card" style="padding:8px 10px;">
+                             <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">
+                               <strong>${esc(s.title)}</strong><span class="badge ${stCls}">${esc(s.status)}</span>
+                             </div>
+                             <div class="hint" style="margin:3px 0 0;">${esc(s.message)}</div>
+                             ${s.reply ? `<div class="alert-box alert-blue" style="margin:6px 0 0;padding:6px 8px;font-size:0.78rem;"><strong>Respuesta:</strong> ${esc(s.reply)}</div>` : ''}
+                           </div>`;
+                         })
+                         .join('')}
+                     </div>
+                   </details>`
+                : '';
+              return `${inboxHtml}${sentHtml}`;
+            })()
+          : subTab === 'buzon' && adminCtx?.userId === 'pablo'
           ? (() => {
               const fbItems = Array.isArray(feedbackData?.items) ? feedbackData.items : [];
               if (!fbItems.length) {
@@ -1069,9 +1573,10 @@ export async function renderMendozaView(container, ctx) {
         ctx.toast('No se encontró el enlace de invitación.', 'warn');
         return;
       }
+      const redLabel = isEurDirect ? 'Red CHS' : 'Red CHS Argentina';
       const msg = usted
-        ? `Estimado/a, le comparto el enlace de Red CHS Argentina para cargar o actualizar sus salones/Dojangs, turnos y activar su App CHS:\n🔗 ${inviteUrl}\n¡Saludos cordiales!`
-        : `¡Hola! Te paso el enlace de Red CHS Argentina para cargar o actualizar tus salones/Dojangs, turnos y armar tu App CHS + enlace para alumnos:\n🔗 ${inviteUrl}\nCualquier duda avisame. ¡Un abrazo! 🥋`;
+        ? `Estimado/a, le comparto el enlace de ${redLabel} para cargar o actualizar sus salones/Dojangs, turnos y activar su App CHS:\n🔗 ${inviteUrl}\n¡Saludos cordiales!`
+        : `¡Hola! Te paso el enlace de ${redLabel} para cargar o actualizar tus salones/Dojangs, turnos y armar tu App CHS + enlace para alumnos:\n🔗 ${inviteUrl}\nCualquier duda avisame. ¡Un abrazo! 🥋`;
       window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
     });
 
@@ -1112,6 +1617,17 @@ export async function renderMendozaView(container, ctx) {
       render();
     });
 
+    container.querySelectorAll('[data-nt-manage]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        const id = btn.getAttribute('data-nt-manage');
+        const list = Array.isArray(noticesData?.inboxItems) ? noticesData.inboxItems : Array.isArray(noticesData?.items) ? noticesData.items : [];
+        const item = list.find((x) => x.id === id);
+        const callNoticeApi = adminCtx ? (act, p) => adminCtx.call(act, p) : isDemo ? (act, p) => callApi(act, p) : null;
+        if (callNoticeApi && item) openManageNoticeModal(callNoticeApi, item);
+      });
+    });
+
     container.querySelectorAll('[data-fb-manage]').forEach((btn) => {
       btn.addEventListener('click', () => {
         playTap();
@@ -1147,6 +1663,14 @@ export async function renderMendozaView(container, ctx) {
         secondaryMzaData = null;
       }
       const postAdminCtx = getAdminContext();
+      if (postAdminCtx || isDemo) {
+        try {
+          const ntRes = postAdminCtx
+            ? await postAdminCtx.call('PWA_GET_SUPERIOR_NOTICES', {})
+            : await callApi('PWA_GET_SUPERIOR_NOTICES', {});
+          noticesData = ntRes?.data || null;
+        } catch (_) {}
+      }
       if (postAdminCtx?.userId === 'pablo') {
         try {
           const fbRes = await postAdminCtx.call('PWA_GET_FEEDBACK', {});
@@ -1174,6 +1698,17 @@ export async function renderMendozaView(container, ctx) {
   }
 
   await load(false);
+
+  try {
+    const pendingModal = sessionStorage.getItem('chs_open_mza_modal');
+    if (pendingModal) {
+      sessionStorage.removeItem('chs_open_mza_modal');
+      const postCtx = getAdminContext();
+      if (postCtx && !destroyed && (ctx.isActive ? ctx.isActive() : true)) {
+        openNetworkCatalogModal(postCtx, pendingModal);
+      }
+    }
+  } catch (_) {}
 
   return {
     refresh: () => load(true),

@@ -1,0 +1,2033 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Catalogo Dobok &amp; Protezioni — CHUL HAK SAN · ITFU</title>
+  <style>
+    <?!= chsBrandCss ?>
+    :root {
+      --bg: #F8FAFC;
+      --card: #FFFFFF;
+      --surface-2: #F1F5F9;
+      --navy: #080808;
+      --navy-soft: #18181B;
+      --accent: #ED3237;
+      --accent-hover: #C8232A;
+      --accent-soft: #FFF1F2;
+      --accent-border: #FECDD3;
+      --green: #15803D;
+      --green-soft: #DCFCE7;
+      --text: #0F172A;
+      --text-2: #334155;
+      --muted: #475569;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --radius: 16px;
+      --shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { max-width: 100%; overflow-x: hidden; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.4;
+      padding: 0 0 92px;
+    }
+    body.sheet-open { overflow: hidden; }
+
+    /* Compact Header */
+    .hdr {
+      background: var(--card);
+      border-top: 3px solid var(--accent);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 14px;
+    }
+    .hdr-inner {
+      max-width: 820px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .hdr-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .hdr-logo {
+      width: 40px;
+      height: 40px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+    .hdr-title {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 900;
+      color: var(--navy);
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+    }
+    .hdr-sub {
+      margin: 1px 0 0;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hdr-cart-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-width: 42px;
+      height: 40px;
+      padding: 0 11px;
+      border-radius: 12px;
+      border: 1.5px solid var(--border-strong);
+      background: var(--card);
+      color: var(--navy);
+      font-size: 15px;
+      font-weight: 800;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .hdr-cart-btn.has-items {
+      border-color: var(--navy);
+      background: var(--navy);
+      color: #FFFFFF;
+    }
+    .hdr-cart-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 19px;
+      height: 19px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #FFFFFF;
+      font-size: 11px;
+      font-weight: 900;
+    }
+
+    /* Sticky Filter Bar */
+    .filter-bar {
+      position: sticky;
+      top: 0;
+      z-index: 35;
+      background: rgba(248, 250, 252, 0.95);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 9px 12px;
+    }
+    .filter-inner {
+      max-width: 820px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .filter-inner::-webkit-scrollbar { display: none; }
+    .pill-btn {
+      border: 1.5px solid var(--border-strong);
+      background: var(--card);
+      color: var(--text-2);
+      border-radius: 999px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: transform 0.12s ease, background 0.15s ease, color 0.15s ease;
+    }
+    @media (max-width: 420px) {
+      .filter-inner { gap: 5px; }
+      .pill-btn { padding: 6px 10px; font-size: 12px; }
+      .pill-sep { margin: 0 1px; }
+    }
+    .pill-btn:active { transform: scale(0.97); }
+    .pill-btn.active {
+      background: var(--navy);
+      color: #FFFFFF;
+      border-color: var(--navy);
+    }
+    .pill-sep {
+      width: 1px;
+      height: 22px;
+      background: var(--border-strong);
+      flex-shrink: 0;
+      margin: 0 2px;
+    }
+    .pill-guide {
+      border-color: var(--border-strong);
+      background: var(--surface-2);
+      color: var(--navy);
+    }
+
+    /* Main Container */
+    .wrap {
+      max-width: 820px;
+      margin: 12px auto 0;
+      padding: 0 12px;
+    }
+    .sec-group { margin-bottom: 18px; }
+    .sec-kicker {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: 4px 2px 9px;
+      font-size: 13px;
+      font-weight: 900;
+      color: var(--navy);
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+    .sec-count {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: none;
+    }
+
+    /* Visual Product Cards */
+    .hero-card {
+      background: var(--card);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.14s ease;
+      margin-bottom: 12px;
+    }
+    .hero-card:active { transform: scale(0.99); }
+    .hero-stage {
+      background: #FFFFFF;
+      padding: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-bottom: 1px solid var(--surface-2);
+      position: relative;
+    }
+    .hero-img {
+      width: 100%;
+      max-width: 240px;
+      aspect-ratio: 1 / 1;
+      object-fit: contain;
+      display: block;
+    }
+    .pack-trio {
+      display: grid;
+      grid-template-columns: 1.15fr 0.9fr 0.9fr;
+      gap: 8px;
+      width: 100%;
+      max-width: 440px;
+      align-items: center;
+    }
+    .pack-trio-cell {
+      background: #FFFFFF;
+      border-radius: 12px;
+      padding: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      aspect-ratio: 1 / 1;
+    }
+    .pack-trio-cell img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .pack-strip {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 6px;
+      padding: 10px 12px 2px;
+      background: #FFFFFF;
+    }
+    .pack-thumb {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      text-align: center;
+    }
+    .pack-thumb-box {
+      width: 100%;
+      max-width: 56px;
+      aspect-ratio: 1 / 1;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #FFFFFF;
+      padding: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pack-thumb-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .pack-thumb span {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--muted);
+      line-height: 1.15;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+
+    .card-foot {
+      padding: 12px 14px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .card-meta { min-width: 0; flex: 1; }
+    .card-title-lg {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 900;
+      color: var(--navy);
+      line-height: 1.25;
+    }
+    .card-sub-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 5px;
+    }
+    .price-tag {
+      font-size: 16px;
+      font-weight: 900;
+      color: var(--accent);
+      white-space: nowrap;
+    }
+    .tag-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      color: var(--text-2);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .in-bag-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--green-soft);
+      color: var(--green);
+      font-size: 11px;
+      font-weight: 800;
+    }
+    .color-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .cdot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 1px solid rgba(15, 23, 42, 0.2);
+      display: inline-block;
+    }
+    .cdot-rosso { background: #ED3237; }
+    .cdot-blu { background: #1D4ED8; }
+    .cdot-bianco { background: #FFFFFF; }
+    .cdot-trasp { background: #E2E8F0; }
+
+    .cta-dark {
+      background: var(--navy);
+      color: #FFFFFF;
+      border: 0;
+      border-radius: 999px;
+      padding: 10px 16px;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .cta-dark:active { transform: scale(0.97); }
+
+    /* 2-Column Visual Grid */
+    .prod-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (min-width: 640px) {
+      .prod-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    }
+    .grid-card {
+      background: var(--card);
+      border: 1.5px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+      transition: transform 0.14s ease;
+    }
+    .grid-card:active { transform: scale(0.985); }
+    .grid-img-box {
+      position: relative;
+      background: #FFFFFF;
+      aspect-ratio: 1 / 1;
+      padding: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-bottom: 1px solid var(--surface-2);
+    }
+    .grid-img-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .grid-qty-badge {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: var(--green);
+      color: #FFFFFF;
+      font-size: 11px;
+      font-weight: 900;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .grid-body {
+      padding: 10px 11px 11px;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      gap: 6px;
+    }
+    .grid-title {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 800;
+      color: var(--navy);
+      line-height: 1.25;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      min-height: 34px;
+    }
+    .grid-foot {
+      margin-top: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-top: 2px;
+    }
+    .grid-price {
+      font-size: 14.5px;
+      font-weight: 900;
+      color: var(--accent);
+      white-space: nowrap;
+    }
+    .grid-add-btn {
+      border: 1.5px solid var(--border-strong);
+      background: var(--card);
+      color: var(--navy);
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    /* Sticky Floating Summary Bar */
+    .sticky-bar {
+      position: fixed;
+      left: 10px;
+      right: 10px;
+      bottom: max(10px, env(safe-area-inset-bottom));
+      z-index: 45;
+      max-width: 796px;
+      margin: 0 auto;
+      background: var(--navy);
+      color: #FFFFFF;
+      border-top: 2px solid var(--accent);
+      border-radius: 16px;
+      padding: 10px 14px;
+      box-shadow: 0 10px 28px rgba(8, 8, 8, 0.34);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .sticky-info { min-width: 0; }
+    .sticky-count { font-size: 13.5px; font-weight: 900; color: #FFFFFF; }
+    .sticky-sub { font-size: 11px; color: #CBD5E1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sticky-cta {
+      background: var(--accent);
+      color: #FFFFFF;
+      border: 0;
+      border-radius: 999px;
+      padding: 10px 16px;
+      font-size: 13px;
+      font-weight: 900;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* Bottom Sheet Modal System */
+    .sheet-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 70;
+      background: rgba(15, 23, 42, 0.62);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 0;
+    }
+    @media (min-width: 640px) {
+      .sheet-backdrop { align-items: center; padding: 18px; }
+    }
+    .sheet-panel {
+      width: 100%;
+      max-width: 540px;
+      max-height: 90vh;
+      background: var(--card);
+      border-radius: 22px 22px 0 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 -10px 34px rgba(0, 0, 0, 0.28);
+      animation: sheetUp 0.18s ease-out;
+    }
+    @media (min-width: 640px) {
+      .sheet-panel { border-radius: 20px; max-height: 88vh; }
+    }
+    @keyframes sheetUp {
+      from { transform: translateY(18px); opacity: 0.92; }
+      to { transform: translateY(0); opacity: 1; }
+    }
+    .sheet-handle {
+      width: 40px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border-strong);
+      margin: 9px auto 2px;
+      flex-shrink: 0;
+    }
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 16px 12px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .sheet-head-title { margin: 0; font-size: 16px; font-weight: 900; color: var(--navy); }
+    .sheet-close {
+      width: 34px;
+      height: 34px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--navy);
+      font-size: 15px;
+      font-weight: 900;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .sheet-body {
+      padding: 14px 16px 18px;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .sheet-foot {
+      padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+      border-top: 1px solid var(--border);
+      background: var(--card);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    /* Sheet Product Header */
+    .sh-prod-top {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      margin-bottom: 14px;
+    }
+    .sh-prod-img-wrap {
+      width: 88px;
+      height: 88px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      padding: 6px;
+      flex-shrink: 0;
+      position: relative;
+      cursor: zoom-in;
+    }
+    .sh-prod-img-wrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .sh-zoom-hint {
+      position: absolute;
+      bottom: 4px;
+      right: 4px;
+      background: rgba(8, 8, 8, 0.72);
+      color: #FFFFFF;
+      border-radius: 6px;
+      font-size: 10px;
+      padding: 1px 4px;
+    }
+    .sh-prod-desc { margin: 5px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+
+    /* Tactile Option Chips */
+    .opt-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--text-2);
+      margin: 12px 0 6px;
+    }
+    .color-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+    .color-pill {
+      flex: 1;
+      min-width: 104px;
+      border: 1.5px solid var(--border-strong);
+      background: var(--card);
+      color: var(--navy);
+      border-radius: 12px;
+      padding: 9px 12px;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+    }
+    .color-pill.active-Rosso { border-color: var(--accent); background: var(--accent-soft); color: #9F1239; }
+    .color-pill.active-Blu { border-color: #1D4ED8; background: #EFF6FF; color: #1E40AF; }
+    .color-pill.active-other { border-color: var(--navy); background: var(--surface-2); color: var(--navy); }
+
+    .size-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+    .size-chip-btn {
+      border: 1.5px solid var(--border-strong);
+      background: var(--card);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 8px 11px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .size-chip-btn.active {
+      background: var(--navy);
+      color: #FFFFFF;
+      border-color: var(--navy);
+    }
+    .size-chip-btn.try-gym {
+      border-style: dashed;
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .size-chip-btn.try-gym.active {
+      background: var(--accent);
+      color: #FFFFFF;
+      border-style: solid;
+    }
+
+    /* Inline Dobok Height Helper */
+    .inline-calc {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .inline-calc input {
+      width: 112px;
+      padding: 7px 9px;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 9px;
+      font-size: 13.5px;
+      background: #FFFFFF;
+    }
+    .inline-calc-res {
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--green);
+      flex: 1;
+      min-width: 150px;
+    }
+
+    /* Pack Accordions & Inputs */
+    .pack-default-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-top: 10px;
+    }
+    .pack-toggle-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border: 1.5px solid var(--border-strong);
+      background: #FFFFFF;
+      color: var(--navy);
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 12.5px;
+      font-weight: 800;
+      cursor: pointer;
+      margin-top: 8px;
+    }
+    .pack-subgrid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    @media (max-width: 440px) { .pack-subgrid { grid-template-columns: 1fr; } }
+
+    /* Stepper & Primary CTA */
+    .qty-stepper {
+      display: inline-flex;
+      align-items: center;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 12px;
+      background: var(--surface-2);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .qty-stepper button {
+      width: 36px;
+      height: 42px;
+      border: 0;
+      background: transparent;
+      font-size: 18px;
+      font-weight: 900;
+      color: var(--navy);
+      cursor: pointer;
+    }
+    .qty-stepper span {
+      min-width: 26px;
+      text-align: center;
+      font-size: 14px;
+      font-weight: 900;
+    }
+    .btn-primary-chs {
+      flex: 1;
+      min-height: 44px;
+      background: var(--navy);
+      color: #FFFFFF;
+      border: 2px solid var(--accent);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-size: 14px;
+      font-weight: 900;
+      cursor: pointer;
+    }
+    .btn-primary-chs:disabled { opacity: 0.6; cursor: not-allowed; }
+
+    /* Form Controls inside Checkout & Size Guide */
+    label.lbl { display: block; font-size: 12px; font-weight: 800; color: var(--text-2); margin-bottom: 4px; }
+    .req { color: var(--accent); }
+    input[type="text"], input[type="email"], input[type="tel"], input[type="number"], select, textarea {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 10px;
+      font-size: 14px;
+      color: var(--text);
+      background: #FFFFFF;
+      font-family: inherit;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--navy); }
+    textarea { min-height: 62px; resize: vertical; }
+    .form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 10px; }
+    @media (max-width: 480px) { .form-grid-2 { grid-template-columns: 1fr; } }
+
+    /* Cart items inside Checkout Drawer */
+    .cart-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface-2);
+      margin-bottom: 8px;
+    }
+    .cart-thumb {
+      width: 48px;
+      height: 48px;
+      border-radius: 9px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      padding: 3px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+    .cart-item-info { flex: 1; min-width: 0; }
+    .cart-item-title { font-size: 13px; font-weight: 800; color: var(--navy); }
+    .cart-item-sub { font-size: 11.5px; color: var(--muted); line-height: 1.35; margin-top: 2px; }
+    .cart-del {
+      border: 1px solid #FECACA;
+      background: #FEF2F2;
+      color: #B91C1C;
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .cart-total-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      margin: 8px 0 12px;
+      font-weight: 900;
+      font-size: 13.5px;
+    }
+    .reassure-pill {
+      background: var(--green-soft);
+      color: var(--green);
+      border-radius: 10px;
+      padding: 8px 11px;
+      font-size: 12px;
+      font-weight: 800;
+      margin-bottom: 12px;
+    }
+    .privacy-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--text-2);
+      margin: 10px 0;
+    }
+    .chk-box {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 10px;
+      border: 1.5px solid var(--border-strong);
+      border-left: 4px solid var(--navy);
+      border-radius: 11px;
+      background: #FFFFFF;
+      margin-bottom: 12px;
+      cursor: pointer;
+    }
+    .chk-box input { width: 19px; height: 19px; margin-top: 1px; accent-color: var(--accent); flex-shrink: 0; }
+    .err-banner {
+      background: #FEF2F2;
+      border: 1.5px solid #EF4444;
+      color: #991B1B;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 700;
+      margin-bottom: 10px;
+    }
+
+    /* Size Guide Sheet */
+    .calc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+    @media (max-width: 480px) { .calc-grid { grid-template-columns: 1fr; } }
+    .calc-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+    }
+    .calc-res {
+      margin-top: 7px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: #ECFDF5;
+      border: 1px solid #A7F3D0;
+      color: #065F46;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .size-details {
+      margin-top: 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      background: #FFFFFF;
+    }
+    .size-details summary { font-size: 13px; font-weight: 800; cursor: pointer; color: var(--navy); }
+    .size-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+    .size-table th { background: var(--navy); color: #FFFFFF; text-align: left; padding: 6px 7px; font-size: 11px; }
+    .size-table td { padding: 6px 7px; border-bottom: 1px solid var(--border); }
+
+    /* Success Screen */
+    .success-card {
+      background: #FFFFFF;
+      border: 2px solid var(--green);
+      border-radius: 18px;
+      padding: 24px 18px;
+      text-align: center;
+      box-shadow: 0 12px 30px rgba(21, 128, 61, 0.12);
+    }
+    .success-id {
+      display: inline-block;
+      background: var(--green-soft);
+      color: var(--green);
+      font-weight: 900;
+      font-size: 15px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      margin: 10px 0 12px;
+    }
+    .wa-btn {
+      display: inline-block;
+      background: #16A34A;
+      color: #FFFFFF;
+      text-decoration: none;
+      font-weight: 900;
+      font-size: 14px;
+      padding: 12px 18px;
+      border-radius: 12px;
+      margin: 6px 4px;
+    }
+    .btn-reset {
+      display: inline-block;
+      background: var(--navy);
+      color: #FFFFFF;
+      font-weight: 800;
+      font-size: 13px;
+      padding: 11px 16px;
+      border-radius: 12px;
+      cursor: pointer;
+      border: 1.5px solid var(--accent);
+      margin: 6px 4px;
+    }
+
+    /* Image Zoom Modal & Toast */
+    .img-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 95;
+      background: rgba(8, 8, 8, 0.86);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+    .img-modal-box {
+      background: #FFFFFF;
+      border-radius: 18px;
+      padding: 14px;
+      max-width: 420px;
+      width: 100%;
+      text-align: center;
+    }
+    .img-modal-box img { width: 100%; max-height: 65vh; object-fit: contain; border-radius: 10px; background: #FFFFFF; }
+    .toast-ok {
+      position: fixed;
+      top: 58px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 90;
+      background: #065F46;
+      color: #FFFFFF;
+      padding: 9px 16px;
+      border-radius: 16px;
+      font-size: 12.5px;
+      font-weight: 800;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+      max-width: calc(100vw - 24px);
+      text-align: center;
+      line-height: 1.3;
+    }
+    .footer-note {
+      text-align: center;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin: 18px 0 8px;
+      line-height: 1.5;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+
+  <header class="hdr">
+    <div class="hdr-inner">
+      <div class="hdr-brand">
+        <img src="<?!= chsLogoUri ?>" alt="CHUL HAK SAN" class="hdr-logo">
+        <div style="min-width:0;">
+          <h1 class="hdr-title">Dobok &amp; Protezioni</h1>
+          <p class="hdr-sub">CHUL HAK SAN · ITFU Arezzo · Conferma in palestra</p>
+        </div>
+      </div>
+      <button type="button" id="hdrCartBtn" class="hdr-cart-btn" aria-label="Apri richiesta materiale" onclick="openCheckoutSheet()">
+        <span>🛒</span>
+        <span id="hdrCartBadge" class="hdr-cart-badge hidden">0</span>
+      </button>
+    </div>
+  </header>
+
+  <nav class="filter-bar" aria-label="Filtri catalogo">
+    <div class="filter-inner">
+      <button type="button" id="fp-tutti" class="pill-btn active" onclick="setFilter('tutti')">Tutti</button>
+      <button type="button" id="fp-dobok" class="pill-btn" onclick="setFilter('dobok')">Dobok</button>
+      <button type="button" id="fp-pack" class="pill-btn" onclick="setFilter('pack')">Pack</button>
+      <button type="button" id="fp-singolo" class="pill-btn" onclick="setFilter('singolo')">Singoli</button>
+      <span class="pill-sep" aria-hidden="true"></span>
+      <button type="button" class="pill-btn pill-guide" onclick="openSizeSheet()">📏 Taglie</button>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <div id="mainCatalogWrap">
+      <div id="catalogShowcase"></div>
+    </div>
+
+    <section id="successCard" class="success-card hidden">
+      <div style="font-size:44px;margin-bottom:6px;">🥋✅</div>
+      <h2 style="margin:0;color:#0F172A;font-size:21px;">Richiesta Ricevuta!</h2>
+      <div class="success-id" id="sucMatId">Richiesta: MAT-2026-001</div>
+      <p id="sucText" style="font-size:14px;color:#334155;max-width:520px;margin:0 auto 12px;"></p>
+      <div id="sucItemsBox" style="text-align:left;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.55;margin-bottom:14px;"></div>
+      <div>
+        <a id="sucWaLink" class="wa-btn hidden" href="#" target="_blank" rel="noopener">💬 Avvisa su WhatsApp il Maestro</a>
+        <button type="button" class="btn-reset" onclick="resetMaterialPage()">➕ Nuova richiesta</button>
+      </div>
+    </section>
+
+    <footer id="footerNote" class="footer-note"></footer>
+  </main>
+
+  <!-- STICKY BOTTOM CART BAR -->
+  <div id="stickyBar" class="sticky-bar hidden">
+    <div class="sticky-info">
+      <div id="stickyCount" class="sticky-count">🛒 0 articoli</div>
+      <div id="stickySub" class="sticky-sub">Nessun pagamento online</div>
+    </div>
+    <button type="button" class="sticky-cta" onclick="openCheckoutSheet()">Continua →</button>
+  </div>
+
+  <!-- PRODUCT CONFIGURATOR SHEET -->
+  <div id="prodSheet" class="sheet-backdrop hidden" onclick="closeProdSheet()">
+    <div class="sheet-panel" onclick="event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="prodSheetTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 id="prodSheetTitle" class="sheet-head-title">Articolo</h2>
+        <button type="button" class="sheet-close" aria-label="Chiudi" onclick="closeProdSheet()">✕</button>
+      </div>
+      <div id="prodSheetBody" class="sheet-body"></div>
+      <div id="prodSheetFoot" class="sheet-foot"></div>
+    </div>
+  </div>
+
+  <!-- CHECKOUT DRAWER SHEET -->
+  <div id="checkoutSheet" class="sheet-backdrop hidden" onclick="closeCheckoutSheet()">
+    <div class="sheet-panel" onclick="event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="chkSheetTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 id="chkSheetTitle" class="sheet-head-title">La Tua Richiesta al Maestro</h2>
+        <button type="button" class="sheet-close" aria-label="Chiudi" onclick="closeCheckoutSheet()">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="reassure-pill">✓ Nessun pagamento online · Confermiamo taglie e disponibilità in palestra</div>
+        <div id="cartListWrap"></div>
+        <div id="cartTotalBar" class="cart-total-bar hidden">
+          <span>Totale indicativo (in palestra):</span>
+          <span id="cartTotalVal" style="font-size:17px;color:var(--accent);">0 €</span>
+        </div>
+
+        <form id="matForm" onsubmit="submitMaterialForm(event)" style="margin-top:10px;">
+          <div class="form-grid-2">
+            <div>
+              <label class="lbl" for="mNome">Nome e Cognome Allievo <span class="req">*</span></label>
+              <input id="mNome" type="text" required placeholder="Es. Marco Rossi">
+            </div>
+            <div>
+              <label class="lbl" for="mSede">Sede / Dojang <span class="req">*</span></label>
+              <select id="mSede" required></select>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div>
+              <label class="lbl" for="mTel">WhatsApp / Telefono <span class="req">*</span></label>
+              <input id="mTel" type="tel" required placeholder="Numero WhatsApp">
+            </div>
+            <div>
+              <label class="lbl" for="mEmail">E-mail (facoltativa)</label>
+              <input id="mEmail" type="email" placeholder="Per ricevere riepilogo">
+            </div>
+          </div>
+
+          <div style="margin-bottom:8px;">
+            <label class="lbl" for="mNote">Note per il Maestro (facoltative)</label>
+            <textarea id="mNote" placeholder="Altezza in cm o richieste sulle taglie..."></textarea>
+          </div>
+
+          <div id="privacyNoticeBox" class="privacy-box"></div>
+
+          <label class="chk-box">
+            <input id="mPrivacy" type="checkbox">
+            <span style="font-size:11.5px;color:#1E293B;line-height:1.4;">
+              <b>Confermo la richiesta informativa</b> e dichiaro di aver letto l'Informativa Privacy ex art. 13 GDPR (nessuna vendita né pagamento online).
+            </span>
+          </label>
+
+          <div id="matErrBox" class="err-banner hidden"></div>
+          <button type="submit" id="btnSubmitMat" class="btn-primary-chs" style="width:100%;">📩 Invia Richiesta al Maestro</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- SIZE GUIDE SHEET -->
+  <div id="sizeSheet" class="sheet-backdrop hidden" onclick="closeSizeSheet()">
+    <div class="sheet-panel" onclick="event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="sizeSheetTitle">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h2 id="sizeSheetTitle" class="sheet-head-title">📏 Calcolatore &amp; Guida Taglie</h2>
+        <button type="button" class="sheet-close" aria-label="Chiudi" onclick="closeSizeSheet()">✕</button>
+      </div>
+      <div class="sheet-body">
+        <p style="font-size:12.5px;color:var(--muted);margin:0 0 10px;">
+          Inserisci le misure per trovare subito la taglia consigliata. Nel dubbio scegli <b>«Da provare in palestra»</b>.
+        </p>
+        <div class="calc-grid">
+          <div class="calc-box">
+            <label class="lbl" for="calcHeight">🥋 Altezza scalzo (cm) → Dobok</label>
+            <input id="calcHeight" type="number" min="90" max="220" placeholder="Es. 150" oninput="runSizeCalc()">
+            <div id="resDobok" class="calc-res">Inserisci altezza in cm</div>
+            <button type="button" id="btnApplyDobok" class="pill-btn active hidden" style="margin-top:8px;width:100%;" onclick="applyDobokToSheet()">Applica al Dobok →</button>
+          </div>
+          <div class="calc-box">
+            <label class="lbl" for="calcShoe">🦶 Numero scarpa (EU) → Calzari</label>
+            <input id="calcShoe" type="number" min="25" max="50" placeholder="Es. 40" oninput="runSizeCalc()">
+            <div id="resCalzari" class="calc-res">Inserisci numero scarpa</div>
+          </div>
+          <div class="calc-box">
+            <label class="lbl" for="calcPalm">🥊 Larghezza nocche (cm) → Guanti</label>
+            <input id="calcPalm" type="number" step="0.5" min="5" max="14" placeholder="Es. 8.5" oninput="runSizeCalc()">
+            <div id="resGuanti" class="calc-res">Mano aperta sulle nocche</div>
+          </div>
+          <div class="calc-box">
+            <label class="lbl" for="calcHead">🛡️ Giro testa (cm) → Casco</label>
+            <input id="calcHead" type="number" min="46" max="66" placeholder="Es. 56" oninput="runSizeCalc()">
+            <div id="resCasco" class="calc-res">Sopra le sopracciglia</div>
+          </div>
+        </div>
+
+        <details class="size-details">
+          <summary>Tabelle ufficiali Fujimae &amp; Nikko Sport</summary>
+          <table class="size-table">
+            <thead><tr><th>Dobok</th><th>Altezza</th><th>Fascia</th></tr></thead>
+            <tbody>
+              <tr><td><b>0000 – 0</b></td><td>100 – 130 cm</td><td>Bambini (4–7 anni)</td></tr>
+              <tr><td><b>1 · 2 · 2.5</b></td><td>140 · 150 · 155 cm</td><td>Ragazzi (8–12 anni)</td></tr>
+              <tr><td><b>3 · 3.5 · 4 · 4.5 · 5</b></td><td>160 – 180 cm</td><td>Ragazzi &amp; Adulti</td></tr>
+              <tr><td><b>5.5 · 6 · 6.5 · 7</b></td><td>185 – 200 cm</td><td>Adulti alti</td></tr>
+            </tbody>
+          </table>
+          <table class="size-table" style="margin-top:10px;">
+            <thead><tr><th>Protezione</th><th>Misure</th></tr></thead>
+            <tbody>
+              <tr><td><b>Calzari</b></td><td>XS (34–36) · S (37–38) · M (39–41) · L (42–43) · XL (44–46)</td></tr>
+              <tr><td><b>Guanti ITFU</b></td><td>S (&lt;8.5cm) · M (8.5–9.5cm) · L (9.5–10.5cm) · XL (&gt;10.5cm)</td></tr>
+              <tr><td><b>Casco</b></td><td>S (52–55cm) · M (55–58cm) · L (58–62cm) · Maschera: Unica</td></tr>
+              <tr><td><b>Conchiglia</b></td><td>XS (&lt;65cm) · S (65–75cm) · M (75–85cm) · L–XL (&gt;85cm)</td></tr>
+              <tr><td><b>Paraseno</b></td><td>XS (70–78cm) · S (78–86cm) · M (86–94cm) · L (94–104cm)</td></tr>
+            </tbody>
+          </table>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- IMAGE ZOOM MODAL -->
+  <div id="imgModal" class="img-modal hidden" onclick="closeImgModal()">
+    <div class="img-modal-box" onclick="event.stopPropagation()">
+      <img id="imgModalSrc" src="" alt="Anteprima prodotto">
+      <div id="imgModalTitle" style="font-weight:900;font-size:14px;margin:9px 0 11px;"></div>
+      <button type="button" class="btn-reset" style="width:100%;margin:0;" onclick="closeImgModal()">Chiudi</button>
+    </div>
+  </div>
+
+  <div id="toastOk" class="toast-ok hidden"></div>
+
+  <script>
+    const META = <?!= metaJson ?>;
+    const mState = {
+      filter: "tutti",
+      cart: [],
+      recommendedDobok: "",
+      activeItem: null,
+      sheetQty: 1,
+      sheetColor: "",
+      sheetSize: "",
+      packCustomOpen: false,
+      packConchType: "Donna / Bimba",
+      packSizes: {
+        conchiglia: "Da provare in palestra",
+        casco: "Da provare in palestra",
+        guanti: "Da provare in palestra",
+        calzari: "Da provare in palestra",
+        extra: "Senior (12+ anni)"
+      }
+    };
+
+    function escH(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function getImgUri(key) {
+      return (META && META.images && META.images[key]) || "";
+    }
+
+    function splitPipe(raw) {
+      return String(raw || "").split("|").map(function(s) { return s.trim(); }).filter(Boolean);
+    }
+
+    function cleanWaDigits(phone) {
+      let digits = String(phone || "").replace(/[^\d+]/g, "");
+      if (!digits) return "";
+      if (digits.indexOf("+") === 0) digits = digits.substring(1);
+      else if (digits.indexOf("00") === 0) digits = digits.substring(2);
+      else if (digits.indexOf("3") === 0 && digits.length >= 9 && digits.length <= 10) digits = "39" + digits;
+      return digits.length >= 8 ? digits : "";
+    }
+
+    function recommendDobokByHeight(cm) {
+      const h = parseFloat(cm);
+      if (!(h >= 85 && h <= 220)) return "";
+      const table = [
+        [104, "0000 (100cm)"], [114, "000 (110cm)"], [124, "00 (120cm)"], [134, "0 (130cm)"],
+        [144, "1 (140cm)"], [152, "2 (150cm)"], [157, "2.5 (155cm)"], [162, "3 (160cm)"],
+        [167, "3.5 (165cm)"], [172, "4 (170cm)"], [177, "4.5 (175cm)"], [182, "5 (180cm)"],
+        [187, "5.5 (185cm)"], [192, "6 (190cm)"], [197, "6.5 (195cm)"], [999, "7 (200cm)"]
+      ];
+      const found = table.find(function(row) { return h <= row[0]; });
+      return found ? found[1] : "";
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toastOk");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(function() { el.classList.add("hidden"); }, 2200);
+    }
+
+    function syncBodyScrollLock() {
+      const anyOpen = ["prodSheet", "checkoutSheet", "sizeSheet", "imgModal"].some(function(id) {
+        return !document.getElementById(id).classList.contains("hidden");
+      });
+      document.body.classList.toggle("sheet-open", anyOpen);
+    }
+
+    function openImgModal(imgKey, title) {
+      const uri = getImgUri(imgKey);
+      if (!uri) return;
+      document.getElementById("imgModalSrc").src = uri;
+      document.getElementById("imgModalTitle").textContent = title || "";
+      document.getElementById("imgModal").classList.remove("hidden");
+      syncBodyScrollLock();
+    }
+    function closeImgModal() {
+      document.getElementById("imgModal").classList.add("hidden");
+      syncBodyScrollLock();
+    }
+
+    function itemQtyInCart(itemId) {
+      return mState.cart.reduce(function(acc, c) {
+        return c.id === itemId ? acc + c.qty : acc;
+      }, 0);
+    }
+
+    function renderColorDots(rawColors) {
+      const colors = splitPipe(rawColors);
+      if (colors.length <= 1) return "";
+      return '<span class="color-dots" title="' + escH(colors.join(" / ")) + '">' +
+        colors.map(function(c) {
+          const low = c.toLowerCase();
+          const cls = low === "rosso" ? "cdot-rosso" : (low === "blu" ? "cdot-blu" : (low === "bianco" ? "cdot-bianco" : "cdot-trasp"));
+          return '<span class="cdot ' + cls + '"></span>';
+        }).join("") +
+      '</span>';
+    }
+
+    function setFilter(f) {
+      mState.filter = f;
+      ["tutti", "dobok", "pack", "singolo"].forEach(function(key) {
+        document.getElementById("fp-" + key).classList.toggle("active", key === f);
+      });
+      renderShowcase();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function renderPackStageHtml(item) {
+      const customKey = String(item.id || "").toLowerCase();
+      const customUri = getImgUri(customKey);
+      const isJun = String(item.taglie || "").toUpperCase().indexOf("JUNIOR") !== -1;
+      const mainKey = isJun ? "casco_maschera" : (item.immagine || "casco");
+      const trioKeys = [mainKey, "guanti", "calzari"];
+      const stripItems = isJun
+        ? [
+            { k: "casco_maschera", lbl: "Casco" },
+            { k: "maschera_singola", lbl: "Maschera" },
+            { k: "guanti", lbl: "Guanti" },
+            { k: "calzari", lbl: "Calzari" },
+            { k: "conchiglia", lbl: "Conchiglia" }
+          ]
+        : [
+            { k: "casco", lbl: "Casco" },
+            { k: "guanti", lbl: "Guanti" },
+            { k: "calzari", lbl: "Calzari" },
+            { k: "conchiglia", lbl: "Conchiglia" },
+            { k: "paradenti", lbl: "Paradenti" }
+          ];
+
+      const stageHtml = customUri
+        ? '<div class="hero-stage"><img class="hero-img" src="' + customUri + '" alt="' + escH(item.nome) + '"></div>'
+        : '<div class="hero-stage">' +
+            '<div class="pack-trio">' +
+              trioKeys.map(function(k) {
+                const u = getImgUri(k);
+                return '<div class="pack-trio-cell">' + (u ? '<img src="' + u + '" alt="' + escH(item.nome) + '">' : '') + '</div>';
+              }).join("") +
+            '</div>' +
+          '</div>';
+
+      return stageHtml +
+        '<div class="pack-strip">' +
+          stripItems.map(function(st) {
+            const u = getImgUri(st.k);
+            return '<div class="pack-thumb">' +
+              '<div class="pack-thumb-box">' + (u ? '<img src="' + u + '" alt="' + escH(st.lbl) + '">' : '') + '</div>' +
+              '<span>' + escH(st.lbl) + '</span>' +
+            '</div>';
+          }).join("") +
+        '</div>';
+    }
+
+    function renderDobokCard(item, showP) {
+      const imgUri = getImgUri(item.immagine);
+      const qCart = itemQtyInCart(item.id);
+      return '<article class="hero-card" data-open-item="' + escH(item.id) + '">' +
+        '<div class="hero-stage">' +
+          (imgUri ? '<img class="hero-img" src="' + imgUri + '" alt="' + escH(item.nome) + '">' : '') +
+        '</div>' +
+        '<div class="card-foot">' +
+          '<div class="card-meta">' +
+            '<h3 class="card-title-lg">' + escH(item.nome) + '</h3>' +
+            '<div class="card-sub-row">' +
+              (showP && Number(item.prezzo) > 0 ? '<span class="price-tag">' + Number(item.prezzo).toFixed(0) + ' €</span>' : '') +
+              '<span class="tag-pill">Cintura inclusa</span>' +
+              (qCart > 0 ? '<span class="in-bag-pill">✓ ' + qCart + ' in richiesta</span>' : '') +
+            '</div>' +
+          '</div>' +
+          '<button type="button" class="cta-dark" data-open-item="' + escH(item.id) + '">Scegli taglia</button>' +
+        '</div>' +
+      '</article>';
+    }
+
+    function renderPackCard(item, showP) {
+      const qCart = itemQtyInCart(item.id);
+      const shortTitle = escH(String(item.nome || "").replace(/\s*\(Unisex[^)]*\)/i, ""));
+      return '<article class="hero-card" data-open-item="' + escH(item.id) + '">' +
+        renderPackStageHtml(item) +
+        '<div class="card-foot">' +
+          '<div class="card-meta">' +
+            '<h3 class="card-title-lg">' + shortTitle + '</h3>' +
+            '<div class="card-sub-row">' +
+              (showP && Number(item.prezzo) > 0 ? '<span class="price-tag">' + Number(item.prezzo).toFixed(0) + ' €</span>' : '') +
+              renderColorDots(item.colori) +
+              '<span class="tag-pill">Set 5 pezzi</span>' +
+              (qCart > 0 ? '<span class="in-bag-pill">✓ ' + qCart + ' in richiesta</span>' : '') +
+            '</div>' +
+          '</div>' +
+          '<button type="button" class="cta-dark" data-open-item="' + escH(item.id) + '">Configura</button>' +
+        '</div>' +
+      '</article>';
+    }
+
+    function renderSingleCard(item, showP) {
+      const imgUri = getImgUri(item.immagine);
+      const qCart = itemQtyInCart(item.id);
+      return '<article class="grid-card" data-open-item="' + escH(item.id) + '">' +
+        '<div class="grid-img-box">' +
+          (imgUri ? '<img src="' + imgUri + '" alt="' + escH(item.nome) + '">' : '') +
+          (qCart > 0 ? '<span class="grid-qty-badge">' + qCart + '</span>' : '') +
+        '</div>' +
+        '<div class="grid-body">' +
+          renderColorDots(item.colori) +
+          '<h3 class="grid-title">' + escH(item.nome) + '</h3>' +
+          '<div class="grid-foot">' +
+            (showP && Number(item.prezzo) > 0
+              ? '<span class="grid-price">' + Number(item.prezzo).toFixed(0) + ' €</span>'
+              : '<span class="tag-pill">In palestra</span>') +
+            '<button type="button" class="grid-add-btn" data-open-item="' + escH(item.id) + '">+ Scegli</button>' +
+          '</div>' +
+        '</div>' +
+      '</article>';
+    }
+
+    function renderShowcase() {
+      const items = META.items || [];
+      const showP = Boolean(META.showPrices);
+      const doboks = items.filter(function(it) { return it.categoria === "dobok"; });
+      const packs = items.filter(function(it) { return it.categoria === "pack"; });
+      const singles = items.filter(function(it) { return it.categoria !== "dobok" && it.categoria !== "pack"; });
+
+      const blocks = [];
+      if ((mState.filter === "tutti" || mState.filter === "dobok") && doboks.length) {
+        blocks.push(
+          '<section class="sec-group">' +
+            '<div class="sec-kicker"><span>Dobok</span><span class="sec-count">Uniforme ufficiale ITFU</span></div>' +
+            doboks.map(function(it) { return renderDobokCard(it, showP); }).join("") +
+          '</section>'
+        );
+      }
+      if ((mState.filter === "tutti" || mState.filter === "pack") && packs.length) {
+        blocks.push(
+          '<section class="sec-group">' +
+            '<div class="sec-kicker"><span>Pack Sparring</span><span class="sec-count">5 protezioni incluse</span></div>' +
+            packs.map(function(it) { return renderPackCard(it, showP); }).join("") +
+          '</section>'
+        );
+      }
+      if ((mState.filter === "tutti" || mState.filter === "singolo") && singles.length) {
+        blocks.push(
+          '<section class="sec-group">' +
+            '<div class="sec-kicker"><span>Singoli</span><span class="sec-count">' + singles.length + ' articoli</span></div>' +
+            '<div class="prod-grid">' +
+              singles.map(function(it) { return renderSingleCard(it, showP); }).join("") +
+            '</div>' +
+          '</section>'
+        );
+      }
+
+      document.getElementById("catalogShowcase").innerHTML = blocks.join("") || '<div class="hero-card" style="padding:18px;">Nessun articolo disponibile in questa categoria.</div>';
+    }
+
+    /* Product Configurator Sheet */
+    function openProdSheet(itemId, presetSize) {
+      const item = (META.items || []).find(function(x) { return x.id === itemId; });
+      if (!item) return;
+
+      mState.activeItem = item;
+      mState.sheetQty = 1;
+      const colors = splitPipe(item.colori);
+      mState.sheetColor = colors[0] || "";
+
+      const sizes = splitPipe(item.taglie || "Da provare in palestra");
+      const tryOpt = sizes.find(function(s) { return /provare/i.test(s); });
+      if (presetSize && sizes.indexOf(presetSize) !== -1) {
+        mState.sheetSize = presetSize;
+      } else if (item.categoria === "dobok" && mState.recommendedDobok && sizes.indexOf(mState.recommendedDobok) !== -1) {
+        mState.sheetSize = mState.recommendedDobok;
+      } else {
+        mState.sheetSize = tryOpt || sizes[0] || "Da provare in palestra";
+      }
+
+      mState.packCustomOpen = false;
+      const isJun = String(item.taglie || "").toUpperCase().indexOf("JUNIOR") !== -1;
+      mState.packConchType = "Donna / Bimba";
+      mState.packSizes = {
+        conchiglia: "Da provare in palestra",
+        casco: "Da provare in palestra",
+        guanti: "Da provare in palestra",
+        calzari: "Da provare in palestra",
+        extra: isJun ? "Misura Unica (Trasparente)" : "Senior (12+ anni)"
+      };
+
+      renderProdSheet();
+      document.getElementById("prodSheet").classList.remove("hidden");
+      syncBodyScrollLock();
+    }
+
+    function closeProdSheet() {
+      document.getElementById("prodSheet").classList.add("hidden");
+      mState.activeItem = null;
+      syncBodyScrollLock();
+    }
+
+    function selectSheetColor(c) {
+      mState.sheetColor = c;
+      renderProdSheet();
+    }
+
+    function selectSheetSize(sz) {
+      mState.sheetSize = sz;
+      renderProdSheet();
+    }
+
+    function stepSheetQty(delta) {
+      mState.sheetQty = Math.max(1, Math.min(5, mState.sheetQty + delta));
+      renderProdSheet();
+    }
+
+    function togglePackCustom() {
+      mState.packCustomOpen = !mState.packCustomOpen;
+      renderProdSheet();
+    }
+
+    function setPackConchType(val) {
+      mState.packConchType = val;
+      renderProdSheet();
+    }
+
+    function updateSheetDobokHeight(val) {
+      const rec = recommendDobokByHeight(val);
+      const out = document.getElementById("shDobokRec");
+      if (!out) return;
+      if (!rec) {
+        out.textContent = "Inserisci altezza per trovare la taglia";
+        return;
+      }
+      mState.recommendedDobok = rec;
+      mState.sheetSize = rec;
+      out.textContent = "✓ Taglia consigliata: " + rec;
+      document.querySelectorAll("#prodSheet .size-chip-btn").forEach(function(btn) {
+        btn.classList.toggle("active", btn.getAttribute("data-size") === rec);
+      });
+    }
+
+    function syncPackSelect(field, value) {
+      mState.packSizes[field] = value;
+    }
+
+    function renderProdSheet() {
+      const item = mState.activeItem;
+      if (!item) return;
+      const showP = Boolean(META.showPrices);
+      const customKey = String(item.id || "").toLowerCase();
+      const imgUri = getImgUri(customKey) || getImgUri(item.immagine);
+      const colors = splitPipe(item.colori);
+
+      document.getElementById("prodSheetTitle").textContent = item.nome;
+
+      let html = '<div class="sh-prod-top">' +
+        (imgUri
+          ? '<div class="sh-prod-img-wrap" data-zoom-item="1">' +
+              '<img src="' + imgUri + '" alt="' + escH(item.nome) + '">' +
+              '<span class="sh-zoom-hint">🔍</span>' +
+            '</div>'
+          : '') +
+        '<div style="flex:1;min-width:0;">' +
+          (showP && Number(item.prezzo) > 0
+            ? '<div style="font-size:20px;font-weight:900;color:var(--accent);">' + Number(item.prezzo).toFixed(0) + ' € <span style="font-size:11px;font-weight:700;color:var(--muted);">indicativo</span></div>'
+            : '<span class="tag-pill">Da confermare in palestra</span>') +
+          '<p class="sh-prod-desc">' + escH(item.descrizione) + '</p>' +
+        '</div>' +
+      '</div>';
+
+      if (colors.length > 1) {
+        html += '<div class="opt-label"><span>Colore</span></div>' +
+          '<div class="color-pills">' +
+            colors.map(function(c) {
+              const cls = c === mState.sheetColor ? (c === "Rosso" ? "active-Rosso" : (c === "Blu" ? "active-Blu" : "active-other")) : "";
+              const dotCls = c === "Rosso" ? "cdot-rosso" : (c === "Blu" ? "cdot-blu" : "cdot-bianco");
+              return '<button type="button" class="color-pill ' + cls + '" data-pick-color="' + escH(c) + '">' +
+                '<span class="cdot ' + dotCls + '"></span>' + escH(c) +
+              '</button>';
+            }).join("") +
+          '</div>';
+      } else if (colors.length === 1) {
+        html += '<div style="font-size:12px;color:var(--muted);margin-bottom:4px;">Colore: <b>' + escH(colors[0]) + '</b></div>';
+      }
+
+      if (item.categoria === "pack") {
+        const isJun = String(item.taglie || "").toUpperCase().indexOf("JUNIOR") !== -1;
+        const lbl1 = isJun ? "Bimbo (Uomo)" : "Uomo / Ragazzo";
+        const lbl2 = isJun ? "Bimba (Donna)" : "Donna / Ragazza";
+        html += '<div class="opt-label"><span>Modello Conchiglia (stesso prezzo)</span></div>' +
+          '<div class="color-pills">' +
+            '<button type="button" class="color-pill ' + (mState.packConchType === "Donna / Bimba" ? "active-other" : "") + '" data-conch-type="Donna / Bimba">' + lbl2 + '</button>' +
+            '<button type="button" class="color-pill ' + (mState.packConchType === "Uomo / Bimbo" ? "active-other" : "") + '" data-conch-type="Uomo / Bimbo">' + lbl1 + '</button>' +
+          '</div>' +
+          '<div class="pack-default-box">' +
+            '<div style="font-size:12.5px;font-weight:800;color:var(--navy);">✓ Taglie: Da provare insieme in palestra (consigliato)</div>' +
+            '<button type="button" class="pack-toggle-btn" onclick="togglePackCustom()">' +
+              '<span>Personalizza singole taglie</span>' +
+              '<span>' + (mState.packCustomOpen ? '▴' : '▾') + '</span>' +
+            '</button>' +
+            (mState.packCustomOpen
+              ? '<div class="pack-subgrid">' +
+                  '<div><label class="lbl">Conchiglia</label><select data-pack-field="conchiglia">' +
+                    ["Da provare in palestra", "XS (<65cm / Bimbi)", "S (65-75cm)", "M (75-85cm)", "L (>85cm)", "XL"].map(function(o) {
+                      return '<option value="' + escH(o) + '" ' + (mState.packSizes.conchiglia === o ? "selected" : "") + '>' + escH(o) + '</option>';
+                    }).join("") +
+                  '</select></div>' +
+                  '<div><label class="lbl">Casco</label><select data-pack-field="casco">' +
+                    ["Da provare in palestra", "S (52-55cm)", "M (55-58cm)", "L (58-62cm)"].map(function(o) {
+                      return '<option value="' + escH(o) + '" ' + (mState.packSizes.casco === o ? "selected" : "") + '>' + escH(o) + '</option>';
+                    }).join("") +
+                  '</select></div>' +
+                  '<div><label class="lbl">Guanti</label><select data-pack-field="guanti">' +
+                    ["Da provare in palestra", "S (<8.5cm / Junior)", "M (8.5-9.5cm)", "L (9.5-10.5cm)", "XL (>10.5cm)"].map(function(o) {
+                      return '<option value="' + escH(o) + '" ' + (mState.packSizes.guanti === o ? "selected" : "") + '>' + escH(o) + '</option>';
+                    }).join("") +
+                  '</select></div>' +
+                  '<div><label class="lbl">Calzari</label><select data-pack-field="calzari">' +
+                    ["Da provare in palestra", "XS (34-36)", "S (37-38)", "M (39-41)", "L (42-43)", "XL (44-46)"].map(function(o) {
+                      return '<option value="' + escH(o) + '" ' + (mState.packSizes.calzari === o ? "selected" : "") + '>' + escH(o) + '</option>';
+                    }).join("") +
+                  '</select></div>' +
+                  (isJun
+                    ? '<div><label class="lbl">Maschera</label><input type="text" readonly value="Misura Unica (Trasparente)"></div>'
+                    : '<div><label class="lbl">Paradenti</label><select data-pack-field="extra">' +
+                        ["Senior (12+ anni)", "Junior (<=11 anni)"].map(function(o) {
+                          return '<option value="' + escH(o) + '" ' + (mState.packSizes.extra === o ? "selected" : "") + '>' + escH(o) + '</option>';
+                        }).join("") +
+                      '</select></div>') +
+                '</div>'
+              : '') +
+          '</div>';
+      } else {
+        const sizes = splitPipe(item.taglie || "Da provare in palestra");
+        const orderedSizes = sizes.slice().sort(function(a, b) {
+          const ap = /provare/i.test(a) ? 0 : 1;
+          const bp = /provare/i.test(b) ? 0 : 1;
+          return ap - bp;
+        });
+
+        if (item.categoria === "dobok") {
+          html += '<div class="opt-label"><span>Trova taglia con altezza (cm)</span></div>' +
+            '<div class="inline-calc">' +
+              '<input type="number" min="90" max="220" placeholder="Es. 150" oninput="updateSheetDobokHeight(this.value)">' +
+              '<span id="shDobokRec" class="inline-calc-res">' +
+                (mState.recommendedDobok ? '✓ Consigliata: ' + escH(mState.recommendedDobok) : 'Inserisci altezza per trovare la taglia') +
+              '</span>' +
+            '</div>';
+        }
+
+        html += '<div class="opt-label"><span>Seleziona taglia</span></div>' +
+          '<div class="size-chips">' +
+            orderedSizes.map(function(sz) {
+              const isTry = /provare/i.test(sz);
+              const isAct = sz === mState.sheetSize;
+              return '<button type="button" data-pick-size="' + escH(sz) + '" data-size="' + escH(sz) + '" class="size-chip-btn' + (isTry ? ' try-gym' : '') + (isAct ? ' active' : '') + '">' +
+                escH(sz) +
+              '</button>';
+            }).join("") +
+          '</div>';
+      }
+
+      document.getElementById("prodSheetBody").innerHTML = html;
+
+      const sub = showP && Number(item.prezzo) > 0 ? " · " + (Number(item.prezzo) * mState.sheetQty).toFixed(0) + " €" : "";
+      document.getElementById("prodSheetFoot").innerHTML =
+        '<div class="qty-stepper">' +
+          '<button type="button" aria-label="Diminuisci" onclick="stepSheetQty(-1)">−</button>' +
+          '<span>' + mState.sheetQty + '</span>' +
+          '<button type="button" aria-label="Aumenta" onclick="stepSheetQty(1)">+</button>' +
+        '</div>' +
+        '<button type="button" class="btn-primary-chs" onclick="confirmAddFromSheet()">➕ Aggiungi alla Richiesta' + sub + '</button>';
+    }
+
+    function confirmAddFromSheet() {
+      const item = mState.activeItem;
+      if (!item) return;
+
+      let taglia = "";
+      let dettaglioPack = "";
+      if (item.categoria === "pack") {
+        taglia = item.taglie || "PACK";
+        const isJun = String(item.taglie || "").toUpperCase().indexOf("JUNIOR") !== -1;
+        const extraName = isJun ? "Maschera" : "Paradenti";
+        dettaglioPack = "Conchiglia (" + mState.packConchType + "): " + mState.packSizes.conchiglia +
+          ", Casco: " + mState.packSizes.casco +
+          ", Guanti: " + mState.packSizes.guanti +
+          ", Calzari: " + mState.packSizes.calzari +
+          ", " + extraName + ": " + mState.packSizes.extra;
+      } else {
+        taglia = mState.sheetSize || "Da provare in palestra";
+      }
+
+      mState.cart.push({
+        uid: Date.now() + "_" + Math.random(),
+        id: item.id,
+        nome: item.nome,
+        categoria: item.categoria,
+        immagine: item.immagine,
+        prezzo: Number(item.prezzo) || 0,
+        qty: mState.sheetQty,
+        colore: mState.sheetColor,
+        taglia: taglia,
+        dettaglioPack: dettaglioPack
+      });
+
+      const addedLabel = mState.sheetQty + "× " + item.nome;
+      closeProdSheet();
+      renderShowcase();
+      renderCart();
+      showToast("✓ Aggiunto: " + addedLabel);
+    }
+
+    /* Checkout Drawer */
+    function openCheckoutSheet() {
+      renderCart();
+      document.getElementById("matErrBox").classList.add("hidden");
+      document.getElementById("checkoutSheet").classList.remove("hidden");
+      syncBodyScrollLock();
+    }
+    function closeCheckoutSheet() {
+      document.getElementById("checkoutSheet").classList.add("hidden");
+      syncBodyScrollLock();
+    }
+
+    function removeCartIdx(idx) {
+      mState.cart.splice(idx, 1);
+      renderShowcase();
+      renderCart();
+    }
+
+    function renderCart() {
+      const wrap = document.getElementById("cartListWrap");
+      const totBar = document.getElementById("cartTotalBar");
+      const stBar = document.getElementById("stickyBar");
+      const hdrBtn = document.getElementById("hdrCartBtn");
+      const hdrBadge = document.getElementById("hdrCartBadge");
+      const showP = Boolean(META.showPrices);
+
+      let countTotal = 0;
+      let priceTotal = 0;
+      mState.cart.forEach(function(c) {
+        countTotal += c.qty;
+        priceTotal += (Number(c.prezzo) || 0) * c.qty;
+      });
+
+      hdrBtn.classList.toggle("has-items", countTotal > 0);
+      hdrBadge.classList.toggle("hidden", countTotal === 0);
+      hdrBadge.textContent = String(countTotal);
+
+      if (!mState.cart.length) {
+        wrap.innerHTML = '<div style="text-align:center;padding:14px;border:1px dashed var(--border-strong);border-radius:12px;color:var(--muted);font-size:13px;">Nessun articolo selezionato ancora.</div>';
+        totBar.classList.add("hidden");
+        stBar.classList.add("hidden");
+        return;
+      }
+
+      wrap.innerHTML = mState.cart.map(function(c, idx) {
+        const sub = c.prezzo * c.qty;
+        const imgUri = getImgUri(c.immagine);
+        const detailTxt = [
+          c.colore ? ("Colore: <b>" + escH(c.colore) + "</b>") : "",
+          c.dettaglioPack ? escH(c.dettaglioPack) : ("Taglia: <b>" + escH(c.taglia) + "</b>")
+        ].filter(Boolean).join(" · ");
+        return '<div class="cart-item">' +
+          (imgUri ? '<img class="cart-thumb" src="' + imgUri + '" alt="' + escH(c.nome) + '">' : '') +
+          '<div class="cart-item-info">' +
+            '<div class="cart-item-title">' + c.qty + '× ' + escH(c.nome) + (showP && sub > 0 ? ' <span style="color:var(--accent);">(' + sub.toFixed(0) + ' €)</span>' : '') + '</div>' +
+            '<div class="cart-item-sub">' + detailTxt + '</div>' +
+          '</div>' +
+          '<button type="button" class="cart-del" aria-label="Rimuovi" onclick="removeCartIdx(' + idx + ')">🗑️</button>' +
+        '</div>';
+      }).join("");
+
+      if (showP && priceTotal > 0) {
+        document.getElementById("cartTotalVal").textContent = priceTotal.toFixed(0) + " €";
+        totBar.classList.remove("hidden");
+        document.getElementById("stickySub").textContent = "Totale indicativo: " + priceTotal.toFixed(0) + " € · Nessun pagamento ora";
+      } else {
+        totBar.classList.add("hidden");
+        document.getElementById("stickySub").textContent = "Nessun pagamento ora · Confermiamo in palestra";
+      }
+
+      document.getElementById("stickyCount").textContent = "🛒 " + countTotal + (countTotal === 1 ? " articolo" : " articoli") + (showP && priceTotal > 0 ? " · " + priceTotal.toFixed(0) + " €" : "");
+      stBar.classList.remove("hidden");
+    }
+
+    /* Size Guide Sheet */
+    function openSizeSheet() {
+      document.getElementById("sizeSheet").classList.remove("hidden");
+      syncBodyScrollLock();
+    }
+    function closeSizeSheet() {
+      document.getElementById("sizeSheet").classList.add("hidden");
+      syncBodyScrollLock();
+    }
+
+    function runSizeCalc() {
+      const h = document.getElementById("calcHeight").value;
+      const rec = recommendDobokByHeight(h);
+      const resDobok = document.getElementById("resDobok");
+      const btnApply = document.getElementById("btnApplyDobok");
+      if (rec) {
+        mState.recommendedDobok = rec;
+        resDobok.textContent = "✓ Consigliata: " + rec;
+        btnApply.classList.remove("hidden");
+      } else {
+        mState.recommendedDobok = "";
+        resDobok.textContent = "Inserisci altezza in cm";
+        btnApply.classList.add("hidden");
+      }
+
+      const shoe = parseFloat(document.getElementById("calcShoe").value);
+      const resCalz = document.getElementById("resCalzari");
+      if (shoe >= 25 && shoe <= 50) {
+        let cs = "XL (44-46)";
+        if (shoe <= 36) cs = "XS (34-36)";
+        else if (shoe <= 38) cs = "S (37-38)";
+        else if (shoe <= 41) cs = "M (39-41)";
+        else if (shoe <= 43) cs = "L (42-43)";
+        resCalz.textContent = "✓ Calzari: " + cs;
+      } else {
+        resCalz.textContent = "Inserisci numero scarpa";
+      }
+
+      const palm = parseFloat(document.getElementById("calcPalm").value);
+      const resGua = document.getElementById("resGuanti");
+      if (palm >= 5 && palm <= 14) {
+        let gs = "XL (>10.5cm)";
+        if (palm < 8.5) gs = "S (<8.5cm)";
+        else if (palm <= 9.5) gs = "M (8.5-9.5cm)";
+        else if (palm <= 10.5) gs = "L (9.5-10.5cm)";
+        resGua.textContent = "✓ Guanti: " + gs;
+      } else {
+        resGua.textContent = "Mano aperta sulle nocche";
+      }
+
+      const head = parseFloat(document.getElementById("calcHead").value);
+      const resCas = document.getElementById("resCasco");
+      if (head >= 46 && head <= 66) {
+        let hs = "L (58-62cm)";
+        if (head <= 55) hs = "S (52-55cm)";
+        else if (head <= 58) hs = "M (55-58cm)";
+        resCas.textContent = "✓ Casco: " + hs;
+      } else {
+        resCas.textContent = "Sopra le sopracciglia";
+      }
+    }
+
+    function applyDobokToSheet() {
+      const dobokItem = (META.items || []).find(function(x) { return x.categoria === "dobok"; });
+      closeSizeSheet();
+      if (dobokItem) openProdSheet(dobokItem.id, mState.recommendedDobok);
+    }
+
+    /* Submit Form */
+    function showErr(msg) {
+      const box = document.getElementById("matErrBox");
+      box.textContent = "⚠️ " + msg;
+      box.classList.remove("hidden");
+      box.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    function hideErr() { document.getElementById("matErrBox").classList.add("hidden"); }
+
+    function submitMaterialForm(ev) {
+      ev.preventDefault();
+      hideErr();
+      const val = function(id) { return (document.getElementById(id).value || "").trim(); };
+
+      if (!mState.cart.length) {
+        return showErr("Aggiungi almeno un articolo dal catalogo prima di inviare.");
+      }
+
+      const payload = {
+        nomeAllievo: val("mNome"),
+        sede: val("mSede"),
+        telefono: val("mTel"),
+        email: val("mEmail"),
+        note: val("mNote"),
+        chkPrivacy: document.getElementById("mPrivacy").checked,
+        items: mState.cart.map(function(c) {
+          return {
+            uid: c.uid,
+            id: c.id,
+            nome: c.nome,
+            categoria: c.categoria,
+            prezzo: c.prezzo,
+            qty: c.qty,
+            colore: c.colore,
+            taglia: c.taglia,
+            dettaglioPack: c.dettaglioPack
+          };
+        })
+      };
+
+      if (!payload.nomeAllievo) return showErr("Inserisci Nome e Cognome dell'allievo.");
+      if (!payload.sede) return showErr("Seleziona la Sede / Dojang.");
+      if (!payload.telefono) return showErr("Inserisci il numero di WhatsApp / Telefono.");
+      if (!payload.chkPrivacy) return showErr("Spunta la casella di conferma e presa visione Privacy.");
+
+      const btn = document.getElementById("btnSubmitMat");
+      btn.disabled = true;
+      btn.textContent = "⏳ Invio richiesta...";
+
+      google.script.run
+        .withSuccessHandler(function(res) {
+          btn.disabled = false;
+          btn.textContent = "📩 Invia Richiesta al Maestro";
+          if (!res || !res.ok) {
+            return showErr((res && res.error) || "Errore durante l'invio. Riprova.");
+          }
+          closeCheckoutSheet();
+          document.getElementById("mainCatalogWrap").classList.add("hidden");
+          document.getElementById("stickyBar").classList.add("hidden");
+          document.getElementById("successCard").classList.remove("hidden");
+          document.getElementById("sucMatId").textContent = "Richiesta: " + res.pedidoId;
+          document.getElementById("sucText").innerHTML =
+            "Grazie <b>" + escH(res.nomeAllievo) + "</b>! Ho inviato la tua richiesta al Maestro (<b>" + escH(res.sede) + "</b>)." +
+            (res.emailSent ? " Ti abbiamo inviato anche un'<b>e-mail di riepilogo</b>." : "") +
+            " Nessun pagamento online: confermiamo disponibilità e taglie di persona in palestra.";
+
+          const listHtml = (res.summaryLines || []).map(function(l) { return "• " + escH(l); }).join("<br>");
+          const totHtml = (res.showPrices && res.totalIndicativo)
+            ? '<div style="margin-top:8px;padding-top:8px;border-top:1px solid #CBD5E1;font-weight:900;">Totale indicativo: ' + Number(res.totalIndicativo).toFixed(2).replace(".", ",") + ' €</div>'
+            : '';
+          document.getElementById("sucItemsBox").innerHTML = listHtml + totHtml;
+
+          const waDigits = cleanWaDigits(META.pabloPhone);
+          const waEl = document.getElementById("sucWaLink");
+          if (waDigits) {
+            const waTxt = "Ciao Maestro! Sono " + res.nomeAllievo + ", ho appena inviato la richiesta materiale " + res.pedidoId + " dal catalogo digitale.";
+            waEl.href = "https://wa.me/" + waDigits + "?text=" + encodeURIComponent(waTxt);
+            waEl.classList.remove("hidden");
+          } else {
+            waEl.classList.add("hidden");
+          }
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        })
+        .withFailureHandler(function(err) {
+          btn.disabled = false;
+          btn.textContent = "📩 Invia Richiesta al Maestro";
+          showErr("Errore di connessione: " + (err && err.message ? err.message : String(err)));
+        })
+        .apiPublicSubmitMaterialRequest(payload);
+    }
+
+    function resetMaterialPage() {
+      mState.cart = [];
+      document.getElementById("matForm").reset();
+      document.getElementById("successCard").classList.add("hidden");
+      document.getElementById("mainCatalogWrap").classList.remove("hidden");
+      setFilter("tutti");
+      renderCart();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function initMaterialePage() {
+      const sedes = (META && META.sedes && META.sedes.length) ? META.sedes : ["Dojang Arezzo"];
+      document.getElementById("mSede").innerHTML =
+        '<option value="">Seleziona sede...</option>' +
+        sedes.map(function(s) { return '<option value="' + escH(s) + '">' + escH(s) + '</option>'; }).join("");
+
+      const privacyEmail = (META && META.asd && META.asd.email) ? META.asd.email : "segreteria dell'associazione";
+      document.getElementById("privacyNoticeBox").innerHTML =
+        '<b>Informativa Privacy Breve (art. 13 Reg. UE 2016/679 – GDPR):</b> i dati raccolti servono esclusivamente a gestire la prenotazione informativa di taglie e materiale sportivo con l\'istruttore. Nessuna cessione a terzi. Diritti artt. 15–22 GDPR: <b>' + escH(privacyEmail) + '</b>.';
+
+      const gymList = sedes.filter(function(s) { return !/altra/i.test(s); }).slice(0, 3).join(" | ");
+      const phoneTxt = META && META.pabloPhone ? (' · WhatsApp <b>' + escH(META.pabloPhone) + '</b>') : "";
+      document.getElementById("footerNote").innerHTML =
+        '<b>CHUL HAK SAN · Taekwon-Do ITFU Arezzo</b>' + (gymList ? ' · ' + escH(gymList) : '') + '<br>' +
+        'Sabonim Juan Pablo Gil (V Dan ITFU)' + phoneTxt;
+
+      document.getElementById("catalogShowcase").addEventListener("click", function(ev) {
+        const trigger = ev.target.closest("[data-open-item]");
+        if (trigger) {
+          ev.stopPropagation();
+          openProdSheet(trigger.getAttribute("data-open-item"));
+        }
+      });
+
+      document.getElementById("prodSheetBody").addEventListener("click", function(ev) {
+        const zoomBtn = ev.target.closest("[data-zoom-item]");
+        if (zoomBtn && mState.activeItem) {
+          const customKey = String(mState.activeItem.id || "").toLowerCase();
+          const imgKey = getImgUri(customKey) ? customKey : mState.activeItem.immagine;
+          openImgModal(imgKey, mState.activeItem.nome);
+          return;
+        }
+        const colorBtn = ev.target.closest("[data-pick-color]");
+        if (colorBtn) {
+          selectSheetColor(colorBtn.getAttribute("data-pick-color"));
+          return;
+        }
+        const sizeBtn = ev.target.closest("[data-pick-size]");
+        if (sizeBtn) {
+          selectSheetSize(sizeBtn.getAttribute("data-pick-size"));
+          return;
+        }
+        const conchBtn = ev.target.closest("[data-conch-type]");
+        if (conchBtn) {
+          setPackConchType(conchBtn.getAttribute("data-conch-type"));
+        }
+      });
+
+      document.getElementById("prodSheetBody").addEventListener("change", function(ev) {
+        const sel = ev.target.closest("select[data-pack-field]");
+        if (sel) {
+          syncPackSelect(sel.getAttribute("data-pack-field"), sel.value);
+        }
+      });
+
+      document.addEventListener("keydown", function(ev) {
+        if (ev.key === "Escape") {
+          closeImgModal();
+          closeProdSheet();
+          closeCheckoutSheet();
+          closeSizeSheet();
+        }
+      });
+
+      renderShowcase();
+      renderCart();
+    }
+
+    initMaterialePage();
+  </script>
+</body>
+</html>

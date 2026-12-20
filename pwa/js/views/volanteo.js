@@ -372,6 +372,16 @@ export async function renderVolanteoView(container, ctx) {
   let wakeLockRef = null;
   let tickTimer = null;
   let oledActive = false;
+  let lastGpsPointMs = 0;
+  let livePosition = draft.puntos.length ? [...draft.puntos[draft.puntos.length - 1]] : null;
+
+  const onVisibilityChange = () => {
+    if (!destroyed && document.visibilityState === 'visible' && draft.recording && !draft.paused) {
+      acquireWakeLock();
+      if (subTab === 'mapa') drawMapCanvas();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   // Estado del mapa y replay Relive
   let mapState = {
@@ -505,24 +515,42 @@ export async function renderVolanteoView(container, ctx) {
         if (destroyed || !draft.recording || draft.paused) return;
         const { latitude, longitude, accuracy } = pos.coords;
         draft.lastAccuracy = accuracy;
-        if (accuracy && accuracy > 150 && draft.puntos.length > 0) return;
-
-        const nextPt = [Math.round(latitude * 100000) / 100000, Math.round(longitude * 100000) / 100000];
-        const prev = draft.puntos[draft.puntos.length - 1];
-        if (!prev) {
-          draft.puntos.push(nextPt);
-          persistDraft();
+        if (accuracy && accuracy > 150 && draft.puntos.length > 0) {
           updateLiveTelemetryDom();
           return;
         }
-        const deltaKm = haversineKm(prev, nextPt);
-        // Evitar ruido quieto (< 8m) y saltos absurdos (> 200m instantáneos sin continuidad)
-        if (deltaKm >= 0.008 && deltaKm <= 0.25) {
+
+        const nextPt = [Math.round(latitude * 100000) / 100000, Math.round(longitude * 100000) / 100000];
+        livePosition = nextPt;
+        const nowMs = Date.now();
+        const prev = draft.puntos[draft.puntos.length - 1];
+        if (!prev) {
           draft.puntos.push(nextPt);
+          lastGpsPointMs = nowMs;
           persistDraft();
           updateLiveTelemetryDom();
+          if (subTab === 'mapa') {
+            centerMapOnRoute(null);
+            drawMapCanvas();
+          }
+          return;
+        }
+        const deltaKm = haversineKm(prev, nextPt);
+        const elapsedSec = lastGpsPointMs ? Math.max(1, (nowMs - lastGpsPointMs) / 1000) : 10;
+        const speedKmh = deltaKm / (elapsedSec / 3600);
+        // Evitar ruido quieto (< 8m) y saltos GPS instantáneos imposibles (> 45 km/h en pocos segundos),
+        // pero permitir retomar la caminata si el teléfono estuvo bloqueado en el bolsillo.
+        const isGlitchJump = deltaKm > 0.3 && elapsedSec < 12 && speedKmh > 60;
+        const isPlausibleMove = deltaKm >= 0.008 && (!isGlitchJump && (speedKmh <= 45 || (elapsedSec >= 20 && (!accuracy || accuracy <= 80))));
+        if (isPlausibleMove) {
+          draft.puntos.push(nextPt);
+          lastGpsPointMs = nowMs;
+          persistDraft();
+          updateLiveTelemetryDom();
+          if (subTab === 'mapa') drawMapCanvas();
         } else {
           updateLiveTelemetryDom();
+          if (subTab === 'mapa') drawMapCanvas();
         }
       },
       (err) => {
@@ -538,7 +566,14 @@ export async function renderVolanteoView(container, ctx) {
   }
 
   function centerMapOnRoute(route) {
-    const pts = route?.puntos?.length ? route.puntos : routes.flatMap((r) => r.puntos || []);
+    const livePts = draft.puntos.length ? draft.puntos : livePosition ? [livePosition] : [];
+    const pts = route?.puntos?.length
+      ? route.puntos
+      : draft.recording && livePts.length
+        ? livePts
+        : routes.flatMap((r) => r.puntos || []).length
+          ? routes.flatMap((r) => r.puntos || [])
+          : livePts;
     if (!pts.length) {
       const c = getDefaultCenter();
       mapState.centerLat = c[0];
@@ -569,13 +604,49 @@ export async function renderVolanteoView(container, ctx) {
     mapState.panY = 0;
   }
 
+  function locateMeOnMap() {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      ctx.toast(tr('GPS no disponible en este navegador.', 'GPS non disponibile su questo browser.'), 'warn');
+      return;
+    }
+    ctx.toast(tr('Buscando tu ubicación GPS...', 'Ricerca posizione GPS...'), 'ok');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (destroyed) return;
+        const pt = [
+          Math.round(pos.coords.latitude * 100000) / 100000,
+          Math.round(pos.coords.longitude * 100000) / 100000
+        ];
+        livePosition = pt;
+        draft.lastAccuracy = pos.coords.accuracy || draft.lastAccuracy;
+        mapState.centerLat = pt[0];
+        mapState.centerLng = pt[1];
+        mapState.zoom = 16;
+        mapState.panX = 0;
+        mapState.panY = 0;
+        drawMapCanvas();
+      },
+      (err) => {
+        ctx.toast(`GPS: ${err.message || tr('sin permiso o señal débil.', 'permesso negato o segnale debole.')}`, 'warn');
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 12000 }
+    );
+  }
+
+  function getTileUrl(provider, z, x, y) {
+    if (provider === 'esri') {
+      return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`;
+    }
+    return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+  }
+
   function drawMapCanvas() {
     const canvas = container.querySelector('#vol-map-canvas');
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const rect = canvas.getBoundingClientRect();
-    const w = Math.max(300, Math.round(rect.width || 340));
-    const h = 300;
+    const w = Math.max(280, Math.round(rect.width || 340));
+    const h = Math.max(300, Math.round(rect.height || 360));
     if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
       canvas.width = w * dpr;
       canvas.height = h * dpr;
@@ -615,7 +686,10 @@ export async function renderVolanteoView(container, ctx) {
       return [wx - originX, wy - originY];
     };
 
-    // Tiles Esri World Street Map opcionales si hay señal (nunca rompen modo offline)
+    // Tiles callejeros (Esri World Street Map -> fallback automático a OpenStreetMap, sin API key ni CORS)
+    let tilesAttempted = 0;
+    let tilesLoaded = 0;
+    let tilesFailed = 0;
     if (!isOfflineEffective()) {
       const minTx = Math.floor(originX / 256);
       const maxTx = Math.floor((originX + w) / 256);
@@ -625,29 +699,40 @@ export async function renderVolanteoView(container, ctx) {
       for (let tx = minTx; tx <= maxTx; tx++) {
         for (let ty = minTy; ty <= maxTy; ty++) {
           if (ty < 0 || ty >= maxTile) continue;
+          tilesAttempted++;
           const wrapTx = ((tx % maxTile) + maxTile) % maxTile;
-          const tileKey = `esri/${z}/${ty}/${wrapTx}`;
+          const tileKey = `v3/${z}/${wrapTx}/${ty}`;
           const px = tx * 256 - originX;
           const py = ty * 256 - originY;
           let entry = tileCache.get(tileKey);
           if (!entry) {
             const img = new Image();
-            img.crossOrigin = 'anonymous';
-            entry = { img, loaded: false, failed: false };
+            img.referrerPolicy = 'origin';
+            entry = { img, provider: 'esri', loaded: false, failed: false };
             tileCache.set(tileKey, entry);
             img.onload = () => {
               entry.loaded = true;
+              entry.failed = false;
               if (!destroyed && subTab === 'mapa') drawMapCanvas();
             };
             img.onerror = () => {
-              entry.failed = true;
+              if (entry.provider === 'esri') {
+                entry.provider = 'osm';
+                img.src = getTileUrl('osm', z, wrapTx, ty);
+              } else {
+                entry.failed = true;
+                if (!destroyed && subTab === 'mapa') drawMapCanvas();
+              }
             };
-            img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${ty}/${wrapTx}`;
+            img.src = getTileUrl('esri', z, wrapTx, ty);
           }
           if (entry.loaded && !entry.failed) {
-            g.globalAlpha = isDark ? 0.72 : 0.96;
+            tilesLoaded++;
+            g.globalAlpha = isDark ? 0.78 : 0.98;
             g.drawImage(entry.img, px, py, 256, 256);
             g.globalAlpha = 1;
+          } else if (entry.failed) {
+            tilesFailed++;
           }
         }
       }
@@ -755,6 +840,62 @@ export async function renderVolanteoView(container, ctx) {
       g.strokeStyle = '#FFFFFF';
       g.lineWidth = 2.5;
       g.stroke();
+    }
+
+    // Dibujar recorrido EN VIVO en curso (draft.puntos + draft.pines)
+    if (draft.puntos.length > 0) {
+      if (draft.puntos.length > 1) {
+        g.strokeStyle = '#2563EB';
+        g.lineWidth = 5;
+        g.lineCap = 'round';
+        g.lineJoin = 'round';
+        g.beginPath();
+        draft.puntos.forEach((pt, idx) => {
+          const [px, py] = toPx(pt);
+          if (idx === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        });
+        g.stroke();
+      }
+      for (const pin of draft.pines || []) {
+        const [px, py] = toPx([pin.lat, pin.lng]);
+        g.fillStyle = '#D97706';
+        g.beginPath();
+        g.arc(px, py, 6, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = '#FFFFFF';
+        g.lineWidth = 2;
+        g.stroke();
+      }
+    }
+
+    // Punto azul de ubicación GPS actual
+    if (livePosition) {
+      const [lx, ly] = toPx(livePosition);
+      g.fillStyle = 'rgba(37, 99, 235, 0.22)';
+      g.beginPath();
+      g.arc(lx, ly, 15, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#2563EB';
+      g.beginPath();
+      g.arc(lx, ly, 6.5, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = '#FFFFFF';
+      g.lineWidth = 2.5;
+      g.stroke();
+    }
+
+    // Aviso sutil si está offline o sin tiles callejeros
+    if (isOfflineEffective() || (tilesAttempted > 0 && tilesLoaded === 0 && tilesFailed === tilesAttempted)) {
+      const msg = isOfflineEffective()
+        ? tr('Modo sin señal (grilla offline)', 'Modalità offline (griglia)')
+        : tr('Sin mapa callejero (revisá conexión)', 'Mappa stradale non disponibile');
+      g.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const tw = g.measureText(msg).width + 16;
+      g.fillStyle = 'rgba(8, 8, 8, 0.78)';
+      g.fillRect(w - tw - 10, h - 30, tw, 22);
+      g.fillStyle = '#F8FAFC';
+      g.fillText(msg, w - tw - 2, h - 15);
     }
 
     g.restore();
@@ -1348,8 +1489,9 @@ export async function renderVolanteoView(container, ctx) {
             </div>
 
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
-              <button type="button" id="vol-zoom-in" class="btn btn-outline btn-sm">+</button>
-              <button type="button" id="vol-zoom-out" class="btn btn-outline btn-sm">-</button>
+              <button type="button" id="vol-zoom-in" class="btn btn-outline btn-sm" aria-label="Acercar">+</button>
+              <button type="button" id="vol-zoom-out" class="btn btn-outline btn-sm" aria-label="Alejar">-</button>
+              <button type="button" id="vol-locate-btn" class="btn btn-outline btn-sm">${tr('Mi ubicación', 'Posizione')}</button>
               <button type="button" id="vol-center-btn" class="btn btn-outline btn-sm">${tr('Centrar', 'Centra')}</button>
               <button type="button" id="vol-all-streets-btn" class="chip ${showAllStreets ? 'active' : ''}" style="margin-left:auto;">
                 ${tr('Todas las calles', 'Tutte le vie')} (${filtered.length})
@@ -1590,43 +1732,96 @@ export async function renderVolanteoView(container, ctx) {
 
       const canvas = container.querySelector('#vol-map-canvas');
       if (canvas) {
-        let dragging = false;
+        const activePointers = new Map();
+        let lastPinchDist = 0;
         let lastX = 0;
         let lastY = 0;
+
+        const pinchDist = () => {
+          const pts = [...activePointers.values()];
+          if (pts.length < 2) return 0;
+          return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        };
+
         canvas.addEventListener('pointerdown', (e) => {
-          dragging = true;
-          lastX = e.clientX;
-          lastY = e.clientY;
+          try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+          activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (activePointers.size === 1) {
+            lastX = e.clientX;
+            lastY = e.clientY;
+          } else if (activePointers.size === 2) {
+            lastPinchDist = pinchDist();
+          }
         });
+
         canvas.addEventListener('pointermove', (e) => {
-          if (!dragging) return;
-          mapState.panX += e.clientX - lastX;
-          mapState.panY += e.clientY - lastY;
-          lastX = e.clientX;
-          lastY = e.clientY;
-          drawMapCanvas();
+          if (!activePointers.has(e.pointerId)) return;
+          activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (activePointers.size === 1) {
+            mapState.panX += e.clientX - lastX;
+            mapState.panY += e.clientY - lastY;
+            lastX = e.clientX;
+            lastY = e.clientY;
+            drawMapCanvas();
+          } else if (activePointers.size === 2) {
+            const dist = pinchDist();
+            if (lastPinchDist > 0 && Math.abs(dist - lastPinchDist) > 36) {
+              if (dist > lastPinchDist && mapState.zoom < 18) {
+                mapState.zoom += 1;
+                mapState.panX *= 2;
+                mapState.panY *= 2;
+                lastPinchDist = dist;
+                drawMapCanvas();
+              } else if (dist < lastPinchDist && mapState.zoom > 11) {
+                mapState.zoom -= 1;
+                mapState.panX /= 2;
+                mapState.panY /= 2;
+                lastPinchDist = dist;
+                drawMapCanvas();
+              }
+            }
+          }
         });
-        canvas.addEventListener('pointerup', () => {
-          dragging = false;
-        });
-        canvas.addEventListener('pointerleave', () => {
-          dragging = false;
-        });
+
+        const endPointer = (e) => {
+          activePointers.delete(e.pointerId);
+          if (activePointers.size === 1) {
+            const rem = [...activePointers.values()][0];
+            lastX = rem.x;
+            lastY = rem.y;
+          }
+          if (activePointers.size < 2) lastPinchDist = 0;
+        };
+        canvas.addEventListener('pointerup', endPointer);
+        canvas.addEventListener('pointercancel', endPointer);
+        canvas.addEventListener('pointerleave', endPointer);
       }
 
       container.querySelector('#vol-zoom-in')?.addEventListener('click', () => {
         playTap();
-        mapState.zoom = Math.min(18, mapState.zoom + 1);
-        drawMapCanvas();
+        if (mapState.zoom < 18) {
+          mapState.zoom += 1;
+          mapState.panX *= 2;
+          mapState.panY *= 2;
+          drawMapCanvas();
+        }
       });
       container.querySelector('#vol-zoom-out')?.addEventListener('click', () => {
         playTap();
-        mapState.zoom = Math.max(11, mapState.zoom - 1);
-        drawMapCanvas();
+        if (mapState.zoom > 11) {
+          mapState.zoom -= 1;
+          mapState.panX /= 2;
+          mapState.panY /= 2;
+          drawMapCanvas();
+        }
+      });
+      container.querySelector('#vol-locate-btn')?.addEventListener('click', () => {
+        playTap();
+        locateMeOnMap();
       });
       container.querySelector('#vol-center-btn')?.addEventListener('click', () => {
         playTap();
-        centerMapOnRoute(activeRoute);
+        centerMapOnRoute(draft.recording && draft.puntos.length ? null : activeRoute);
         drawMapCanvas();
       });
       container.querySelector('#vol-all-streets-btn')?.addEventListener('click', () => {
@@ -1789,6 +1984,7 @@ export async function renderVolanteoView(container, ctx) {
     },
     destroy: () => {
       destroyed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       stopReplay();
       stopGpsWatch();
       releaseWakeLock();

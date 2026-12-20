@@ -19,7 +19,7 @@ export function openBulkCatalogPctModal({ ctx, callFn, onSaved }) {
   const html = `
     <form id="cat-bulk-form" class="form-stack">
       <div class="alert-box alert-blue">
-        Ajusta proporcionalmente el precio público y todos los escalones cargados. Los precios en 0 o "A consultar" no se modifican.
+        Ajusta proporcionalmente los precios base (público y escalones 1, 2, 3 y 5). No modifica el monto de <strong>Traslado ARS</strong> ni precios en 0 / "A consultar".
       </div>
       <div class="grid-2">
         <div class="field">
@@ -67,6 +67,8 @@ export function openSaveCatalogItemModal({ ctx, callFn, item = null, onSaved }) 
   const isEdit = Boolean(item && item.id);
   const escMap = item?.escalones || {};
   const valOrEmpty = (v) => (v === null || v === undefined ? '' : String(v));
+  const pubBaseVal = item ? (item.precioPublicoBaseARS !== undefined ? item.precioPublicoBaseARS : item.precioPublicoARS) : null;
+  const trasladoVal = item && item.trasladoARS !== undefined ? Number(item.trasladoARS || 0) : 0;
 
   const html = `
     <form id="cat-item-form" class="form-stack">
@@ -92,31 +94,34 @@ export function openSaveCatalogItemModal({ ctx, callFn, item = null, onSaved }) 
       </div>
       <div class="grid-2">
         <div class="field">
-          <label for="ci-pub">Precio Público ARS (vacío = sin público)</label>
-          <input id="ci-pub" type="number" min="0" value="${esc(valOrEmpty(item?.precioPublicoARS))}">
+          <label for="ci-pub">Precio Público Base ARS (sin traslado)</label>
+          <input id="ci-pub" type="number" min="0" value="${esc(valOrEmpty(pubBaseVal))}">
         </div>
         <div class="field">
-          <label for="ci-e1">Escalón 1 ARS</label>
+          <label for="ci-traslado">Traslado / Flete ARS</label>
+          <input id="ci-traslado" type="number" min="0" value="${esc(String(trasladoVal))}" placeholder="0, 1000 o 2000">
+        </div>
+      </div>
+      <div class="hint" style="margin-top:-4px;">
+        Se suma al precio del instructor (Esc. 1–3) y al Precio al Público. Escalón 5 (Sahyonim) siempre va sin traslado.
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label for="ci-e1">Escalón 1 Base ARS</label>
           <input id="ci-e1" type="number" min="0" value="${esc(valOrEmpty(escMap['1']))}">
         </div>
-      </div>
-      <div class="grid-2">
         <div class="field">
-          <label for="ci-e2">Escalón 2 ARS</label>
+          <label for="ci-e2">Escalón 2 Base ARS</label>
           <input id="ci-e2" type="number" min="0" value="${esc(valOrEmpty(escMap['2']))}">
         </div>
-        <div class="field">
-          <label for="ci-e3">Escalón 3 ARS</label>
-          <input id="ci-e3" type="number" min="0" value="${esc(valOrEmpty(escMap['3']))}">
-        </div>
       </div>
       <div class="grid-2">
         <div class="field">
-          <label for="ci-e4">Escalón 4 ARS (vacío = interpola)</label>
-          <input id="ci-e4" type="number" min="0" value="${esc(valOrEmpty(escMap['4']))}">
+          <label for="ci-e3">Escalón 3 Base ARS</label>
+          <input id="ci-e3" type="number" min="0" value="${esc(valOrEmpty(escMap['3']))}">
         </div>
         <div class="field">
-          <label for="ci-e5">Escalón 5 ARS</label>
+          <label for="ci-e5">Escalón 5 Base ARS (Sahyonim · sin traslado)</label>
           <input id="ci-e5" type="number" min="0" value="${esc(valOrEmpty(escMap['5']))}">
         </div>
       </div>
@@ -153,11 +158,11 @@ export function openSaveCatalogItemModal({ ctx, callFn, item = null, onSaved }) 
         subcategoria: modalEl.querySelector('#ci-subcat').value.trim(),
         variantes: modalEl.querySelector('#ci-vars').value,
         precioPublicoARS: numOrNull('#ci-pub'),
+        trasladoARS: Math.max(0, Math.round(Number(modalEl.querySelector('#ci-traslado').value || 0))),
         escalones: {
           '1': numOrNull('#ci-e1'),
           '2': numOrNull('#ci-e2'),
           '3': numOrNull('#ci-e3'),
-          '4': numOrNull('#ci-e4'),
           '5': numOrNull('#ci-e5')
         },
         soloInstructor: modalEl.querySelector('#ci-solo').checked,

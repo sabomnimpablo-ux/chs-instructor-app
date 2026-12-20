@@ -28,6 +28,7 @@ export function getTabTitle(tab) {
   const it = isIt();
   const map = it
     ? {
+        inicio: 'Home',
         asistencia: 'Presenze',
         caja: 'Cassa',
         info: 'Allievi',
@@ -35,19 +36,22 @@ export function getTabTitle(tab) {
         mas: 'Altro',
         volanteo: 'Volantinaggio GPS',
         mendoza: 'Mendoza',
+        internacional: 'CHS Internazionale',
         examen: 'Esami',
         stock: 'Magazzino',
         enlaces: 'Link e Schede',
         reportes: 'Report'
       }
     : {
+        inicio: 'Inicio',
         asistencia: 'Asistencia',
         caja: 'Caja',
         info: 'Alumnos',
         ia: 'Asistente IA',
-        mas: 'Más módulos',
+        mas: 'Más',
         volanteo: 'Volanteo GPS',
         mendoza: 'Mendoza',
+        internacional: 'CHS Internacional',
         examen: 'Exámenes',
         stock: 'Stock',
         enlaces: 'Enlaces y Tarjetas',
@@ -80,6 +84,7 @@ export function applyShellTranslations(langOverride = null) {
   };
 
   // Bottom / sidebar nav
+  setText('.nav-item[data-tab="inicio"] .nav-label', 'Inicio', 'Home');
   setText('.nav-item[data-tab="asistencia"] .nav-label', 'Lista', 'Presenze');
   setText('.nav-item[data-tab="caja"] .nav-label', 'Caja', 'Cassa');
   setText('.nav-item[data-tab="info"] .nav-label', 'Info', 'Allievi');
@@ -103,7 +108,7 @@ export function applyShellTranslations(langOverride = null) {
   setText('label[for="login-api-url"]', 'URL Backend (/exec o Red CHS Workers)', 'URL Backend (/exec o Red CHS Workers)');
   setText('#login-test-url', 'Probar', 'Testa');
   setText('label[for="login-user-id"]', 'Usuario / ID (Red CHS)', 'Utente / ID (Red CHS)');
-  setAttr('#login-user-id', 'placeholder', 'Ej: tu_usuario', 'Es: modello_ar, pablo o emanuel');
+  setAttr('#login-user-id', 'placeholder', 'Ej: tu_usuario', 'Es: tuo_utente, pablo o emanuel');
   setText('#login-user-group small.hint', 'Para Red CHS ingresá tu Usuario de instructor.', 'In Arezzo (/exec) lascia vuoto. Per Red CHS inserisci il tuo ID.');
   setText('label[for="login-pin"]', 'PIN de acceso', 'PIN di accesso');
   setAttr('#login-pin', 'placeholder', 'Tu PIN habitual', 'Il tuo PIN abituale');

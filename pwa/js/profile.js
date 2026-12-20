@@ -39,7 +39,10 @@ export const DEFAULT_AREZZO_PROFILE = {
     catalogLocalEur: false,
     feedbackInbox: false,
     canManageFeedback: false,
-    canEditDojangProfile: false
+    canManageMasterReceipts: false,
+    canEditDojangProfile: false,
+    internacional: true,
+    internacionalFullArg: true
   },
   networkView: {
     tabTitle: 'Mendoza',
@@ -50,18 +53,35 @@ export const DEFAULT_AREZZO_PROFILE = {
 export function getProfile() {
   const session = getSession();
   if (session && session.profile && typeof session.profile === 'object') {
-    return {
+    const rawFeatures = session.profile.features || {};
+    const merged = {
       ...DEFAULT_AREZZO_PROFILE,
       ...session.profile,
       features: {
         ...DEFAULT_AREZZO_PROFILE.features,
-        ...(session.profile.features || {})
+        ...rawFeatures
       },
       networkView: {
         ...DEFAULT_AREZZO_PROFILE.networkView,
         ...(session.profile.networkView || {})
       }
     };
+    if (isCloudflareBackendUrl()) {
+      if (merged.currency === 'EUR' && merged.role !== 'master' && rawFeatures.catalogLocalEur === undefined) {
+        merged.features.catalogLocalEur = true;
+      }
+      if ((merged.currency === 'ARS' || merged.role === 'master') && rawFeatures.catalogAr === undefined) {
+        merged.features.catalogAr = true;
+      }
+      if (rawFeatures.internacional === undefined) {
+        merged.features.internacional =
+          merged.role === 'master' || merged.userId === 'pablo' || merged.userId === 'tomas_martini';
+      }
+      if (rawFeatures.internacionalFullArg === undefined) {
+        merged.features.internacionalFullArg = merged.role === 'master' || merged.userId === 'pablo';
+      }
+    }
+    return merged;
   }
   return DEFAULT_AREZZO_PROFILE;
 }

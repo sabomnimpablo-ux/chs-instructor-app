@@ -1,6 +1,8 @@
 import { checkRateLimit, computeSubscriptionState, hashPinWithSalt, normalizeHandle, randomHex, resolveFormalAddress, resolveRegionPreset, timingSafeEqualHex } from './auth.js';
 import { createCatalogOrder, getPublicCatalogForTenant } from './catalog.js';
+import { EXPRESS_TRIAL_DAYS, PLAN_CODE_DEFAULT, SUBSCRIPTION_PRICE_LABEL, SUBSCRIPTION_TRIAL_DAYS } from './billing.js';
 import { readDojangsWithTurnos, syncInstructorDojangsAndGroups } from './handlers.js';
+import { getDobokCatalogPrice, parsePaymentPlans } from './paymentPlans.js';
 import { refreshTenantRollup, syncExamToNetworkEvents } from './rollup.js';
 
 const CREST_URL = 'https://chs-instructor.pages.dev/assets/CHS_web_optimized.png';
@@ -54,6 +56,7 @@ function normalizePageKey(rawPage) {
   const p = String(rawPage || '')
     .trim()
     .toLowerCase();
+  if (!p || p === 'portal' || p === 'dojang') return 'portal';
   if (p === 'birthday' || p === 'cumpleanos') return 'cumple';
   if (p === 'iscrizione_form') return 'inscripcion';
   if (p === 'prova_form') return 'prueba';
@@ -64,6 +67,62 @@ function normalizePageKey(rawPage) {
   if (p === 'catalogo' || p === 'material' || p === 'materiale' || p === 'pedidos' || p === 'indumentaria') return 'catalogo';
   if (p === 'instructor' || p === 'instructores' || p === 'alta_instructor') return 'alta_instructor';
   return p;
+}
+
+function normPortalName(str) {
+  return String(str || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function portalLevenshtein(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  if (Math.abs(a.length - b.length) > 3) return 99;
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const curr = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function isStudentNameMatch(typedName, candidateName) {
+  const q = normPortalName(typedName);
+  const c = normPortalName(candidateName);
+  if (!q || !c || q.length < 3) return false;
+  if (q === c) return true;
+
+  const qTokens = q.split(' ').filter((t) => t.length >= 2);
+  const cTokens = c.split(' ').filter((t) => t.length >= 2);
+  if (!qTokens.length || !cTokens.length) return false;
+
+  if ([...qTokens].reverse().join(' ') === c || [...qTokens].sort().join(' ') === [...cTokens].sort().join(' ')) {
+    return true;
+  }
+  if (q.length >= 5 && c.length >= 5 && portalLevenshtein(q, c) <= 1) {
+    return true;
+  }
+  if (qTokens.length >= 2) {
+    const allIn = qTokens.every((qt) =>
+      cTokens.some((ct) => ct === qt || (qt.length >= 4 && ct.length >= 4 && portalLevenshtein(qt, ct) <= 1))
+    );
+    if (allIn) return true;
+  }
+  if (qTokens.length === 1 && cTokens.length === 1 && portalLevenshtein(qTokens[0], cTokens[0]) <= 1) {
+    return true;
+  }
+  return false;
 }
 
 async function checkPublicRateLimit(db, tenantId, ip) {
@@ -144,10 +203,10 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, scriptJs = '', kicker = 'CHUL HAK SAN · ITFU ARGENTINA', wizardSteps = 0 }) {
+function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, scriptJs = '', kicker = 'CHUL HAK SAN · ITFU ARGENTINA', lang = 'es-AR', wizardSteps = 0, hideHero = false, darkPage = false }) {
   const saludoFooter = 'Dojang Chul Hak San · Taekwon-Do ITFU';
   return `<!DOCTYPE html>
-<html lang="es-AR">
+<html lang="${escHtml(lang)}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -459,9 +518,157 @@ function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, 
       font-size: 0.78rem;
       margin-top: 22px;
     }
+    body.chs-dark-page {
+      background: #080808;
+      color: #F8FAFC;
+    }
+    body.chs-dark-page .card {
+      background: #121216;
+      border-color: #27272E;
+      color: #F8FAFC;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    body.chs-dark-page .hint { color: #A1A1AA; }
+    body.chs-dark-page .kv-row {
+      background: #1A1A22;
+      border: 1px solid #2A2A34;
+    }
+    body.chs-dark-page .kv-row span { color: #CBD5E1; }
+    body.chs-dark-page .kv-row strong { color: #FFFFFF; }
+    body.chs-dark-page .kv-row small { color: #94A3B8; }
+    body.chs-dark-page .alert-info {
+      background: #18181F;
+      color: #E2E8F0;
+      border-color: #2E2E3A;
+    }
+    .chs-plan-sec {
+      font-size: 0.78rem;
+      font-weight: 900;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #FBBF24;
+      margin: 4px 0 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pack-list { display: flex; flex-direction: column; gap: 10px; }
+    .pack-card {
+      background: #18181F;
+      border: 1px solid #2A2A34;
+      border-radius: 14px;
+      padding: 13px 14px;
+    }
+    .pack-card.pack-featured {
+      border-color: #F59E0B;
+      background: linear-gradient(155deg, #1E1912 0%, #16161C 100%);
+    }
+    .pack-card.pack-promo {
+      border-color: #ED3237;
+      background: linear-gradient(155deg, #211216 0%, #16161C 100%);
+    }
+    .pack-tag {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      margin-bottom: 6px;
+      background: rgba(245, 158, 11, 0.16);
+      color: #FDE68A;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+    .pack-promo .pack-tag {
+      background: rgba(237, 50, 55, 0.18);
+      color: #FCA5A5;
+      border-color: rgba(237, 50, 55, 0.45);
+    }
+    .pack-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+    }
+    .pack-name { font-size: 1.02rem; font-weight: 800; color: #FFFFFF; }
+    .pack-price { font-size: 1.24rem; font-weight: 900; color: #FFFFFF; white-space: nowrap; }
+    .pack-desc { font-size: 0.85rem; color: #CBD5E1; margin-top: 5px; line-height: 1.4; }
+    .pack-extra { font-size: 0.79rem; color: #FDE68A; margin-top: 5px; font-weight: 600; }
+    .pack-fam { font-size: 0.78rem; color: #A1A1AA; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.08); }
+    .abb-grid {
+      display: grid;
+      gap: 8px;
+    }
+    .abb-box {
+      background: #18181F;
+      border: 1px solid #2A2A34;
+      border-radius: 13px;
+      padding: 11px 7px;
+      text-align: center;
+      min-width: 0;
+    }
+    .abb-box.abb-featured {
+      border-color: #ED3237;
+      background: linear-gradient(170deg, #221317 0%, #16161C 100%);
+    }
+    .abb-badge {
+      display: inline-block;
+      font-size: 0.64rem;
+      font-weight: 800;
+      color: #FDE68A;
+      background: rgba(237, 50, 55, 0.22);
+      border: 1px solid rgba(237, 50, 55, 0.45);
+      border-radius: 999px;
+      padding: 2px 6px;
+      margin-bottom: 4px;
+      max-width: 100%;
+    }
+    .abb-title { font-size: 0.84rem; font-weight: 800; color: #F8FAFC; }
+    .abb-sub { font-size: 0.7rem; color: #94A3B8; margin-top: 1px; }
+    .abb-price { font-size: 1.16rem; font-weight: 900; color: #FFFFFF; margin-top: 6px; }
+    .abb-eq { font-size: 0.69rem; color: #CBD5E1; margin-top: 2px; }
+    .abb-save {
+      display: inline-block;
+      margin-top: 4px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      font-size: 0.66rem;
+      font-weight: 800;
+      background: rgba(34, 197, 94, 0.16);
+      color: #86EFAC;
+    }
+    .fam-box { display: flex; flex-direction: column; gap: 8px; }
+    .fam-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: #18181F;
+      border: 1px solid #2A2A34;
+      font-size: 0.86rem;
+      flex-wrap: wrap;
+    }
+    .fam-row strong { color: #FDE68A; }
+    .fam-row span { color: #F8FAFC; font-weight: 700; text-align: right; }
+    .mat-box {
+      background: linear-gradient(155deg, #1C1810 0%, #141418 100%);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      border-radius: 14px;
+      padding: 13px 14px;
+    }
+    .mat-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+    }
+    .cta-stack { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+    .btn-wa { background: #16A34A; color: #FFFFFF; }
+    .btn-wa:hover { background: #15803D; }
   </style>
 </head>
-<body>
+<body class="${darkPage ? 'chs-dark-page' : ''}">
   ${
     wizardSteps > 0
       ? `<header class="topbar topbar-wiz">
@@ -493,17 +700,33 @@ function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, 
   </header>
 
   <main class="wrap">
-    <div class="card hero">
+    ${
+      hideHero
+        ? `<div class="hint" style="margin:0 0 8px;font-weight:700;">Instructor responsable: ${escHtml(instructorName)}</div>`
+        : `<div class="card hero">
       <div class="hint" style="color:#FDE68A;font-weight:700;">Instructor responsable: ${escHtml(instructorName)}</div>
       <h2>${escHtml(title)}</h2>
       <p>${escHtml(subtitle)}</p>
-    </div>
+    </div>`
+    }
 
     ${bodyHtml}`
   }
 
     <footer>${escHtml(saludoFooter)} · ${escHtml(instructorName)}</footer>
   </main>
+  <script>
+    (function () {
+      try {
+        var al = new URLSearchParams(window.location.search).get('alumno');
+        if (!al) return;
+        ['f-name', 'co-name', 'ex-name', 't-name'].forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el && !el.value) el.value = al;
+        });
+      } catch (_) {}
+    })();
+  </script>
   ${scriptJs ? `<script>${scriptJs}</script>` : ''}
 </body>
 </html>`;
@@ -929,6 +1152,7 @@ function renderInscripcionPage(user, groups) {
       : 'Completá la ficha del alumno en 3 pasos para sumarte a las clases de Taekwon-Do ITFU.',
     badge: isEs ? 'España / Europa' : 'Argentina',
     kicker: isEs ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    lang: isEs ? 'es-ES' : 'es-AR',
     instructorName: user.display_name,
     usted,
     bodyHtml,
@@ -1040,6 +1264,7 @@ function renderPruebaPage(user, groups) {
       : 'Reservá tu primera clase en el Dojang Chul Hak San. Solo necesitás ropa cómoda y botella de agua.',
     badge: isEs ? 'España / Europa' : 'Clase de Prueba',
     kicker: isEs ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    lang: isEs ? 'es-ES' : 'es-AR',
     instructorName: user.display_name,
     usted,
     bodyHtml,
@@ -1050,6 +1275,7 @@ function renderPruebaPage(user, groups) {
 
 function renderExamenInfoPage(user, exam) {
   const usted = user.formal_address === 'usted';
+  const isEs = user.currency === 'EUR';
   const isOpen = String(exam?.estado || '').toLowerCase().includes('abiert');
   const bodyHtml = `
     <div class="card kv-list">
@@ -1082,6 +1308,8 @@ function renderExamenInfoPage(user, exam) {
     title: 'Tarjeta Digital de Examen',
     subtitle: 'Información oficial y recomendaciones para el próximo examen ITFU.',
     badge: 'Examen ITFU',
+    kicker: isEs ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    lang: isEs ? 'es-ES' : 'es-AR',
     instructorName: user.display_name,
     usted,
     bodyHtml
@@ -1138,6 +1366,8 @@ function renderExamenFormPage(user, exam, groups) {
       ? 'Complete los datos del practicante convocado para confirmar su planilla.'
       : 'Completá tu solicitud para quedar anotado en la planilla del examen.',
     badge: 'Convocados',
+    kicker: isEs ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    lang: isEs ? 'es-ES' : 'es-AR',
     instructorName: user.display_name,
     usted,
     bodyHtml,
@@ -1147,12 +1377,13 @@ function renderExamenFormPage(user, exam, groups) {
 
 function renderTorneoFormPage(user, torneo, groups) {
   const usted = user.formal_address === 'usted';
+  const isEs = user.currency === 'EUR';
   const gradeOptions = GUP_GRADES.map((g) => `<option value="${escHtml(g)}">${escHtml(g)}</option>`).join('');
   const bodyHtml = `
     <div class="card kv-list">
       <div class="kv-row"><span>Torneo</span><strong>${escHtml(torneo?.nombre || 'Torneo ITFU')}</strong></div>
       <div class="kv-row"><span>Fecha</span><strong>${escHtml(torneo?.fecha || 'A confirmar')}</strong></div>
-      <div class="kv-row"><span>Sede</span><strong>${escHtml(torneo?.sede || 'Mendoza')}</strong></div>
+      <div class="kv-row"><span>Sede</span><strong>${escHtml(torneo?.sede || (isEs ? 'Dojang Principal' : 'Mendoza'))}</strong></div>
       ${torneo?.scadenza ? `<div class="kv-row"><span>Cierre de inscripción</span><strong>${escHtml(torneo.scadenza)}</strong></div>` : ''}
       ${torneo?.note_pubbliche ? `<div class="alert alert-info">${escHtml(torneo.note_pubbliche)}</div>` : ''}
     </div>
@@ -1165,8 +1396,8 @@ function renderTorneoFormPage(user, torneo, groups) {
       </div>
       <div class="grid-2">
         <div class="field">
-          <label for="t-dni">DNI</label>
-          <input id="t-dni" name="dni" type="text" placeholder="Sin puntos">
+          <label for="t-dni">${isEs ? 'DNI / NIE / Pasaporte' : 'DNI'}</label>
+          <input id="t-dni" name="dni" type="text" placeholder="${isEs ? 'Ej. 12345678A' : 'Sin puntos'}">
         </div>
         <div class="field">
           <label for="t-dob">Fecha nacimiento / Edad *</label>
@@ -1205,7 +1436,7 @@ function renderTorneoFormPage(user, torneo, groups) {
       <div class="grid-2">
         <div class="field">
           <label for="t-tel">Teléfono / WhatsApp *</label>
-          <input id="t-tel" name="telefono" type="tel" required placeholder="+54 9 261 ...">
+          <input id="t-tel" name="telefono" type="tel" required placeholder="${isEs ? 'Ej. +34 612 345 678' : '+54 9 261 ...'}">
         </div>
         <div class="field">
           <label for="t-email">Correo electrónico</label>
@@ -1233,6 +1464,8 @@ function renderTorneoFormPage(user, torneo, groups) {
       ? 'Registre su participación en Tul y/o Lucha para el torneo seleccionado.'
       : 'Anotate para competir en Tul (Formas) y/o Lucha en el próximo torneo.',
     badge: 'Torneo',
+    kicker: isEs ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    lang: isEs ? 'es-ES' : 'es-AR',
     instructorName: user.display_name,
     usted,
     bodyHtml,
@@ -1242,6 +1475,7 @@ function renderTorneoFormPage(user, torneo, groups) {
 
 function renderCumplePage(user, url) {
   const usted = user.formal_address === 'usted';
+  const isEs = user.currency === 'EUR';
   const name = cleanText(url.searchParams.get('name') || url.searchParams.get('nombre') || 'Practicante');
   const sede = cleanText(url.searchParams.get('sede') || user.sedes_note || 'Dojang CHUL HAK SAN');
   const msg = usted
@@ -1263,42 +1497,262 @@ function renderCumplePage(user, url) {
     title: 'Saludo de Cumpleaños',
     subtitle: 'Tarjeta digital oficial del Dojang Chul Hak San.',
     badge: 'Cumpleaños',
+    kicker: isEs ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    lang: isEs ? 'es-ES' : 'es-AR',
     instructorName: user.display_name,
     usted,
     bodyHtml
   });
 }
 
-function renderCuotasPage(user, groups, dojangs = []) {
+function renderDojangPortalPage(user, groups, dojangs = [], openExam = null, openTorneo = null) {
+  const usted = user.formal_address === 'usted';
+  const isEs = user.currency === 'EUR';
+  const slug = encodeURIComponent(user.public_slug || user.id);
+  const base = `/f/${slug}`;
+  const instructorDigits = String(user.phone || '').replace(/\D+/g, '');
+  const waMsg = usted
+    ? 'Hola, deseo realizar una consulta sobre las clases del Dojang CHUL HAK SAN.'
+    : 'Hola, quiero hacer una consulta sobre las clases del Dojang CHUL HAK SAN.';
+  const waHref = instructorDigits.length >= 8 ? `https://wa.me/${instructorDigits}?text=${encodeURIComponent(waMsg)}` : '';
+  const dirBySede = new Map((dojangs || []).map((d) => [String(d.nombre || '').toLowerCase(), d.direccion || '']));
+
+  const horariosHtml = groups.length
+    ? groups
+        .slice(0, 8)
+        .map((g) => {
+          const dir = dirBySede.get(String(g.sede || '').toLowerCase()) || '';
+          return `<div class="kv-row"><span>${escHtml(g.sede)}${dir ? `<br><small>${escHtml(dir)}</small>` : ''}</span><strong>${escHtml(g.label)}</strong></div>`;
+        })
+        .join('')
+    : `<div class="hint">${usted ? 'Horarios a confirmar directamente con su instructor.' : 'Horarios a confirmar directamente con tu instructor.'}</div>`;
+
+  const bodyHtml = `
+    <style>
+      .portal-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 14px; background: #E2E8F0; padding: 4px; border-radius: 14px; }
+      .portal-tab { border: 0; border-radius: 10px; padding: 11px 8px; font-weight: 800; font-size: 0.92rem; background: transparent; color: #334155; cursor: pointer; }
+      .portal-tab.active { background: #080808; color: #FFFFFF; }
+      .portal-panel { display: none; }
+      .portal-panel.active { display: block; }
+      .portal-link-card {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding: 13px 14px; border-radius: 14px; border: 1.5px solid var(--border);
+        background: var(--surface); color: var(--ink); text-decoration: none; font-weight: 800;
+      }
+      .portal-link-card.is-hero {
+        background: #080808; color: #FFFFFF; border-color: #18181B; border-left: 4px solid var(--accent);
+      }
+      .portal-link-card small { display: block; font-weight: 500; font-size: 0.8rem; opacity: 0.78; margin-top: 2px; }
+    </style>
+
+    <div class="portal-tabs" role="tablist">
+      <button type="button" class="portal-tab active" data-portal-tab="nuevo">Soy Nuevo</button>
+      <button type="button" class="portal-tab" data-portal-tab="actual">Ya Entreno</button>
+    </div>
+
+    <section id="portal-panel-nuevo" class="portal-panel active">
+      <div class="card form-stack">
+        <a href="${base}/prueba" class="portal-link-card is-hero">
+          <div>
+            <span>Reservar Clase de Prueba</span>
+            <small>${usted ? 'Elija sede y horario para su primer encuentro.' : 'Elegí sede y horario para probar tu primera clase.'}</small>
+          </div>
+          <span>›</span>
+        </a>
+        <a href="${base}/inscripcion" class="portal-link-card">
+          <div>
+            <span>Inscribirme al Dojang</span>
+            <small>${isEs ? 'Ficha de alta oficial y RGPD.' : 'Completar ficha oficial de ingreso.'}</small>
+          </div>
+          <span>›</span>
+        </a>
+        ${
+          waHref
+            ? `<a href="${escHtml(waHref)}" target="_blank" rel="noopener" class="btn btn-wa" style="text-decoration:none;">Consultar por WhatsApp</a>`
+            : ''
+        }
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:0.96rem;">Sedes y Horarios</h3>
+        <div class="kv-list">${horariosHtml}</div>
+      </div>
+    </section>
+
+    <section id="portal-panel-actual" class="portal-panel">
+      <div id="pv-gate" class="card form-stack">
+        <div>
+          <h3 style="margin:0 0 4px;font-size:1rem;">Acceso rápido para alumnos</h3>
+          <p class="hint" style="margin:0;">${usted ? 'Ingrese su nombre y apellido para ver pedidos, inscripciones y actualización de ficha (sin contraseñas).' : 'Escribí tu nombre y apellido para entrar a pedidos, exámenes y actualizar tus datos (sin contraseñas).'}</p>
+        </div>
+        <form id="portal-verify-form" class="form-stack">
+          <div class="field">
+            <label for="pv-name">Nombre y Apellido del alumno *</label>
+            <input id="pv-name" name="name" type="text" required minlength="3" autocomplete="name" placeholder="Ej. Gómez Lucía">
+          </div>
+          <div id="pv-feedback"></div>
+          <button id="pv-submit" type="submit" class="btn btn-primary">Continuar</button>
+        </form>
+      </div>
+
+      <div id="pv-unlocked" class="card form-stack" style="display:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong id="pv-greeting" style="font-size:1rem;"></strong>
+          <button type="button" id="pv-reset" class="btn btn-outline" style="width:auto;min-height:36px;padding:6px 12px;font-size:0.82rem;">Cambiar alumno</button>
+        </div>
+        <div id="pv-links" class="form-stack"></div>
+      </div>
+    </section>
+  `;
+
+  const scriptJs = `
+    (function () {
+      var base = ${JSON.stringify(base)};
+      var hasExam = ${Boolean(openExam)};
+      var examTitle = ${JSON.stringify(openExam?.evento || 'Examen Gup')};
+      var hasTorneo = ${Boolean(openTorneo && !isEs)};
+      var torneoTitle = ${JSON.stringify(openTorneo?.nombre || 'Torneo ITFU')};
+      var usted = ${Boolean(usted)};
+      var waHref = ${JSON.stringify(waHref)};
+
+      var tabs = document.querySelectorAll('[data-portal-tab]');
+      var pNuevo = document.getElementById('portal-panel-nuevo');
+      var pActual = document.getElementById('portal-panel-actual');
+      tabs.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var t = btn.getAttribute('data-portal-tab');
+          tabs.forEach(function (x) { x.classList.toggle('active', x === btn); });
+          if (pNuevo) pNuevo.classList.toggle('active', t === 'nuevo');
+          if (pActual) pActual.classList.toggle('active', t === 'actual');
+        });
+      });
+
+      var form = document.getElementById('portal-verify-form');
+      var nameInput = document.getElementById('pv-name');
+      var fb = document.getElementById('pv-feedback');
+      var submitBtn = document.getElementById('pv-submit');
+      var gate = document.getElementById('pv-gate');
+      var unlocked = document.getElementById('pv-unlocked');
+      var greeting = document.getElementById('pv-greeting');
+      var linksBox = document.getElementById('pv-links');
+
+      function esc(s) {
+        return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      }
+
+      if (form) {
+        form.addEventListener('submit', async function (e) {
+          e.preventDefault();
+          var val = (nameInput.value || '').trim();
+          fb.innerHTML = '';
+          if (val.length < 3) {
+            fb.innerHTML = '<div class="alert alert-err">' + (usted ? 'Ingrese al menos 3 letras de su nombre y apellido.' : 'Escribí al menos 3 letras de tu nombre y apellido.') + '</div>';
+            return;
+          }
+          if (submitBtn) submitBtn.disabled = true;
+          try {
+            var res = await fetch(base + '/portal_verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: val })
+            });
+            var json = await res.json();
+            if (!res.ok || !json.ok) {
+              fb.innerHTML = '<div class="alert alert-err">' + esc(json.error || 'No se pudo verificar el nombre.') + '</div>';
+              return;
+            }
+            var qs = '?alumno=' + encodeURIComponent(val);
+            if (!json.found) {
+              fb.innerHTML = '<div class="alert alert-info" style="margin-bottom:8px;">' +
+                (usted
+                  ? 'No encontramos ese nombre exacto en la lista activa. Verifique el apellido o envíe su ficha actualizada:'
+                  : 'No encontramos ese nombre exacto en la lista activa. Revisá el apellido o tocá abajo para enviar tu ficha actualizada:') +
+                '</div>' +
+                '<a href="' + base + '/inscripcion' + qs + '" class="portal-link-card is-hero" style="margin-bottom:8px;"><div><span>Inscribirme / Actualizar mis datos</span><small>Se enviará a su instructor sin trabas.</small></div><span>›</span></a>' +
+                (waHref ? '<a href="' + esc(waHref) + '" target="_blank" rel="noopener" class="btn btn-wa" style="text-decoration:none;">Consultar por WhatsApp</a>' : '');
+              return;
+            }
+
+            var hi = (usted ? 'Bienvenido/a, ' : '¡Hola, ') + esc(json.greetingName || val) + '!';
+            if (greeting) greeting.textContent = hi;
+            var html = '' +
+              '<a href="' + base + '/catalogo' + qs + '" class="portal-link-card is-hero"><div><span>Catálogo Dobok y Material</span><small>Guía de talles y pedidos del Dojang.</small></div><span>›</span></a>';
+            if (hasExam) {
+              html += '<a href="' + base + '/examen_form' + qs + '" class="portal-link-card"><div><span>Inscripción a Examen · ' + esc(examTitle) + '</span><small>Confirmar solicitud para convocados.</small></div><span>›</span></a>';
+              html += '<a href="' + base + '/examen" class="portal-link-card"><div><span>Información del Examen</span><small>Fecha, sede y detalles.</small></div><span>›</span></a>';
+            }
+            if (hasTorneo) {
+              html += '<a href="' + base + '/torneo_form' + qs + '" class="portal-link-card"><div><span>Inscripción a Torneo · ' + esc(torneoTitle) + '</span><small>Tul, Lucha y categoría.</small></div><span>›</span></a>';
+            }
+            html += '<a href="' + base + '/inscripcion' + qs + '" class="portal-link-card"><div><span>Actualizar Mis Datos</span><small>Cambió teléfono, dirección o contacto.</small></div><span>›</span></a>';
+            if (linksBox) linksBox.innerHTML = html;
+            if (gate) gate.style.display = 'none';
+            if (unlocked) unlocked.style.display = 'flex';
+          } catch (_) {
+            fb.innerHTML = '<div class="alert alert-err">' + (usted ? 'Error de conexión. Intente nuevamente.' : 'Error de conexión. Intentá nuevamente.') + '</div>';
+          } finally {
+            if (submitBtn) submitBtn.disabled = false;
+          }
+        });
+      }
+
+      document.getElementById('pv-reset')?.addEventListener('click', function () {
+        if (unlocked) unlocked.style.display = 'none';
+        if (gate) gate.style.display = 'flex';
+        fb.innerHTML = '';
+        if (nameInput) nameInput.focus();
+      });
+    })();
+  `;
+
+  return renderShell({
+    title: 'Portal del Dojang',
+    subtitle: usted
+      ? 'Elija la opción que necesita para comenzar o continuar su trámite.'
+      : 'Elegí la opción que necesitás en segundos y sin contraseñas.',
+    badge: 'Portal',
+    kicker: isEs ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    lang: isEs ? 'es-ES' : 'es-AR',
+    instructorName: user.display_name,
+    usted,
+    bodyHtml,
+    scriptJs
+  });
+}
+
+function renderCuotasPage(user, groups, dojangs = [], dobokPrice = null) {
   const usted = user.formal_address === 'usted';
   const isEur = user.currency === 'EUR';
-  const cuota = Number(user.cuota_default_ars ?? (isEur ? 50 : 35000));
+  const useFullCard = isEur || Boolean(String(user.payment_plans_json || '').trim());
   const dirBySede = new Map((dojangs || []).map((d) => [String(d.nombre || '').toLowerCase(), d.direccion || '']));
-  const bodyHtml = `
+
+  const horariosHtml = groups.length
+    ? groups
+        .map((g) => {
+          const dir = dirBySede.get(String(g.sede || '').toLowerCase()) || '';
+          return `<div class="kv-row"><span>${escHtml(g.sede)}${dir ? `<br><small>${escHtml(dir)}</small>` : ''}</span><strong>${escHtml(g.label)}</strong></div>`;
+        })
+        .join('')
+    : `<div class="hint">${usted ? 'Horarios a confirmar directamente con su instructor.' : 'Horarios a confirmar directamente con tu instructor.'}</div>`;
+
+  if (!useFullCard) {
+    const cuota = Number(user.cuota_default_ars ?? 35000);
+    const bodyHtml = `
     <div class="card">
       <div class="hint">Cuota mensual de referencia</div>
       <div style="font-size:1.9rem;font-weight:900;color:#0F172A;margin:4px 0 8px;">${escHtml(fmtMoneyForUser(cuota, user))}</div>
-      <p class="hint" style="margin:0;">${isEur ? 'Medios habilitados: Efectivo en el Dojang · Transferencia / Bizum.' : 'Medios habilitados: Efectivo en el Dojang · Transferencia / Mercado Pago.'}</p>
+      <p class="hint" style="margin:0;">Medios habilitados: Efectivo en el Dojang · Transferencia / Mercado Pago.</p>
     </div>
 
     <div class="card">
       <h3 style="margin:0 0 10px;">Sedes y Horarios activos</h3>
       <div class="kv-list">
-        ${
-          groups.length
-            ? groups
-                .map((g) => {
-                  const dir = dirBySede.get(String(g.sede || '').toLowerCase()) || '';
-                  return `<div class="kv-row"><span>${escHtml(g.sede)}${dir ? `<br><small>${escHtml(dir)}</small>` : ''}</span><strong>${escHtml(g.label)}</strong></div>`;
-                })
-                .join('')
-            : '<div class="hint">Horarios a confirmar directamente con su instructor.</div>'
-        }
+        ${horariosHtml}
       </div>
     </div>
 
     <div class="alert alert-info">
-      Tarjeta informativa 1 a 1 · ${
+      ${
         usted
           ? 'Consulte bonificaciones familiares o planes especiales directamente en el Dojang.'
           : 'Consultá bonificaciones familiares o planes especiales directamente en el Dojang.'
@@ -1306,13 +1760,149 @@ function renderCuotasPage(user, groups, dojangs = []) {
     </div>
   `;
 
+    return renderShell({
+      title: 'Planes y Cuotas',
+      subtitle: 'Cuota mensual y horarios de clase.',
+      badge: 'Cuotas y horarios',
+      kicker: 'CHUL HAK SAN · ITFU ARGENTINA',
+      lang: 'es-AR',
+      instructorName: user.display_name,
+      usted,
+      bodyHtml
+    });
+  }
+
+  const plans = parsePaymentPlans(user, dobokPrice);
+  const activePacks = plans.enabledPacks ? (plans.packs || []).filter((p) => p.active) : [];
+  const activeAbonos = plans.enabledAbonos !== false ? (plans.abonos || []).filter((a) => a.active) : [];
+  const mensualBase = Number((plans.abonos || []).find((a) => a.codigo === 'MENSUAL')?.precioInd || user.cuota_default_ars || 50);
+  const canonicalSlug = user.public_slug || user.id;
+  const instructorDigits = String(user.phone || '').replace(/\D+/g, '');
+  const pruebaUrl = `/f/${encodeURIComponent(canonicalSlug)}/prueba`;
+  const waMsg = usted
+    ? 'Hola, deseo consultar sobre los planes y horarios del Dojang CHUL HAK SAN.'
+    : 'Hola, quiero consultar sobre los planes y horarios del Dojang CHUL HAK SAN.';
+  const waHref = instructorDigits.length >= 8 ? `https://wa.me/${instructorDigits}?text=${encodeURIComponent(waMsg)}` : '';
+
+  const packsHtml = activePacks.length
+    ? `<div class="card">
+         <div class="chs-plan-sec">🎁 Packs Iniciales · Para quienes comienzan</div>
+         <div class="pack-list">
+           ${activePacks
+             .map((p) => {
+               const cls = p.promo ? 'pack-promo' : p.featured ? 'pack-featured' : '';
+               const dobokNote =
+                 !p.incluyeDobok && Number(plans.dobokPrice || 0) > 0
+                   ? `<div class="pack-extra">Dobok Oficial ITFU aparte: ${escHtml(fmtMoneyForUser(plans.dobokPrice, user))}</div>`
+                   : '';
+               const famNote = plans.enabledFamilyDiscount
+                 ? `<div class="pack-fam">👨‍👩‍👧 2° familiar: <strong>${escHtml(fmtMoneyForUser(p.precioFam2, user))}</strong> · 3°+ familiar: <strong>${escHtml(fmtMoneyForUser(p.precioFam3, user))}</strong></div>`
+                 : '';
+               return `
+                 <div class="pack-card ${cls}">
+                   ${p.badge ? `<span class="pack-tag">${escHtml(p.badge)}</span>` : ''}
+                   <div class="pack-head">
+                     <span class="pack-name">${escHtml(p.nombre)}</span>
+                     <span class="pack-price">${escHtml(fmtMoneyForUser(p.precioInd, user))}</span>
+                   </div>
+                   <div class="pack-desc">${escHtml(p.descripcion)}</div>
+                   ${dobokNote}
+                   ${famNote}
+                 </div>
+               `;
+             })
+             .join('')}
+         </div>
+       </div>`
+    : '';
+
+  const abonosHtml = activeAbonos.length
+    ? `<div class="card">
+         <div class="chs-plan-sec">📅 Planes Mensuales y Abonos · Desde el 2° mes</div>
+         <div class="abb-grid" style="grid-template-columns:repeat(${activeAbonos.length}, minmax(0, 1fr));">
+           ${activeAbonos
+             .map((a) => {
+               const months = Math.max(1, Number(a.meses || 1));
+               const perMonth = Math.round((Number(a.precioInd || 0) / months) * 100) / 100;
+               const fullCost = mensualBase * months;
+               const savings = months > 1 && fullCost > Number(a.precioInd || 0) ? Math.round((fullCost - Number(a.precioInd || 0)) * 100) / 100 : 0;
+               return `
+                 <div class="abb-box ${a.featured ? 'abb-featured' : ''}">
+                   ${a.badge ? `<span class="abb-badge">${escHtml(a.badge)}</span>` : ''}
+                   <div class="abb-title">${escHtml(a.nombre)}</div>
+                   <div class="abb-sub">${escHtml(a.subtitulo || `${months} mes${months > 1 ? 'es' : ''}`)}</div>
+                   <div class="abb-price">${escHtml(fmtMoneyForUser(a.precioInd, user))}</div>
+                   ${months > 1 ? `<div class="abb-eq">${escHtml(fmtMoneyForUser(perMonth, user))}/mes</div>` : '<div class="abb-eq">Por mes</div>'}
+                   ${savings > 0 ? `<span class="abb-save">Ahorro ${escHtml(fmtMoneyForUser(savings, user))}</span>` : ''}
+                 </div>
+               `;
+             })
+             .join('')}
+         </div>
+       </div>`
+    : '';
+
+  const famHtml =
+    plans.enabledFamilyDiscount && activeAbonos.length
+      ? `<div class="card">
+           <div class="chs-plan-sec">👨‍👩‍👧 Descuento Familiar · Planes</div>
+           <div class="fam-box">
+             <div class="fam-row">
+               <strong>2° Familiar</strong>
+               <span>${activeAbonos.map((a) => `${escHtml(a.nombre)} ${escHtml(fmtMoneyForUser(a.precioFam2, user))}`).join(' · ')}</span>
+             </div>
+             <div class="fam-row">
+               <strong>3°+ Familiar</strong>
+               <span>${activeAbonos.map((a) => `${escHtml(a.nombre)} ${escHtml(fmtMoneyForUser(a.precioFam3, user))}`).join(' · ')}</span>
+             </div>
+           </div>
+         </div>`
+      : '';
+
+  const matriculaHtml = plans.enabledMatricula
+    ? `<div class="card">
+         <div class="mat-box">
+           <div class="mat-head">
+             <strong style="color:#FDE68A;font-size:0.95rem;">📋 ${escHtml(plans.matriculaTitle || 'Matrícula / Inscripción anual')}</strong>
+             ${Number(plans.matriculaAmount || 0) > 0 ? `<strong style="color:#FFFFFF;font-size:1.1rem;white-space:nowrap;">${escHtml(fmtMoneyForUser(plans.matriculaAmount, user))}</strong>` : ''}
+           </div>
+           ${plans.matriculaNote ? `<div class="hint" style="margin-top:5px;color:#E2E8F0;">${escHtml(plans.matriculaNote)}</div>` : ''}
+         </div>
+       </div>`
+    : '';
+
+  const bodyHtml = `
+    ${packsHtml}
+    ${abonosHtml}
+    ${famHtml}
+    ${matriculaHtml}
+
+    <div class="card">
+      <div class="chs-plan-sec">📍 Sedes, Horarios y Medios de Pago</div>
+      <div class="kv-list" style="margin-bottom:10px;">
+        ${horariosHtml}
+      </div>
+      <div class="alert alert-info">
+        <strong>Medios de pago:</strong> ${escHtml(plans.paymentMethodsText)}
+        ${plans.footerNote ? `<div style="margin-top:6px;">${escHtml(plans.footerNote)}</div>` : ''}
+      </div>
+    </div>
+
+    <div class="cta-stack">
+      <a href="${escHtml(pruebaUrl)}" class="btn btn-primary">🤝 Reservar Clase de Prueba</a>
+      ${waHref ? `<a href="${escHtml(waHref)}" target="_blank" rel="noopener" class="btn btn-wa">💬 Escribir por WhatsApp</a>` : ''}
+    </div>
+  `;
+
   return renderShell({
-    title: isEur ? 'Planes y Cuotas (EUR)' : 'Planes y Cuotas ARS',
-    subtitle: 'Resumen privado 1 a 1 de cuota mensual y horarios.',
-    badge: 'Privado 1 a 1',
+    title: 'Packs Iniciales y Planes de Pago',
+    subtitle: 'Taekwon-Do ITFU · Dojang CHUL HAK SAN',
+    badge: 'Planes y Cuotas',
     kicker: isEur ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    lang: isEur ? 'es-ES' : 'es-AR',
     instructorName: user.display_name,
     usted,
+    darkPage: true,
     bodyHtml
   });
 }
@@ -1325,58 +1915,200 @@ function renderCatalogoPage(user, groups, catalogData) {
   const instructorDigits = String(user.phone || '').replace(/\D+/g, '');
   const safeCatalogJson = JSON.stringify({ showPrices, isEur, items }).replace(/</g, '\\u003c');
   const dynamicCats = [...new Set(items.map((it) => it.categoria).filter(Boolean))];
-  const cats = isEur
-    ? ['Todos', ...['Dobok', 'Protecciones', 'Cinturones', 'Indumentaria', 'Accesorios'].filter((c) => dynamicCats.includes(c))]
-    : ['Todos', 'Dobok', 'Indumentaria', 'Protecciones', 'Cinturones', 'Accesorios', 'Libretas'];
-
-  const sizeCalcCard = isEur
-    ? `<div class="card" style="padding:12px 14px;border-left:4px solid #F59E0B;">
-         <strong style="display:block;font-size:0.9rem;margin-bottom:4px;">📏 Calculador rápido de talle de Dobok</strong>
-         <div class="hint" style="margin-bottom:8px;">Indique la estatura aproximada en centímetros para recomendar el talle ITFU.</div>
-         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-           <input id="cat-height-cm" type="number" min="90" max="210" placeholder="Ej. 165 cm" style="width:130px;min-height:38px;padding:6px 10px;border:1px solid #CBD5E1;border-radius:10px;font-size:0.9rem;">
-           <span id="cat-height-out" class="badge" style="font-size:0.82rem;">Ingresá altura en cm</span>
-         </div>
-       </div>`
-    : '';
+  const baseOrder = isEur
+    ? ['Dobok', 'Protecciones', 'Cinturones', 'Indumentaria', 'Accesorios']
+    : ['Dobok', 'Indumentaria', 'Protecciones', 'Cinturones', 'Accesorios', 'Libretas'];
+  const cats = ['Todos', ...baseOrder.filter((c) => dynamicCats.includes(c)), ...dynamicCats.filter((c) => !baseOrder.includes(c))];
+  const t = (formal, informal) => (usted ? formal : informal);
+  const defaultRgpdText = `Información básica sobre protección de datos (RGPD UE 2016/679): los datos recogidos sirven únicamente para gestionar la solicitud informativa de talles y disponibilidad con su instructor del Dojang Chul Hak San (${user.display_name || 'Instructor'}). Sin pagos ni venta online.`;
+  const legalNotice = String(user.legal_notice_text || '').trim() || defaultRgpdText;
 
   const bodyHtml = `
-    <div class="card" style="padding:12px 14px;">
-      <div class="field" style="margin-bottom:10px;">
-        <label for="cat-search">${usted ? 'Buscar artículo o talle' : 'Buscar artículo'}</label>
-        <input id="cat-search" type="search" placeholder="${isEur ? 'Ej. Dobok, Casco, Guantes, Talle...' : 'Ej. Dobok T3, Bucal, Prot. Sparring, Libreta...'}">
+    <style>
+      .vf-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:2px 0 10px; }
+      .vf-head h2 { margin:0; font-size:1.12rem; font-weight:900; }
+      .vf-head p { margin:2px 0 0; font-size:0.82rem; color:var(--muted); }
+      .vf-search { width:100%; min-height:44px; padding:10px 14px; border:1px solid #CBD5E1; border-radius:999px; font-size:0.95rem; background:#fff; font-family:inherit; }
+      .vf-search:focus { outline:2px solid var(--accent); border-color:var(--accent); }
+      .vf-chips { display:flex; gap:6px; overflow-x:auto; padding:10px 0 4px; scrollbar-width:none; -webkit-overflow-scrolling:touch; }
+      .vf-chips::-webkit-scrollbar { display:none; }
+      .vf-chip { flex-shrink:0; border:1px solid #CBD5E1; border-radius:999px; padding:8px 14px; font-size:0.82rem; font-weight:800; background:#fff; color:#334155; cursor:pointer; font-family:inherit; min-height:38px; }
+      .vf-chip.active { background:#080808; color:#fff; border-color:#080808; }
+      .vf-chip.vf-size { background:#FEF3C7; color:#92400E; border-color:#F59E0B; }
+      .vf-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; margin-top:10px; }
+      @media (min-width: 540px) { .vf-grid { grid-template-columns:repeat(3, minmax(0, 1fr)); } }
+      .vf-card { position:relative; background:#fff; border:1px solid var(--border); border-radius:16px; overflow:hidden; cursor:pointer; text-align:left; padding:0; font-family:inherit; display:flex; flex-direction:column; box-shadow:0 2px 10px rgba(15,23,42,0.05); min-width:0; }
+      .vf-card:active { transform:scale(0.98); }
+      .vf-card.featured { grid-column:1 / -1; flex-direction:row; align-items:stretch; }
+      .vf-media { aspect-ratio:1 / 1; display:flex; align-items:center; justify-content:center; font-size:2.6rem; overflow:hidden; }
+      .vf-media.has-img { background:#FFFFFF !important; padding:10px; border-bottom:1px solid #F1F5F9; }
+      .vf-card.featured .vf-media { width:38%; aspect-ratio:auto; min-height:126px; font-size:3.2rem; flex-shrink:0; }
+      .vf-card.featured .vf-media.has-img { border-bottom:0; border-right:1px solid #F1F5F9; }
+      .vf-media img { width:100%; height:100%; max-height:150px; object-fit:contain; display:block; }
+      .vf-body { padding:9px 10px 11px; display:flex; flex-direction:column; gap:3px; min-width:0; flex:1; }
+      .vf-cat { font-size:0.66rem; font-weight:800; text-transform:uppercase; letter-spacing:0.05em; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .vf-name { font-size:0.88rem; font-weight:800; color:var(--ink); line-height:1.2; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+      .vf-meta { font-size:0.74rem; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:5px; }
+      .vf-price { font-size:0.9rem; font-weight:900; color:var(--ink); margin-top:auto; padding-top:4px; }
+      .vf-price.muted { color:var(--muted); font-weight:700; font-size:0.8rem; }
+      .vf-incart { position:absolute; top:8px; right:8px; background:var(--accent); color:#fff; border-radius:999px; min-width:24px; height:24px; padding:0 7px; display:flex; align-items:center; justify-content:center; font-size:0.76rem; font-weight:900; box-shadow:0 2px 6px rgba(0,0,0,0.2); z-index:2; }
+      .vf-empty { grid-column:1 / -1; text-align:center; padding:26px 12px; color:var(--muted); font-size:0.9rem; }
+      .vf-bar { position:fixed; left:0; right:0; bottom:0; z-index:40; padding:10px 14px calc(10px + env(safe-area-inset-bottom)); background:rgba(248,250,252,0.94); backdrop-filter:blur(8px); border-top:1px solid var(--border); transform:translateY(110%); transition:transform 200ms ease; }
+      .vf-bar.show { transform:translateY(0); }
+      .vf-bar-btn { max-width:560px; margin:0 auto; width:100%; display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:54px; padding:10px 16px; border:0; border-radius:14px; background:#080808; color:#fff; font-family:inherit; font-size:0.95rem; font-weight:800; cursor:pointer; }
+      .vf-bar-btn .vf-bar-total { color:#FDE68A; }
+      .vf-backdrop { position:fixed; inset:0; background:rgba(8,8,8,0.55); z-index:50; opacity:0; pointer-events:none; transition:opacity 180ms ease; }
+      .vf-backdrop.open { opacity:1; pointer-events:auto; }
+      .vf-sheet { position:fixed; left:0; right:0; bottom:0; z-index:60; max-height:88vh; overflow-y:auto; background:#fff; border-radius:20px 20px 0 0; padding:8px 16px calc(18px + env(safe-area-inset-bottom)); transform:translateY(105%); transition:transform 220ms ease; max-width:560px; margin:0 auto; box-shadow:0 -10px 30px rgba(0,0,0,0.18); }
+      .vf-sheet.open { transform:translateY(0); }
+      .vf-grip { width:44px; height:5px; border-radius:999px; background:#CBD5E1; margin:4px auto 10px; }
+      .vf-sheet-top { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
+      .vf-close { width:38px; height:38px; border-radius:999px; border:1px solid var(--border); background:#F8FAFC; font-size:1.1rem; cursor:pointer; flex-shrink:0; }
+      .vf-hero { border-radius:16px; height:150px; display:flex; align-items:center; justify-content:center; font-size:4.2rem; margin:8px 0 12px; position:relative; overflow:hidden; border:1px solid var(--border); }
+      .vf-hero.has-img { background:#FFFFFF !important; height:190px; padding:10px; cursor:zoom-in; }
+      .vf-hero img { width:100%; height:100%; object-fit:contain; display:block; }
+      .vf-zoom-pill { position:absolute; right:10px; bottom:10px; background:rgba(8,8,8,0.75); color:#fff; border-radius:999px; padding:3px 9px; font-size:0.72rem; font-weight:800; }
+      .vf-opt-grid { display:flex; flex-wrap:wrap; gap:8px; margin:6px 0 4px; }
+      .vf-opt { min-height:44px; min-width:52px; padding:8px 12px; border-radius:12px; border:1px solid #CBD5E1; background:#fff; font-weight:800; font-size:0.86rem; color:var(--ink-2); cursor:pointer; font-family:inherit; display:inline-flex; align-items:center; gap:6px; }
+      .vf-opt.try-gym { border-style:dashed; border-color:#B45309; color:#92400E; background:#FFFBEB; }
+      .vf-opt.active { border-color:var(--accent); background:#FFF1F2; color:#991B1B; box-shadow:inset 0 0 0 1px var(--accent); border-style:solid; }
+      .vf-opt small { display:block; font-weight:700; font-size:0.7rem; color:var(--muted); }
+      .vf-dot { width:10px; height:10px; border-radius:50%; border:1px solid rgba(15,23,42,0.2); display:inline-block; flex-shrink:0; }
+      .vf-dot-red { background:#ED3237; }
+      .vf-dot-blue { background:#1D4ED8; }
+      .vf-dots { display:inline-flex; align-items:center; gap:3px; }
+      .vf-step { display:flex; align-items:center; gap:10px; }
+      .vf-step button { width:44px; height:44px; border-radius:12px; border:1px solid #CBD5E1; background:#F8FAFC; font-size:1.2rem; font-weight:900; cursor:pointer; }
+      .vf-step span { min-width:26px; text-align:center; font-weight:900; font-size:1.05rem; }
+      .vf-label { font-size:0.8rem; font-weight:800; color:var(--ink-2); margin-top:10px; }
+      .vf-line { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 0; border-bottom:1px solid #F1F5F9; }
+      .vf-line-main { min-width:0; flex:1; }
+      .vf-line-name { font-weight:800; font-size:0.88rem; }
+      .vf-line-sub { font-size:0.76rem; color:var(--muted); }
+      .vf-line .vf-step button { width:36px; height:36px; font-size:1rem; border-radius:10px; }
+      .vf-calc-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px; }
+      @media (max-width: 460px) { .vf-calc-grid { grid-template-columns:1fr; } }
+      .vf-calc-box { background:#F8FAFC; border:1px solid var(--border); border-radius:14px; padding:11px; display:flex; flex-direction:column; gap:6px; }
+      .vf-calc-box label { font-size:0.8rem; font-weight:800; color:var(--ink-2); }
+      .vf-calc-box input { width:100%; min-height:42px; padding:8px 10px; border:1px solid #CBD5E1; border-radius:10px; font-size:0.95rem; background:#fff; }
+      .vf-calc-res { font-size:0.82rem; font-weight:800; color:#92400E; background:#FEF3C7; padding:5px 9px; border-radius:8px; }
+      .vf-size-details { margin-top:12px; border:1px solid var(--border); border-radius:12px; padding:10px 12px; background:#fff; }
+      .vf-size-details summary { font-size:0.84rem; font-weight:800; cursor:pointer; color:var(--ink); }
+      .vf-size-tbl { width:100%; border-collapse:collapse; font-size:0.76rem; margin-top:8px; }
+      .vf-size-tbl th { background:#080808; color:#fff; text-align:left; padding:6px 7px; }
+      .vf-size-tbl td { padding:6px 7px; border-bottom:1px solid var(--border); }
+      .vf-inline-calc { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:6px 0; background:#F8FAFC; border:1px solid var(--border); border-radius:12px; padding:8px 10px; }
+      .vf-inline-calc input { width:104px; min-height:40px; padding:6px 10px; border:1px solid #CBD5E1; border-radius:10px; font-size:0.95rem; background:#fff; }
+      .vf-reassure { background:#DCFCE7; color:#14532D; border-radius:10px; padding:8px 10px; font-size:0.82rem; font-weight:700; margin-top:8px; }
+      .vf-rgpd-box { background:#F8FAFC; border:1px solid var(--border); border-radius:10px; padding:10px; font-size:0.76rem; color:var(--ink-2); line-height:1.4; }
+      .vf-img-modal { position:fixed; inset:0; z-index:80; background:rgba(8,8,8,0.86); display:none; align-items:center; justify-content:center; padding:18px; }
+      .vf-img-modal.open { display:flex; }
+      .vf-img-box { background:#fff; border-radius:18px; padding:14px; max-width:420px; width:100%; text-align:center; }
+      .vf-img-box img { width:100%; max-height:65vh; object-fit:contain; border-radius:10px; background:#fff; }
+      body.vf-lock { overflow:hidden; }
+    </style>
+
+    <div class="vf-head">
+      <div>
+        <h2>${escHtml(t('Material oficial CHS', 'Material oficial CHS'))}</h2>
+        <p>${escHtml(t('Toque un artículo para elegir talle y cantidad.', 'Tocá un artículo para elegir talle y cantidad.'))}</p>
       </div>
-      <div id="cat-chips" style="display:flex;gap:6px;flex-wrap:wrap;">
-        ${cats
-          .map(
-            (c, i) =>
-              `<button type="button" class="cat-chip${i === 0 ? ' active' : ''}" data-cat="${escHtml(c)}" style="border:1px solid #CBD5E1;border-radius:999px;padding:6px 12px;font-size:0.8rem;font-weight:700;cursor:pointer;background:${
-                i === 0 ? '#080808' : '#FFFFFF'
-              };color:${i === 0 ? '#FFFFFF' : '#334155'};">${escHtml(c)}</button>`
-          )
-          .join('')}
-      </div>
+      <span class="badge badge-red">${isEur ? 'EUR € · Fujimae' : 'ARS $'}</span>
+    </div>
+    <input id="cat-search" class="vf-search" type="search" placeholder="${isEur ? 'Buscar: Dobok, casco, guantes, botines…' : 'Buscar: Dobok, bucal, protecciones…'}" aria-label="Buscar artículo">
+    <div id="cat-chips" class="vf-chips">
+      ${cats
+        .map((c, i) => `<button type="button" class="vf-chip cat-chip${i === 0 ? ' active' : ''}" data-cat="${escHtml(c)}">${escHtml(c)}</button>`)
+        .join('')}
+      ${isEur ? '<button type="button" class="vf-chip vf-size" id="vf-size-btn">📏 Guía de talles Fujimae</button>' : ''}
     </div>
 
-    ${sizeCalcCard}
+    <div id="cat-list" class="vf-grid" aria-live="polite"></div>
+    <div id="cat-result"></div>
+    <div style="height:84px;"></div>
 
-    <div id="cat-list" class="form-stack"></div>
+    <div id="vf-bar" class="vf-bar">
+      <button type="button" class="vf-bar-btn" id="vf-bar-btn">
+        <span>🧾 <span id="cat-cart-count">0 ítems</span></span>
+        <span class="vf-bar-total" id="vf-bar-total"></span>
+        <span>${escHtml(t('Ver pedido', 'Ver pedido'))} →</span>
+      </button>
+    </div>
 
-    <div class="card" id="cat-cart-card" style="border-top:3px solid var(--accent);margin-top:14px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-        <h3 style="margin:0;font-size:1.02rem;">${usted ? 'Su pedido de equipo' : 'Tu pedido de equipo'}</h3>
-        <span class="badge badge-red" id="cat-cart-count">0 ítems</span>
+    <div id="vf-backdrop" class="vf-backdrop"></div>
+
+    <section id="vf-item-sheet" class="vf-sheet" role="dialog" aria-modal="true" aria-label="Detalle del artículo">
+      <div class="vf-grip"></div>
+      <div id="vf-item-body"></div>
+    </section>
+
+    <section id="vf-size-sheet" class="vf-sheet" role="dialog" aria-modal="true" aria-label="Guía de talles Fujimae">
+      <div class="vf-grip"></div>
+      <div class="vf-sheet-top">
+        <div><strong style="font-size:1.05rem;">📏 Calculador &amp; Guía de Talles Fujimae</strong>
+          <div class="hint">${escHtml(t('Ingrese sus medidas para orientar el talle. Si duda, elija "A probar en el Dojang".', 'Ingresá tus medidas para ver el talle recomendado. Si dudás, elegí "A probar en el Dojang".'))}</div></div>
+        <button type="button" class="vf-close" data-close="1" aria-label="Cerrar">✕</button>
       </div>
-      <div id="cat-cart-summary" class="hint" style="margin-bottom:12px;">
-        ${usted ? 'Agregue artículos desde el listado superior usando el botón +.' : 'Agregá artículos desde el listado superior usando el botón +.'}
+      <div class="vf-calc-grid">
+        <div class="vf-calc-box">
+          <label for="cat-height-cm">🥋 Altura descalzo (cm) → Dobok</label>
+          <input id="cat-height-cm" type="number" inputmode="numeric" min="90" max="220" placeholder="Ej. 165">
+          <div id="cat-height-out" class="vf-calc-res">${escHtml(t('Ingrese altura (90-210 cm)', 'Ingresá altura (90-210 cm)'))}</div>
+          <button type="button" id="vf-apply-dobok" class="btn btn-dark" style="min-height:38px;padding:7px 12px;font-size:0.84rem;display:none;">Aplicar al Dobok →</button>
+        </div>
+        <div class="vf-calc-box">
+          <label for="cat-head-cm">🛡️ Contorno cabeza (cm) → Casco</label>
+          <input id="cat-head-cm" type="number" inputmode="numeric" min="44" max="68" placeholder="Ej. 56">
+          <div id="cat-head-out" class="vf-calc-res">Sobre las cejas y orejas</div>
+        </div>
+        <div class="vf-calc-box">
+          <label for="cat-hand-cm">🥊 Contorno mano (cm) → Guantes</label>
+          <input id="cat-hand-cm" type="number" inputmode="decimal" step="0.5" min="13" max="28" placeholder="Ej. 19">
+          <div id="cat-hand-out" class="vf-calc-res">Rodeando nudillos (sin pulgar)</div>
+        </div>
+        <div class="vf-calc-box">
+          <label for="cat-shoe-eu">🦶 Número calzado (EU) → Botines</label>
+          <input id="cat-shoe-eu" type="number" inputmode="numeric" min="25" max="50" placeholder="Ej. 40">
+          <div id="cat-shoe-out" class="vf-calc-res">Talle europeo estándar</div>
+        </div>
       </div>
 
-      <div id="cat-result"></div>
+      <details class="vf-size-details">
+        <summary>Tablas oficiales Fujimae (Dobok y Protecciones ITF)</summary>
+        <table class="vf-size-tbl">
+          <thead><tr><th>Dobok</th><th>Altura</th><th>Referencia</th></tr></thead>
+          <tbody>
+            <tr><td><strong>0000 – 0</strong></td><td>100 – 130 cm</td><td>Infantiles</td></tr>
+            <tr><td><strong>1 · 2 · 2.5</strong></td><td>140 · 150 · 155 cm</td><td>Pre-cadetes / Cadetes</td></tr>
+            <tr><td><strong>3 · 3.5 · 4 · 4.5 · 5</strong></td><td>160 – 180 cm</td><td>Juveniles y Adultos</td></tr>
+            <tr><td><strong>5.5 · 6 · 6.5 · 7</strong></td><td>185 – 200 cm</td><td>Adultos altos</td></tr>
+          </tbody>
+        </table>
+        <table class="vf-size-tbl" style="margin-top:8px;">
+          <thead><tr><th>Protección Fujimae</th><th>Medidas oficiales</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Casco</strong></td><td>XS (&lt;52cm) · S (52–55) · M (55–58) · L (58–61) · XL (61–64)</td></tr>
+            <tr><td><strong>Guantes ITF</strong></td><td>XS (16–17cm) · S (17–18) · M (18–20) · L (20–23) · XL (23–25)</td></tr>
+            <tr><td><strong>Botines ITF</strong></td><td>S (36–38 EU) · M (39–41) · L (42–43) · XL (44–46)</td></tr>
+          </tbody>
+        </table>
+      </details>
+    </section>
 
+    <section id="vf-cart-sheet" class="vf-sheet" role="dialog" aria-modal="true" aria-label="Pedido">
+      <div class="vf-grip"></div>
+      <div class="vf-sheet-top">
+        <div><strong style="font-size:1.05rem;">${escHtml(t('Su solicitud de material', 'Tu pedido de equipo'))}</strong>
+          <div class="hint" id="vf-cart-hint"></div></div>
+        <button type="button" class="vf-close" data-close="1" aria-label="Cerrar">✕</button>
+      </div>
+      ${isEur ? '<div class="vf-reassure">✓ Sin pago online · Confirmamos talles y disponibilidad en el Dojang</div>' : ''}
+      <div id="cat-cart-summary" style="margin:8px 0 12px;"></div>
+      <div id="vf-cart-result"></div>
       <form id="chs-catalogo-form" class="form-stack">
         <div class="field">
-          <label for="co-name">${usted ? 'Nombre y apellido del practicante *' : 'Nombre y apellido *'}</label>
-          <input id="co-name" name="allievo" type="text" required placeholder="${usted ? 'Nombre completo del alumno' : 'Tu nombre completo'}">
+          <label for="co-name">${t('Nombre y apellido del practicante *', 'Nombre y apellido *')}</label>
+          <input id="co-name" name="allievo" type="text" required autocomplete="name" placeholder="${t('Nombre completo del alumno', 'Tu nombre completo')}">
         </div>
         <div class="grid-2">
           <div class="field">
@@ -1387,17 +2119,31 @@ function renderCatalogoPage(user, groups, catalogData) {
           </div>
           <div class="field">
             <label for="co-tel">WhatsApp / Teléfono *</label>
-            <input id="co-tel" name="telefono" type="tel" required placeholder="${isEur ? 'Ej. +34 612 345 678' : '+54 9 261 ...'}">
+            <input id="co-tel" name="telefono" type="tel" required autocomplete="tel" placeholder="${isEur ? 'Ej. +34 612 345 678' : '+54 9 261 ...'}">
           </div>
         </div>
         <div class="field">
           <label for="co-notes">Observaciones / Altura o talle aproximado</label>
           <textarea id="co-notes" name="notas" placeholder="Ej. Mide 1,62 m · Retira en clase del martes"></textarea>
         </div>
+        ${
+          isEur
+            ? `<div class="vf-rgpd-box">${escHtml(legalNotice)}</div>
+               <label class="check-row"><input type="checkbox" id="co-rgpd" required><span>Confirmo la solicitud informativa y acepto el tratamiento de datos (RGPD). *</span></label>`
+            : ''
+        }
         <button id="cat-submit-btn" type="submit" class="btn btn-primary" disabled>
-          ${usted ? 'Enviar Solicitud de Material' : 'Enviar Pedido al Dojang'}
+          ${t('Enviar Solicitud de Material', 'Enviar Pedido al Dojang')}
         </button>
       </form>
+    </section>
+
+    <div id="vf-img-modal" class="vf-img-modal" role="dialog" aria-modal="true">
+      <div class="vf-img-box">
+        <img id="vf-img-src" src="" alt="Vista ampliada">
+        <div id="vf-img-title" style="font-weight:800;font-size:0.95rem;margin:8px 0 10px;"></div>
+        <button type="button" id="vf-img-close" class="btn btn-dark" style="min-height:42px;">Cerrar</button>
+      </div>
     </div>
   `;
 
@@ -1412,175 +2158,423 @@ function renderCatalogoPage(user, groups, catalogData) {
       var showPrices = !!BOOT.showPrices;
       var activeCat = 'Todos';
       var query = '';
-      var cart = {}; // key: id + '::' + variante -> { catalogId, nombre, variante, qty, precioPublicoARS }
+      var recommendedSize = '';
+      var cart = {}; // key: itemId + '::' + variante -> { catalogId, nombre, variante, qty, precioPublicoARS }
+      var SIZE_SUFFIX = new RegExp('\\\\s+T\\\\d+(?:[.,]\\\\d+)?$', 'i');
 
       function esc(s) {
         return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
       }
-      function ars(n) {
+      function money(n) {
         if (n === null || n === undefined) return 'A consultar';
         if (IS_EUR) {
-          return Number(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 }) + ' €';
+          return Number(n || 0).toLocaleString('es-ES', { minimumFractionDigits: 0, maximumFractionDigits: 2 }) + ' €';
         }
-        return '$ ' + Math.round(Number(n || 0)).toLocaleString('es-AR') + ' ARS';
+        return '$ ' + Math.round(Number(n || 0)).toLocaleString('es-AR');
       }
-      var heightEl = document.getElementById('cat-height-cm');
-      var heightOut = document.getElementById('cat-height-out');
-      if (heightEl && heightOut) {
-        var recommendSize = function(cm) {
-          if (cm <= 104) return '0000 (100cm)';
-          if (cm <= 114) return '000 (110cm)';
-          if (cm <= 124) return '00 (120cm)';
-          if (cm <= 134) return '0 (130cm)';
-          if (cm <= 144) return '1 (140cm)';
-          if (cm <= 152) return '2 (150cm)';
-          if (cm <= 157) return '2.5 (155cm)';
-          if (cm <= 162) return '3 (160cm)';
-          if (cm <= 167) return '3.5 (165cm)';
-          if (cm <= 172) return '4 (170cm)';
-          if (cm <= 177) return '4.5 (175cm)';
-          if (cm <= 182) return '5 (180cm)';
-          if (cm <= 187) return '5.5 (185cm)';
-          if (cm <= 192) return '6 (190cm)';
-          if (cm <= 197) return '6.5 (195cm)';
-          return '7 (200cm)';
-        };
-        heightEl.addEventListener('input', function() {
-          var cm = Number(heightEl.value || 0);
-          if (!cm || cm < 90 || cm > 215) {
-            heightOut.textContent = 'Ingresá altura (90-210 cm)';
-            heightOut.style.background = '';
-            heightOut.style.color = '';
-            return;
+      function visualFor(p) {
+        var n = (p.nombre + ' ' + (p.subcategoria || '')).toLowerCase();
+        var c = String(p.categoria || '');
+        var pick = function(e, bg){ return { e: e, bg: bg }; };
+        if (c === 'Dobok' || n.indexOf('dobok') >= 0) return pick('🥋', 'linear-gradient(150deg,#F8FAFC,#E2E8F0)');
+        if (n.indexOf('casco') >= 0 || n.indexOf('cabez') >= 0) return pick('⛑️', 'linear-gradient(150deg,#FEE2E2,#FECACA)');
+        if (n.indexOf('guante') >= 0 || n.indexOf('mano') >= 0) return pick('🥊', 'linear-gradient(150deg,#FEE2E2,#FCA5A5)');
+        if (n.indexOf('pie') >= 0 || n.indexOf('botin') >= 0 || n.indexOf('calza') >= 0) return pick('🦶', 'linear-gradient(150deg,#DBEAFE,#BFDBFE)');
+        if (n.indexOf('bucal') >= 0) return pick('🦷', 'linear-gradient(150deg,#F1F5F9,#E2E8F0)');
+        if (n.indexOf('tibia') >= 0 || n.indexOf('canill') >= 0 || n.indexOf('pierna') >= 0) return pick('🦵', 'linear-gradient(150deg,#DBEAFE,#93C5FD)');
+        if (n.indexOf('pechera') >= 0 || n.indexOf('pecho') >= 0 || n.indexOf('peto') >= 0 || n.indexOf('inguinal') >= 0 || n.indexOf('coquilla') >= 0 || c === 'Protecciones') return pick('🛡️', 'linear-gradient(150deg,#FEF3C7,#FDE68A)');
+        if (c === 'Cinturones' || n.indexOf('cintur') >= 0) return pick('🎗️', 'linear-gradient(150deg,#FEF9C3,#FDE047)');
+        if (c === 'Libretas' || n.indexOf('libreta') >= 0) return pick('📘', 'linear-gradient(150deg,#E0E7FF,#C7D2FE)');
+        if (n.indexOf('campera') >= 0 || n.indexOf('buzo') >= 0 || n.indexOf('chaqueta') >= 0) return pick('🧥', 'linear-gradient(150deg,#F1F5F9,#CBD5E1)');
+        if (c === 'Indumentaria' || n.indexOf('remera') >= 0 || n.indexOf('camiseta') >= 0) return pick('👕', 'linear-gradient(150deg,#ECFDF5,#A7F3D0)');
+        if (n.indexOf('bolso') >= 0 || n.indexOf('mochila') >= 0) return pick('🎒', 'linear-gradient(150deg,#F5F3FF,#DDD6FE)');
+        return pick('🏷️', 'linear-gradient(150deg,#F8FAFC,#E2E8F0)');
+      }
+      function colorDotsHtml(colors) {
+        if (!Array.isArray(colors) || colors.length < 2) return '';
+        return '<span class="vf-dots">' + colors.map(function(c){
+          var cls = /rojo/i.test(c) ? 'vf-dot-red' : 'vf-dot-blue';
+          return '<span class="vf-dot ' + cls + '" title="' + esc(c) + '"></span>';
+        }).join('') + '</span>';
+      }
+
+      // Agrupa artículos que solo cambian de talle (ej. "Dobok ... T1".."T10") en una sola tarjeta.
+      var products = [];
+      (function buildProducts(){
+        var byKey = {};
+        items.forEach(function(it){
+          var vars = (it.variantes && it.variantes.length) ? it.variantes.slice() : ['Único'];
+          vars.sort(function(a, b){
+            var ap = /probar/i.test(a) ? 0 : 1;
+            var bp = /probar/i.test(b) ? 0 : 1;
+            return ap - bp;
+          });
+          var base = String(it.nombre || '').replace(SIZE_SUFFIX, '').trim() || it.nombre;
+          var grouped = base !== it.nombre;
+          var key = grouped ? (it.categoria + '|' + base) : ('id|' + it.id);
+          if (!byKey[key]) {
+            byKey[key] = {
+              key: key,
+              nombre: base,
+              categoria: it.categoria,
+              subcategoria: it.subcategoria || '',
+              notas: it.notas || '',
+              imageUrl: it.imageUrl || '',
+              colors: Array.isArray(it.colors) ? it.colors : [],
+              options: []
+            };
+            products.push(byKey[key]);
           }
-          var size = recommendSize(cm);
-          heightOut.textContent = 'Talle recomendado: ' + size;
-          heightOut.style.background = '#FEF3C7';
-          heightOut.style.color = '#92400E';
-          var dobokSel = document.querySelector('select[data-var-for="DOBOK_ITFU"]');
-          if (dobokSel) {
-            for (var i = 0; i < dobokSel.options.length; i++) {
-              if (dobokSel.options[i].value === size) {
-                dobokSel.selectedIndex = i;
-                break;
-              }
-            }
-          }
+          vars.forEach(function(v){
+            byKey[key].options.push({ label: v, itemId: it.id, itemName: it.nombre, precio: it.precioPublicoARS });
+          });
         });
-      }
-      function selectedVariantFor(it) {
-        var sel = document.querySelector('select[data-var-for="' + it.id + '"]');
-        return sel ? sel.value : (it.variantes && it.variantes[0]) || 'Único';
+        products.forEach(function(p, i){
+          p.idx = i;
+          var prices = p.options.map(function(o){ return Number(o.precio || 0); }).filter(function(x){ return x > 0; });
+          p.minPrice = prices.length ? Math.min.apply(null, prices) : null;
+          p.maxPrice = prices.length ? Math.max.apply(null, prices) : null;
+          p.vis = visualFor(p);
+        });
+      })();
+
+      function qtyForProduct(p) {
+        var total = 0;
+        var seenIds = {};
+        p.options.forEach(function(o){ seenIds[o.itemId] = true; });
+        Object.keys(cart).forEach(function(k){
+          var e = cart[k];
+          if (e && e.qty > 0 && seenIds[e.catalogId]) total += e.qty;
+        });
+        return total;
       }
       function cartEntries() {
         return Object.keys(cart).map(function(k){ return cart[k]; }).filter(function(e){ return e && e.qty > 0; });
       }
-
-      function updateCartUI() {
-        var entries = cartEntries();
-        var totalQty = entries.reduce(function(acc, e){ return acc + e.qty; }, 0);
-        var totalArs = entries.reduce(function(acc, e){ return acc + (Number(e.precioPublicoARS || 0) * e.qty); }, 0);
-        var countEl = document.getElementById('cat-cart-count');
-        var sumEl = document.getElementById('cat-cart-summary');
-        var btnEl = document.getElementById('cat-submit-btn');
-
-        if (countEl) countEl.textContent = totalQty + (totalQty === 1 ? ' ítem' : ' ítems');
-        if (btnEl) btnEl.disabled = entries.length === 0;
-
-        if (!sumEl) return;
-        if (!entries.length) {
-          sumEl.innerHTML = USTED
-            ? 'Agregue artículos desde el listado superior usando el botón +.'
-            : 'Agregá artículos desde el listado superior usando el botón +.';
-          return;
-        }
-        var lines = entries.map(function(e){
-          var sub = showPrices && e.precioPublicoARS ? ' — ' + ars(e.precioPublicoARS * e.qty) : '';
-          return '<div class="kv-row"><span>' + e.qty + '× ' + esc(e.nombre) + ' (' + esc(e.variante) + ')</span><strong>' + (sub ? esc(sub.replace(/^ — /, '')) : 'A consultar') + '</strong></div>';
-        }).join('');
-        var totalLine = '<div class="kv-row" style="background:#080808;color:#fff;"><span style="color:#CBD5E1;">Total estimado</span><strong style="color:#FDE68A;">' + (showPrices ? esc(ars(totalArs)) : 'A consultar con el instructor') + '</strong></div>';
-        sumEl.innerHTML = '<div class="kv-list">' + lines + totalLine + '</div>';
+      function priceLabel(p) {
+        if (!showPrices || p.minPrice === null) return '<div class="vf-price muted">A consultar</div>';
+        var txt = p.minPrice === p.maxPrice ? money(p.minPrice) : ('desde ' + money(p.minPrice));
+        return '<div class="vf-price">' + esc(txt) + '</div>';
       }
 
-      function adjustQty(it, variante, delta) {
-        var key = it.id + '::' + variante;
-        var cur = cart[key] ? cart[key].qty : 0;
-        var next = Math.max(0, Math.min(20, cur + delta));
-        if (next === 0) {
-          delete cart[key];
-        } else {
-          cart[key] = {
-            catalogId: it.id,
-            nombre: it.nombre,
-            variante: variante,
-            qty: next,
-            precioPublicoARS: it.precioPublicoARS
-          };
-        }
-        renderList();
-        updateCartUI();
+      var backdrop = document.getElementById('vf-backdrop');
+      var openSheetEl = null;
+      function openSheet(id) {
+        if (openSheetEl) openSheetEl.classList.remove('open');
+        openSheetEl = document.getElementById(id);
+        if (!openSheetEl) return;
+        openSheetEl.classList.add('open');
+        openSheetEl.scrollTop = 0;
+        backdrop.classList.add('open');
+        document.body.classList.add('vf-lock');
+      }
+      function closeSheet() {
+        if (openSheetEl) openSheetEl.classList.remove('open');
+        openSheetEl = null;
+        backdrop.classList.remove('open');
+        document.body.classList.remove('vf-lock');
+      }
+      var imgModal = document.getElementById('vf-img-modal');
+      function openImgZoom(src, title) {
+        if (!src || !imgModal) return;
+        document.getElementById('vf-img-src').src = src;
+        document.getElementById('vf-img-title').textContent = title || '';
+        imgModal.classList.add('open');
+      }
+      function closeImgZoom() {
+        if (imgModal) imgModal.classList.remove('open');
+      }
+      if (imgModal) {
+        imgModal.addEventListener('click', function(e){ if (e.target === imgModal) closeImgZoom(); });
+        document.getElementById('vf-img-close').addEventListener('click', closeImgZoom);
+      }
+
+      backdrop.addEventListener('click', closeSheet);
+      document.addEventListener('keydown', function(e){ if (e.key === 'Escape') { closeImgZoom(); closeSheet(); } });
+      document.querySelectorAll('[data-close]').forEach(function(b){ b.addEventListener('click', closeSheet); });
+
+      function recommendDobokSize(cm) {
+        if (cm <= 104) return '0000 (100cm)';
+        if (cm <= 114) return '000 (110cm)';
+        if (cm <= 124) return '00 (120cm)';
+        if (cm <= 134) return '0 (130cm)';
+        if (cm <= 144) return '1 (140cm)';
+        if (cm <= 152) return '2 (150cm)';
+        if (cm <= 157) return '2.5 (155cm)';
+        if (cm <= 162) return '3 (160cm)';
+        if (cm <= 167) return '3.5 (165cm)';
+        if (cm <= 172) return '4 (170cm)';
+        if (cm <= 177) return '4.5 (175cm)';
+        if (cm <= 182) return '5 (180cm)';
+        if (cm <= 187) return '5.5 (185cm)';
+        if (cm <= 192) return '6 (190cm)';
+        if (cm <= 197) return '6.5 (195cm)';
+        return '7 (200cm)';
       }
 
       function renderList() {
         var listEl = document.getElementById('cat-list');
         if (!listEl) return;
         var q = query.trim().toLowerCase();
-        var filtered = items.filter(function(it){
-          if (activeCat !== 'Todos' && it.categoria !== activeCat) return false;
+        var filtered = products.filter(function(p){
+          if (activeCat !== 'Todos' && p.categoria !== activeCat) return false;
           if (!q) return true;
-          return (it.nombre + ' ' + it.subcategoria + ' ' + it.categoria + ' ' + (it.notas || '')).toLowerCase().indexOf(q) >= 0;
+          var hay = p.nombre + ' ' + p.subcategoria + ' ' + p.categoria + ' ' + p.notas + ' ' + p.options.map(function(o){ return o.label; }).join(' ');
+          return hay.toLowerCase().indexOf(q) >= 0;
         });
-
         if (!filtered.length) {
-          listEl.innerHTML = '<div class="card"><div class="hint">No encontramos artículos con ese filtro.</div></div>';
+          listEl.innerHTML = '<div class="vf-empty">No encontramos artículos con ese filtro.</div>';
           return;
         }
-
-        listEl.innerHTML = filtered.map(function(it){
-          var vars = (it.variantes && it.variantes.length) ? it.variantes : ['Único'];
-          var varCtrl = vars.length > 1
-            ? '<select data-var-for="' + esc(it.id) + '" style="min-height:38px;padding:6px 10px;border-radius:10px;border:1px solid #CBD5E1;font-size:0.88rem;background:#fff;">' +
-                vars.map(function(v){ return '<option value="' + esc(v) + '">' + esc(v) + '</option>'; }).join('') +
-              '</select>'
-            : '<span class="badge">' + esc(vars[0]) + '</span>';
-
-          var activeQty = 0;
-          Object.keys(cart).forEach(function(k){
-            if (cart[k] && cart[k].catalogId === it.id) activeQty += cart[k].qty;
-          });
-
-          return '<div class="card" style="margin-bottom:10px;padding:14px;">' +
-            '<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;">' +
-              '<div style="min-width:0;flex:1;">' +
-                '<div class="hint" style="font-size:0.74rem;text-transform:uppercase;font-weight:700;">' + esc(it.categoria) + (it.subcategoria && it.subcategoria !== it.categoria ? ' · ' + esc(it.subcategoria) : '') + '</div>' +
-                '<strong style="font-size:0.98rem;display:block;margin:2px 0 4px;">' + esc(it.nombre) + '</strong>' +
-                (it.notas ? '<div class="hint" style="font-size:0.8rem;">' + esc(it.notas) + '</div>' : '') +
-              '</div>' +
-              '<div style="text-align:right;flex-shrink:0;">' +
-                '<div style="font-weight:900;font-size:0.98rem;color:' + (showPrices ? '#0F172A' : '#64748B') + ';">' + (showPrices ? esc(ars(it.precioPublicoARS)) : 'A consultar') + '</div>' +
-                (activeQty > 0 ? '<span class="badge badge-green" style="margin-top:4px;">En pedido: ' + activeQty + '</span>' : '') +
-              '</div>' +
+        var featuredDone = false;
+        listEl.innerHTML = filtered.map(function(p){
+          var featured = !featuredDone && !q && activeCat === 'Todos' && p.categoria === 'Dobok';
+          if (featured) featuredDone = true;
+          var inCart = qtyForProduct(p);
+          var metaTxt = p.options.length > 1 ? (p.options.length + ' talles / opciones') : esc(p.options[0].label);
+          var mediaHtml = p.imageUrl
+            ? '<div class="vf-media has-img"><img src="' + esc(p.imageUrl) + '" alt="' + esc(p.nombre) + '" loading="lazy"></div>'
+            : '<div class="vf-media" style="background:' + p.vis.bg + ';">' + p.vis.e + '</div>';
+          return '<button type="button" class="vf-card' + (featured ? ' featured' : '') + '" data-p="' + p.idx + '">' +
+            (inCart ? '<span class="vf-incart">' + inCart + '</span>' : '') +
+            mediaHtml +
+            '<div class="vf-body">' +
+              '<div class="vf-cat">' + esc(p.subcategoria && p.subcategoria !== p.categoria ? p.subcategoria : p.categoria) + '</div>' +
+              '<div class="vf-name">' + esc(p.nombre) + '</div>' +
+              '<div class="vf-meta">' + colorDotsHtml(p.colors) + '<span>' + metaTxt + '</span></div>' +
+              priceLabel(p) +
             '</div>' +
-            '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid #F1F5F9;">' +
-              '<div>' + varCtrl + '</div>' +
-              '<div style="display:flex;align-items:center;gap:8px;">' +
-                '<button type="button" data-step="-1" data-id="' + esc(it.id) + '" style="width:38px;height:38px;border-radius:10px;border:1px solid #CBD5E1;background:#F8FAFC;font-size:1.1rem;font-weight:800;cursor:pointer;">−</button>' +
-                '<span style="min-width:22px;text-align:center;font-weight:800;">' + activeQty + '</span>' +
-                '<button type="button" data-step="1" data-id="' + esc(it.id) + '" style="width:38px;height:38px;border-radius:10px;border:0;background:#ED3237;color:#fff;font-size:1.1rem;font-weight:800;cursor:pointer;">+</button>' +
-              '</div>' +
-            '</div>' +
-          '</div>';
+          '</button>';
         }).join('');
+        listEl.querySelectorAll('.vf-card').forEach(function(card){
+          card.addEventListener('click', function(){ openItem(Number(card.getAttribute('data-p'))); });
+        });
+      }
 
-        listEl.querySelectorAll('button[data-step]').forEach(function(btn){
-          btn.addEventListener('click', function(){
-            var id = btn.getAttribute('data-id');
-            var step = Number(btn.getAttribute('data-step') || 0);
-            var item = items.find(function(x){ return x.id === id; });
-            if (!item) return;
-            var v = selectedVariantFor(item);
-            adjustQty(item, v, step);
+      function findRecommendedOption(p) {
+        if (!recommendedSize || p.categoria !== 'Dobok') return -1;
+        for (var i = 0; i < p.options.length; i++) {
+          if (p.options[i].label === recommendedSize) return i;
+        }
+        return -1;
+      }
+
+      function openItem(idx) {
+        var p = products[idx];
+        if (!p) return;
+        var sel = findRecommendedOption(p);
+        if (sel < 0) sel = 0;
+        var pickedColor = (Array.isArray(p.colors) && p.colors.length) ? p.colors[0] : '';
+        var qty = 1;
+        var box = document.getElementById('vf-item-body');
+        function draw() {
+          var opt = p.options[sel];
+          var colorsHtml = (Array.isArray(p.colors) && p.colors.length > 1)
+            ? '<div class="vf-label">Color</div><div class="vf-opt-grid">' +
+                p.colors.map(function(c){
+                  var dot = '<span class="vf-dot ' + (/rojo/i.test(c) ? 'vf-dot-red' : 'vf-dot-blue') + '"></span>';
+                  return '<button type="button" class="vf-opt' + (c === pickedColor ? ' active' : '') + '" data-c="' + esc(c) + '">' + dot + esc(c) + '</button>';
+                }).join('') + '</div>'
+            : '';
+          var optsHtml = p.options.length > 1
+            ? '<div class="vf-label">' + (p.categoria === 'Dobok' ? 'Talle' : 'Talle / Opción') + '</div><div class="vf-opt-grid">' +
+                p.options.map(function(o, i){
+                  var isTry = /probar/i.test(o.label);
+                  var pr = showPrices && p.minPrice !== p.maxPrice && o.precio ? '<small>' + esc(money(o.precio)) + '</small>' : '';
+                  return '<button type="button" class="vf-opt' + (isTry ? ' try-gym' : '') + (i === sel ? ' active' : '') + '" data-o="' + i + '">' + esc(o.label) + pr + '</button>';
+                }).join('') + '</div>'
+            : '';
+          var inlineDobokHtml = (p.categoria === 'Dobok' && IS_EUR)
+            ? '<div class="vf-label">Calcular talle por altura (cm)</div>' +
+              '<div class="vf-inline-calc">' +
+                '<input id="vf-inline-h" type="number" inputmode="numeric" min="90" max="220" placeholder="Ej. 165">' +
+                '<span id="vf-inline-rec" class="hint" style="font-weight:700;color:#92400E;">' +
+                  (recommendedSize ? ('✓ Talle recomendado: ' + esc(recommendedSize)) : 'Ingresá tu altura descalzo') +
+                '</span>' +
+              '</div>'
+            : '';
+          var recHint = (p.categoria === 'Dobok' && !IS_EUR && recommendedSize && findRecommendedOption(p) >= 0)
+            ? '<div class="hint" style="margin-top:4px;color:#92400E;">📏 Talle recomendado según altura: <strong>' + esc(recommendedSize) + '</strong></div>'
+            : '';
+          var priceTxt = showPrices && opt.precio ? money(opt.precio) : 'A consultar con el instructor';
+          var fullVar = pickedColor ? (opt.label + ' · ' + pickedColor) : opt.label;
+          var key = opt.itemId + '::' + fullVar;
+          var already = cart[key] ? cart[key].qty : 0;
+          var heroHtml = p.imageUrl
+            ? '<div class="vf-hero has-img" id="vf-hero-zoom"><img src="' + esc(p.imageUrl) + '" alt="' + esc(p.nombre) + '"><span class="vf-zoom-pill">🔍 Ampliar</span></div>'
+            : '<div class="vf-hero" style="background:' + p.vis.bg + ';">' + p.vis.e + '</div>';
+          box.innerHTML =
+            '<div class="vf-sheet-top">' +
+              '<div style="min-width:0;"><div class="vf-cat">' + esc(p.categoria + (p.subcategoria && p.subcategoria !== p.categoria ? ' · ' + p.subcategoria : '')) + '</div>' +
+              '<strong style="font-size:1.08rem;display:block;line-height:1.25;">' + esc(p.nombre) + '</strong></div>' +
+              '<button type="button" class="vf-close" id="vf-item-close" aria-label="Cerrar">✕</button>' +
+            '</div>' +
+            heroHtml +
+            (p.notas ? '<div class="hint" style="margin-bottom:6px;">' + esc(p.notas) + '</div>' : '') +
+            colorsHtml + inlineDobokHtml + optsHtml + recHint +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;">' +
+              '<div><div class="vf-label" style="margin-top:0;">Cantidad</div>' +
+                '<div class="vf-step"><button type="button" id="vf-q-minus" aria-label="Restar">−</button><span id="vf-q">' + qty + '</span><button type="button" id="vf-q-plus" aria-label="Sumar">+</button></div></div>' +
+              '<div style="text-align:right;"><div class="vf-label" style="margin-top:0;">Precio</div><strong style="font-size:1.05rem;">' + esc(priceTxt) + '</strong></div>' +
+            '</div>' +
+            (already ? '<div class="hint" style="margin-top:8px;">Ya en el pedido: ' + already + ' × ' + esc(fullVar) + '</div>' : '') +
+            '<button type="button" class="btn btn-primary" id="vf-add" style="margin-top:14px;">Agregar al pedido</button>';
+          var zoomEl = document.getElementById('vf-hero-zoom');
+          if (zoomEl && p.imageUrl) zoomEl.addEventListener('click', function(){ openImgZoom(p.imageUrl, p.nombre); });
+          box.querySelectorAll('.vf-opt[data-c]').forEach(function(b){
+            b.addEventListener('click', function(){ pickedColor = b.getAttribute('data-c') || ''; draw(); });
           });
+          box.querySelectorAll('.vf-opt[data-o]').forEach(function(b){
+            b.addEventListener('click', function(){ sel = Number(b.getAttribute('data-o')); draw(); });
+          });
+          var inH = document.getElementById('vf-inline-h');
+          if (inH) {
+            inH.addEventListener('input', function(){
+              var cm = Number(inH.value || 0);
+              var recEl = document.getElementById('vf-inline-rec');
+              if (!cm || cm < 90 || cm > 220) {
+                if (recEl) recEl.textContent = 'Ingresá tu altura descalzo (90-220 cm)';
+                return;
+              }
+              recommendedSize = recommendDobokSize(cm);
+              var idxRec = findRecommendedOption(p);
+              if (idxRec >= 0) {
+                sel = idxRec;
+                box.querySelectorAll('.vf-opt[data-o]').forEach(function(b){
+                  b.classList.toggle('active', Number(b.getAttribute('data-o')) === sel);
+                });
+              }
+              if (recEl) recEl.textContent = '✓ Talle recomendado: ' + recommendedSize;
+            });
+          }
+          document.getElementById('vf-item-close').addEventListener('click', closeSheet);
+          document.getElementById('vf-q-minus').addEventListener('click', function(){ qty = Math.max(1, qty - 1); document.getElementById('vf-q').textContent = qty; });
+          document.getElementById('vf-q-plus').addEventListener('click', function(){ qty = Math.min(20, qty + 1); document.getElementById('vf-q').textContent = qty; });
+          document.getElementById('vf-add').addEventListener('click', function(){
+            var o = p.options[sel];
+            var vLabel = pickedColor ? (o.label + ' · ' + pickedColor) : o.label;
+            var k = o.itemId + '::' + vLabel;
+            var cur = cart[k] ? cart[k].qty : 0;
+            cart[k] = { catalogId: o.itemId, nombre: o.itemName, variante: vLabel, qty: Math.min(20, cur + qty), precioPublicoARS: o.precio };
+            closeSheet();
+            renderList();
+            updateCartUI();
+            var bar = document.getElementById('vf-bar-btn');
+            if (bar && bar.animate) bar.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.04)' }, { transform: 'scale(1)' }], { duration: 260 });
+          });
+        }
+        draw();
+        openSheet('vf-item-sheet');
+      }
+
+      function setQty(key, delta) {
+        var e = cart[key];
+        if (!e) return;
+        e.qty = Math.max(0, Math.min(20, e.qty + delta));
+        if (!e.qty) delete cart[key];
+        renderList();
+        updateCartUI();
+        if (!cartEntries().length) closeSheet();
+      }
+
+      function updateCartUI() {
+        var entries = cartEntries();
+        var totalQty = entries.reduce(function(acc, e){ return acc + e.qty; }, 0);
+        var total = entries.reduce(function(acc, e){ return acc + (Number(e.precioPublicoARS || 0) * e.qty); }, 0);
+        var countEl = document.getElementById('cat-cart-count');
+        var totEl = document.getElementById('vf-bar-total');
+        var bar = document.getElementById('vf-bar');
+        var btnEl = document.getElementById('cat-submit-btn');
+        var sumEl = document.getElementById('cat-cart-summary');
+        var hintEl = document.getElementById('vf-cart-hint');
+        if (countEl) countEl.textContent = totalQty + (totalQty === 1 ? ' ítem' : ' ítems');
+        if (totEl) totEl.textContent = showPrices && total > 0 ? money(total) : '';
+        if (bar) bar.classList.toggle('show', entries.length > 0);
+        if (btnEl) btnEl.disabled = entries.length === 0;
+        if (hintEl) hintEl.textContent = totalQty + (totalQty === 1 ? ' ítem' : ' ítems') + ' · ' + (USTED ? 'revise y complete sus datos' : 'revisá y completá tus datos');
+        if (!sumEl) return;
+        if (!entries.length) { sumEl.innerHTML = ''; return; }
+        var keys = Object.keys(cart).filter(function(k){ return cart[k] && cart[k].qty > 0; });
+        sumEl.innerHTML = keys.map(function(k){
+          var e = cart[k];
+          var sub = showPrices && e.precioPublicoARS ? money(e.precioPublicoARS * e.qty) : 'A consultar';
+          return '<div class="vf-line">' +
+            '<div class="vf-line-main"><div class="vf-line-name">' + esc(e.nombre) + '</div><div class="vf-line-sub">' + esc(e.variante) + ' · ' + esc(sub) + '</div></div>' +
+            '<div class="vf-step"><button type="button" data-k="' + esc(k) + '" data-d="-1" aria-label="Restar">−</button><span>' + e.qty + '</span><button type="button" data-k="' + esc(k) + '" data-d="1" aria-label="Sumar">+</button></div>' +
+          '</div>';
+        }).join('') +
+        '<div class="kv-row" style="background:#080808;color:#fff;margin-top:10px;"><span style="color:#CBD5E1;">Total estimado</span><strong style="color:#FDE68A;">' +
+          (showPrices && total > 0 ? esc(money(total)) : 'A consultar con el instructor') + '</strong></div>';
+        sumEl.querySelectorAll('button[data-k]').forEach(function(b){
+          b.addEventListener('click', function(){ setQty(b.getAttribute('data-k'), Number(b.getAttribute('data-d'))); });
+        });
+      }
+
+      document.getElementById('vf-bar-btn').addEventListener('click', function(){
+        document.getElementById('vf-cart-result').innerHTML = '';
+        openSheet('vf-cart-sheet');
+      });
+
+      var sizeBtn = document.getElementById('vf-size-btn');
+      if (sizeBtn) sizeBtn.addEventListener('click', function(){ openSheet('vf-size-sheet'); });
+      var heightEl = document.getElementById('cat-height-cm');
+      var heightOut = document.getElementById('cat-height-out');
+      var applyDobokBtn = document.getElementById('vf-apply-dobok');
+      if (heightEl && heightOut) {
+        heightEl.addEventListener('input', function() {
+          var cm = Number(heightEl.value || 0);
+          if (!cm || cm < 90 || cm > 220) {
+            recommendedSize = '';
+            heightOut.textContent = USTED ? 'Ingrese altura (90-220 cm)' : 'Ingresá altura (90-220 cm)';
+            if (applyDobokBtn) applyDobokBtn.style.display = 'none';
+            return;
+          }
+          recommendedSize = recommendDobokSize(cm);
+          heightOut.textContent = '✓ Dobok recomendado: ' + recommendedSize;
+          if (applyDobokBtn) applyDobokBtn.style.display = 'inline-flex';
+        });
+      }
+      if (applyDobokBtn) {
+        applyDobokBtn.addEventListener('click', function(){
+          var dobIdx = -1;
+          for (var i = 0; i < products.length; i++) {
+            if (products[i].categoria === 'Dobok') { dobIdx = i; break; }
+          }
+          if (dobIdx >= 0) openItem(dobIdx);
+          else closeSheet();
+        });
+      }
+
+      var headEl = document.getElementById('cat-head-cm');
+      var headOut = document.getElementById('cat-head-out');
+      if (headEl && headOut) {
+        headEl.addEventListener('input', function(){
+          var c = Number(headEl.value || 0);
+          if (!c || c < 44 || c > 68) { headOut.textContent = 'Sobre las cejas y orejas'; return; }
+          var sz = c < 52 ? 'XS (<52cm)' : c <= 55 ? 'S (52-55cm)' : c <= 58 ? 'M (55-58cm)' : c <= 61 ? 'L (58-61cm)' : 'XL (61-64cm)';
+          headOut.textContent = '✓ Casco Fujimae: ' + sz;
+        });
+      }
+
+      var handEl = document.getElementById('cat-hand-cm');
+      var handOut = document.getElementById('cat-hand-out');
+      if (handEl && handOut) {
+        handEl.addEventListener('input', function(){
+          var m = Number(handEl.value || 0);
+          if (!m || m < 13 || m > 28) { handOut.textContent = 'Rodeando nudillos (sin pulgar)'; return; }
+          var sz = m < 17 ? 'XS (16-17cm)' : m <= 18 ? 'S (17-18cm)' : m <= 20 ? 'M (18-20cm)' : m <= 23 ? 'L (20-23cm)' : 'XL (23-25cm)';
+          handOut.textContent = '✓ Guantes Fujimae: ' + sz;
+        });
+      }
+
+      var shoeEl = document.getElementById('cat-shoe-eu');
+      var shoeOut = document.getElementById('cat-shoe-out');
+      if (shoeEl && shoeOut) {
+        shoeEl.addEventListener('input', function(){
+          var s = Number(shoeEl.value || 0);
+          if (!s || s < 25 || s > 50) { shoeOut.textContent = 'Talle europeo estándar'; return; }
+          var sz = s <= 38 ? 'S (36-38 EU)' : s <= 41 ? 'M (39-41 EU)' : s <= 43 ? 'L (42-43 EU)' : 'XL (44-46 EU)';
+          shoeOut.textContent = '✓ Botines Fujimae: ' + sz;
         });
       }
 
@@ -1592,11 +2586,7 @@ function renderCatalogoPage(user, groups, catalogData) {
       document.querySelectorAll('.cat-chip').forEach(function(chip){
         chip.addEventListener('click', function(){
           activeCat = chip.getAttribute('data-cat') || 'Todos';
-          document.querySelectorAll('.cat-chip').forEach(function(c){
-            var on = c === chip;
-            c.style.background = on ? '#080808' : '#FFFFFF';
-            c.style.color = on ? '#FFFFFF' : '#334155';
-          });
+          document.querySelectorAll('.cat-chip').forEach(function(c){ c.classList.toggle('active', c === chip); });
           renderList();
         });
       });
@@ -1605,7 +2595,7 @@ function renderCatalogoPage(user, groups, catalogData) {
         ev.preventDefault();
         var entries = cartEntries();
         if (!entries.length) return;
-        var resBox = document.getElementById('cat-result');
+        var resBox = document.getElementById('vf-cart-result');
         var btn = document.getElementById('cat-submit-btn');
         btn.disabled = true;
         var oldTxt = btn.textContent;
@@ -1614,7 +2604,7 @@ function renderCatalogoPage(user, groups, catalogData) {
 
         var fd = new FormData(ev.target);
         var grupoRaw = String(fd.get('grupoSel') || '');
-        var sede = grupoRaw.indexOf('::') >= 0 ? grupoRaw.split('::')[0] : (grupoRaw || 'Sede Principal');
+        var sede = grupoRaw.split('|||')[0].split('||')[0].split('::')[0].trim() || 'Sede Principal';
         var body = {
           allievo: String(fd.get('allievo') || '').trim(),
           telefono: String(fd.get('telefono') || '').trim(),
@@ -1640,12 +2630,14 @@ function renderCatalogoPage(user, groups, catalogData) {
               : ('Hola ' + INST_NAME + ', hice el pedido ' + json.pedidoId + ' (' + body.allievo + '): ' + (json.resumen || '') + '.');
             waBtn = '<div style="margin-top:10px;"><a href="https://wa.me/' + INST_PHONE + '?text=' + encodeURIComponent(greet) + '" target="_blank" rel="noopener" class="btn btn-dark">Avisar por WhatsApp</a></div>';
           }
-          resBox.innerHTML = '<div class="alert alert-ok" style="margin-bottom:12px;">' + esc(json.message || 'Pedido enviado.') + waBtn + '</div>';
           cart = {};
           ev.target.reset();
           renderList();
           updateCartUI();
-          resBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          closeSheet();
+          var okBox = document.getElementById('cat-result');
+          okBox.innerHTML = '<div class="alert alert-ok" style="margin-top:14px;">✅ ' + esc(json.message || 'Pedido enviado.') + waBtn + '</div>';
+          okBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
         } catch (err) {
           resBox.innerHTML = '<div class="alert alert-err" style="margin-bottom:12px;">' + esc(err.message || 'Error de conexión.') + '</div>';
         } finally {
@@ -1663,13 +2655,15 @@ function renderCatalogoPage(user, groups, catalogData) {
     title: 'Catálogo de Equipo y Dobok',
     subtitle: usted
       ? 'Seleccione el material oficial CHS y envíe la solicitud a su instructor.'
-      : 'Elegí tu equipo oficial CHS sin fotos y enviá el pedido directo al Dojang.',
+      : 'Elegí tu equipo oficial CHS y enviá el pedido directo al Dojang.',
     badge: isEur ? 'España / Europa' : 'Catálogo AR',
     kicker: isEur ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    lang: isEur ? 'es-ES' : 'es-AR',
     instructorName: user.display_name,
     usted,
     bodyHtml,
-    scriptJs
+    scriptJs,
+    hideHero: true
   });
 }
 
@@ -1698,9 +2692,25 @@ function renderInstructorOnboardingPage(superior, workerOrigin, inviteCode) {
       .sec-title { margin: 2px 0 4px; font-size: 0.96rem; font-weight: 800; color: var(--ink); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
     </style>
 
+    <div class="card" style="border-left:4px solid var(--accent);padding:13px 14px;background:#FFFBFB;">
+      <span class="badge badge-red" style="margin-bottom:6px;">Invitación de línea</span>
+      <div style="font-size:1.05rem;font-weight:900;color:var(--ink);">Línea de: ${escHtml(superior.display_name)}</div>
+      <div class="hint" style="margin-top:4px;">${Number(superior.dan_rank || 1)}° Dan · ${defaultIsEur ? 'Europa (EUR)' : 'Argentina (ARS)'} · Al completar este formulario quedás vinculado bajo su línea. Si tu instructor directo es otro, pedile su enlace propio antes de continuar.</div>
+    </div>
+
     <div class="inst-tabs">
       <button type="button" class="inst-tab active" data-inst-tab="register">Soy instructor nuevo</button>
       <button type="button" class="inst-tab" data-inst-tab="update">Ya tengo mi App</button>
+    </div>
+
+    <div id="inst-plan-card" class="card" style="border-left:4px solid var(--accent);padding:12px 14px;">
+      <strong style="display:block;font-size:0.95rem;margin-bottom:6px;">🎁 ${usted ? 'Empiece gratis' : 'Empezá gratis'}</strong>
+      <div class="kv-list" style="gap:6px;">
+        <div class="kv-row"><span>Días 1 a ${EXPRESS_TRIAL_DAYS}</span><strong>Gratis, solo con ${usted ? 'sus' : 'tus'} datos</strong></div>
+        <div class="kv-row"><span>Siguientes ${SUBSCRIPTION_TRIAL_DAYS} días</span><strong>Gratis activando tarjeta</strong></div>
+        <div class="kv-row"><span>Desde el día 31</span><strong>${SUBSCRIPTION_PRICE_LABEL}</strong></div>
+      </div>
+      <div class="hint" style="margin-top:6px;">${usted ? 'Puede cancelar en cualquier momento.' : 'Podés cancelar cuando quieras.'}</div>
     </div>
 
     <div id="inst-result"></div>
@@ -1936,6 +2946,8 @@ function renderInstructorOnboardingPage(superior, workerOrigin, inviteCode) {
           b.classList.toggle('active', b.getAttribute('data-inst-tab') === mode);
         });
         resultBox.innerHTML = '';
+        var planCard = document.getElementById('inst-plan-card');
+        if (planCard) planCard.style.display = mode === 'register' ? 'block' : 'none';
         if (mode === 'register') {
           lookupCard.style.display = 'none';
           form.style.display = 'flex';
@@ -2253,19 +3265,39 @@ export async function handlePublicPageGet(db, tenantId, rawPage, url) {
     return htmlResponse('<h1>Dojang no encontrado</h1><p>El enlace no corresponde a un instructor activo.</p>', 404);
   }
   if (resolved.redirected) {
+    const canonPage = normalizePageKey(rawPage);
+    const dest = canonPage === 'portal'
+      ? `/f/${encodeURIComponent(resolved.canonical)}${url.search}`
+      : `/f/${encodeURIComponent(resolved.canonical)}/${encodeURIComponent(rawPage)}${url.search}`;
     return new Response(null, {
       status: 301,
       headers: {
-        Location: `/f/${encodeURIComponent(resolved.canonical)}/${encodeURIComponent(rawPage)}${url.search}`,
+        Location: dest,
         'Cache-Control': 'no-store'
       }
     });
   }
   const user = resolved.user;
   const page = normalizePageKey(rawPage);
+  if (page === 'portal') {
+    const groups = await getTenantGroups(db, user.id);
+    const dojangs = await readDojangsWithTurnos(db, user.id);
+    const openExam = await db
+      .prepare("SELECT id, evento, fecha, sede FROM exams WHERE tenant_id = ? AND lower(estado) = 'abierto' ORDER BY created_at DESC LIMIT 1")
+      .bind(user.id)
+      .first();
+    let openTorneo = null;
+    try {
+      openTorneo = await db
+        .prepare("SELECT id, nombre, fecha, sede FROM tournaments WHERE tenant_id = ? AND lower(estado) = 'abierto' ORDER BY created_at DESC LIMIT 1")
+        .bind(user.id)
+        .first();
+    } catch (_) {}
+    return htmlResponse(renderDojangPortalPage(user, groups, dojangs, openExam, openTorneo));
+  }
   if (page !== 'alta_instructor' && ['inscripcion', 'prueba', 'examen_form', 'torneo_form', 'catalogo'].includes(page)) {
     const sub = computeSubscriptionState(user);
-    if (sub.status === 'suspended') {
+    if (sub.isWriteBlocked) {
       return htmlResponse(
         renderShell({
           title: 'Inscripciones en pausa',
@@ -2312,7 +3344,8 @@ export async function handlePublicPageGet(db, tenantId, rawPage, url) {
   if (page === 'cumple') return htmlResponse(renderCumplePage(user, url));
   if (page === 'cuotas') {
     const dojangs = await readDojangsWithTurnos(db, user.id);
-    return htmlResponse(renderCuotasPage(user, groups, dojangs));
+    const dobokPrice = user.currency === 'EUR' ? await getDobokCatalogPrice(db, user.id) : null;
+    return htmlResponse(renderCuotasPage(user, groups, dojangs, dobokPrice));
   }
   if (page === 'catalogo') {
     const catalogData = await getPublicCatalogForTenant(db, user);
@@ -2347,7 +3380,7 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
 
   if (page !== 'alta_instructor' && ['inscripcion', 'prueba', 'examen_form', 'torneo_form', 'catalogo'].includes(page)) {
     const sub = computeSubscriptionState(user);
-    if (sub.status === 'suspended') {
+    if (sub.isWriteBlocked) {
       return jsonResponse({ ok: false, error: 'Este formulario está pausado temporalmente. Consultá con tu instructor.' }, 403);
     }
   }
@@ -2559,8 +3592,8 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
           student_id_prefix, timezone, pin_salt, pin_hash, status, ai_quota_day, sedes_note, cuota_default_ars,
           phone, email, dni, fecha_nacimiento, localidad, last_dan_exam_date,
           declared_students_kids, declared_students_adults, declared_students_total, onboarding_notes,
-          billing_exempt, subscription_status, paid_until, plan_code
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Activo', 50, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'trial', date('now', '+30 days'), 'red_chs')`
+          billing_exempt, subscription_status, paid_until, plan_code, trial_used
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Activo', 50, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'trial', date('now', '+${EXPRESS_TRIAL_DAYS} days'), '${PLAN_CODE_DEFAULT}', 0)`
       )
       .bind(
         userId,
@@ -2626,8 +3659,8 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
       studentFormUrl: `${workerOrigin}/f/${encodeURIComponent(userId)}/inscripcion`,
       ...(instructorInviteUrl ? { instructorInviteUrl } : {}),
       message: usted || formalAddress === 'usted'
-        ? `¡Bienvenido/a a Red CHS, ${displayName}! Su App CHS quedó armada con ${syncRes.dojangsCount} Dojangs y ${syncRes.turnosCount} turnos.`
-        : `¡Listo, ${displayName}! Tu App CHS quedó armada con ${syncRes.dojangsCount} salones y ${syncRes.turnosCount} turnos (30 días de prueba gratis activos), lista para recibir a tus alumnos.`
+        ? `¡Bienvenido/a a Red CHS, ${displayName}! Su App CHS quedó armada con ${syncRes.dojangsCount} Dojangs y ${syncRes.turnosCount} turnos. Tiene ${EXPRESS_TRIAL_DAYS} días gratis para empezar.`
+        : `¡Listo, ${displayName}! Tu App CHS quedó armada con ${syncRes.dojangsCount} salones y ${syncRes.turnosCount} turnos (${EXPRESS_TRIAL_DAYS} días gratis para empezar), lista para recibir a tus alumnos.`
     });
   }
 
@@ -2764,12 +3797,15 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
 
     let exam = await db.prepare('SELECT * FROM exams WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1').bind(user.id).first();
     if (!exam) {
+      const isEsUser = user.currency === 'EUR';
+      const defaultExamFee = isEsUser ? 50 : 80000;
+      const defaultExamSede = isEsUser ? 'Dojang Principal' : 'Mendoza';
       const newId = `EX-${user.id.toUpperCase()}-${new Date().getFullYear()}`;
       await db
         .prepare(
-          'INSERT INTO exams (id, tenant_id, fecha, tipo, evento, sede, tarifa_examen, estado) VALUES (?, ?, ?, "Examen Gup", "Próximo Examen Gup", "Mendoza", 80000, "Abierto")'
+          'INSERT INTO exams (id, tenant_id, fecha, tipo, evento, sede, tarifa_examen, estado) VALUES (?, ?, ?, "Examen Gup", "Próximo Examen Gup", ?, ?, "Abierto")'
         )
-        .bind(newId, user.id, new Date().toISOString().slice(0, 10))
+        .bind(newId, user.id, new Date().toISOString().slice(0, 10), defaultExamSede, defaultExamFee)
         .run();
       exam = await db.prepare('SELECT * FROM exams WHERE tenant_id = ? AND id = ?').bind(user.id, newId).first();
     }
@@ -2844,12 +3880,13 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
       .bind(user.id)
       .first();
     if (!torneo) {
+      const defaultTorSede = user.currency === 'EUR' ? 'Dojang Principal' : 'Mendoza';
       const tid = `TOR-${user.id.toUpperCase()}-${new Date().getFullYear()}`;
       await db
         .prepare(
-          'INSERT INTO tournaments (id, tenant_id, fecha, nombre, sede, estado) VALUES (?, ?, ?, "Torneo Provincial ITFU", "Mendoza", "Abierto")'
+          'INSERT INTO tournaments (id, tenant_id, fecha, nombre, sede, estado) VALUES (?, ?, ?, "Torneo Provincial ITFU", ?, "Abierto")'
         )
-        .bind(tid, user.id, new Date().toISOString().slice(0, 10))
+        .bind(tid, user.id, new Date().toISOString().slice(0, 10), defaultTorSede)
         .run();
       torneo = await db.prepare('SELECT * FROM tournaments WHERE tenant_id = ? AND id = ?').bind(user.id, tid).first();
     }
@@ -2906,6 +3943,26 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
       publicTotalARS: result.data.publicTotalARS,
       message: result.data.message
     });
+  }
+
+  if (page === 'portal_verify') {
+    const rawName = cleanText(body?.name);
+    if (rawName.length < 3) {
+      return jsonResponse({
+        ok: false,
+        error: usted ? 'Ingrese al menos 3 letras de su nombre y apellido.' : 'Escribí al menos 3 letras de tu nombre y apellido.'
+      }, 400);
+    }
+    const rows = (
+      await db
+        .prepare("SELECT cognome_nome, nome_breve FROM students WHERE tenant_id = ? AND lower(stato) NOT IN ('baja', 'inactivo', 'inattivo')")
+        .bind(user.id)
+        .all()
+    )?.results || [];
+    const found = rows.some((r) => isStudentNameMatch(rawName, r.cognome_nome) || isStudentNameMatch(rawName, r.nome_breve));
+    const rawWord = rawName.split(/\s+/).filter(Boolean)[0] || rawName;
+    const greetingName = rawWord ? rawWord.charAt(0).toUpperCase() + rawWord.slice(1) : rawName;
+    return jsonResponse({ ok: true, found, ...(found ? { greetingName } : {}) });
   }
 
   return jsonResponse({ ok: false, error: 'Este enlace no admite envíos.' }, 400);

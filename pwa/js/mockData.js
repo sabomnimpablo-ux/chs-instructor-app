@@ -1,5 +1,6 @@
-import { getDemoDbRaw, setDemoDbRaw, clearDemoDb } from './storage.js';
+import { getDemoDbRaw, setDemoDbRaw, clearDemoDb, getSession } from './storage.js';
 import { buildNameKeys, normalizeBeltPreview } from './spreadsheetParser.js';
+import { mergeStudentObjects } from './studentDuplicates.js';
 
 export const PASSAPORTO_OPTIONS = [
   'Consegnato in palestra',
@@ -1093,6 +1094,151 @@ function createInitialDb() {
     mendozaLiq,
     volanteo,
     demoTasks,
+    internacional: {
+      updatedAt: nowFormattedIt(),
+      saldoPablo: {
+        devengado: 680000,
+        pagado: 250000,
+        pendiente: 430000,
+        notas: 'Liquidación de prueba demo · Transferencias desde Mendoza'
+      },
+      saldoTomas: {
+        devengado: 310000,
+        pagado: 150000,
+        pendiente: 160000,
+        notas: 'Saldo demo Sabonim Tomás Martini'
+      },
+      eurEmanuel: { total: 420, pagado: 200, saldo: 220 },
+      eurProveedor: { total: 310, pagado: 310, saldo: 0 },
+      eurCruces: { total: 140, pagado: 60, saldo: 80 },
+      movimientosArg: [
+        {
+          row: 6,
+          fecha: '02/12/2026',
+          beneficiario: 'Sabonim Pablo (Italia)',
+          concepto: 'Examen Gups Noviembre (Red Mendoza)',
+          aFavor: 680000,
+          pagado: 0,
+          saldo: 680000,
+          estado: 'Pendiente',
+          notas: 'Comisión escalón demo'
+        },
+        {
+          row: 7,
+          fecha: '08/12/2026',
+          beneficiario: 'Sabonim Pablo (Italia)',
+          concepto: 'Transferencia parcial Sabomnim Emanuel Fernández',
+          aFavor: 0,
+          pagado: 250000,
+          saldo: -250000,
+          estado: 'Cobrado',
+          notas: 'Acreditado en cuenta AR'
+        },
+        {
+          row: 8,
+          fecha: '09/12/2026',
+          beneficiario: 'Sabonim Tomás Martini (España)',
+          concepto: 'Aranceles línea Barcelona',
+          aFavor: 310000,
+          pagado: 150000,
+          saldo: 160000,
+          estado: 'Parcial',
+          notas: 'Movimiento demo'
+        }
+      ],
+      pedidosEuropa: [
+        {
+          row: 7,
+          fecha: '05/12/2026',
+          responsable: 'Sabonim Pablo Gil',
+          proveedor: 'Sabomnim Emanuel (Arg)',
+          categoria: 'Dobok',
+          detalle: '6 Doboks ITFU + 4 cinturones',
+          estado: 'Pedido',
+          total: 420,
+          pagado: 200,
+          saldo: 220,
+          notas: 'Envío consolidado demo'
+        },
+        {
+          row: 8,
+          fecha: '07/12/2026',
+          responsable: 'Sabonim Pablo Gil',
+          proveedor: 'Proveedor Europeo',
+          categoria: 'Protecciones',
+          detalle: 'Pack protectores pies/manos',
+          estado: 'Pagado',
+          total: 310,
+          pagado: 310,
+          saldo: 0,
+          notas: 'Entrega Arezzo'
+        },
+        {
+          row: 9,
+          fecha: '10/12/2026',
+          responsable: 'Sabonim Tomás Martini',
+          proveedor: 'Cruce Pablo ↔ Tomás',
+          categoria: 'Libretas',
+          detalle: '10 Libretas ITFU Barcelona',
+          estado: 'Pedido',
+          total: 140,
+          pagado: 60,
+          saldo: 80,
+          notas: 'Ajuste entre sedes'
+        }
+      ],
+      stockLibre: [
+        {
+          row: 3,
+          pais: 'Italia - Arezzo',
+          categoria: 'Dobok',
+          item: 'Dobok ITFU Gups',
+          talle: '150 cm',
+          cantidad: 3,
+          origen: 'Proveedor Europeo',
+          notas: 'Sin asignar'
+        },
+        {
+          row: 4,
+          pais: 'España - Barcelona',
+          categoria: 'Libretas',
+          item: 'Libreta Oficial ITFU',
+          talle: 'Único',
+          cantidad: 7,
+          origen: 'Sabomnim Emanuel (Arg)',
+          notas: 'Disponible BCN'
+        }
+      ],
+      paises: [
+        {
+          responsable: 'Sabonim Pablo Gil',
+          pais: 'Italia (Arezzo)',
+          sedes: 3,
+          activos: 46,
+          kids: 26,
+          adultos: 20,
+          instructores: 1
+        },
+        {
+          responsable: 'Sabonim Tomás Martini',
+          pais: 'España (Barcelona)',
+          sedes: 2,
+          activos: 32,
+          kids: 18,
+          adultos: 14,
+          instructores: 1
+        },
+        {
+          responsable: 'Sabomnim Emanuel Fernández',
+          pais: 'Argentina (Mendoza · Red Total)',
+          sedes: 56,
+          activos: 836,
+          kids: 490,
+          adultos: 346,
+          instructores: 28
+        }
+      ]
+    },
     sessions: [],
     processedReqs: {}
   };
@@ -1103,7 +1249,7 @@ function getDb() {
   if (!db) {
     db = createInitialDb();
     setDemoDbRaw(db);
-  } else if (!db.examen || !db.stock || !db.pedidosMaterial || !db.mendoza || !db.mendozaLiq || !db.volanteo || !db.demoTasks) {
+  } else if (!db.examen || !db.stock || !db.pedidosMaterial || !db.mendoza || !db.mendozaLiq || !db.volanteo || !db.demoTasks || !db.internacional) {
     const fresh = createInitialDb();
     db.examen = db.examen || fresh.examen;
     db.stock = db.stock || fresh.stock;
@@ -1112,6 +1258,7 @@ function getDb() {
     db.mendozaLiq = db.mendozaLiq || fresh.mendozaLiq;
     db.volanteo = db.volanteo || fresh.volanteo;
     db.demoTasks = db.demoTasks || fresh.demoTasks;
+    db.internacional = db.internacional || fresh.internacional;
     setDemoDbRaw(db);
   }
   return db;
@@ -1247,6 +1394,31 @@ function errResponse(action, reqId, errorCode, error) {
   };
 }
 
+function scopeDemoInternacional(intl) {
+  const sessProfile = getSession()?.profile;
+  const canSeePablo = sessProfile?.features?.internacionalFullArg !== false;
+  const defaultActor =
+    sessProfile?.role === 'master'
+      ? 'emanuel'
+      : !canSeePablo || sessProfile?.userId === 'tomas_martini'
+        ? 'tomas'
+        : 'pablo';
+  const cloned = JSON.parse(JSON.stringify(intl || {}));
+  if (!canSeePablo) {
+    cloned.saldoPablo = null;
+    cloned.movimientosArg = (cloned.movimientosArg || []).filter((m) =>
+      /tom[aá]s|espa[nñ]a|barcelona/i.test(String(m?.beneficiario || ''))
+    );
+  }
+  cloned.access = {
+    scope: canSeePablo ? 'full' : 'tomas_scoped',
+    canSeePabloArg: canSeePablo,
+    canWrite: true,
+    defaultActor
+  };
+  return cloned;
+}
+
 export function handleMockApi(action, payload = {}, reqId = '', token = '') {
   const db = getDb();
 
@@ -1281,6 +1453,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     'PWA_REGISTER_ABBONAMENTO',
     'PWA_UPSERT_STUDENT',
     'PWA_IMPORT_STUDENTS',
+    'PWA_MERGE_STUDENTS',
     'PWA_PROVA_UPDATE_STATUS',
     'PWA_EXAM_UPDATE_CANDIDATE',
     'PWA_EXAM_SAVE_EXPENSE',
@@ -1294,7 +1467,13 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     'PWA_AI_EXECUTE',
     'PWA_CREATE_FEEDBACK',
     'PWA_ADMIN_UPDATE_FEEDBACK',
-    'PWA_VOLANTEO_SAVE'
+    'PWA_CREATE_SUPERIOR_NOTICE',
+    'PWA_UPDATE_SUPERIOR_NOTICE_STATUS',
+    'PWA_VOLANTEO_SAVE',
+    'PWA_INT_ADD_ARG_MOVEMENT',
+    'PWA_INT_ADD_PEDIDO_EU',
+    'PWA_INT_UPDATE_STOCK_EU',
+    'PWA_SAVE_PAYMENT_PLANS'
   ]);
 
   if (writeActions.has(action) && reqId && db.processedReqs[reqId]) {
@@ -1748,7 +1927,9 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       }
     });
   } else if (action === 'PWA_UPSERT_STUDENT') {
-    const { mode, id, fields = {} } = payload;
+    const mode = payload?.mode || 'CREATE';
+    const id = payload?.id;
+    const fields = payload?.fields && typeof payload.fields === 'object' ? payload.fields : payload;
     if (!fields.cognomeNome || !fields.sede) {
       return errResponse(action, reqId, 'VALIDATION_ERROR', 'Nombre y sede son obligatorios.');
     }
@@ -1890,6 +2071,37 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       skipped: skipped.slice(0, 30),
       invalid: invalid.slice(0, 30)
     });
+  } else if (action === 'PWA_MERGE_STUDENTS') {
+    const keepId = String(payload?.keepId || '').trim();
+    const mergeId = String(payload?.mergeId || '').trim();
+    const list = db.students || [];
+    const keepIdx = list.findIndex((s) => s.id === keepId);
+    const srcIdx = list.findIndex((s) => s.id === mergeId);
+    if (keepIdx < 0 || srcIdx < 0 || keepId === mergeId) {
+      res = { ok: false, errorCode: 'NOT_FOUND', error: 'No se encontraron ambas fichas para combinar.' };
+    } else {
+      const merged = mergeStudentObjects(list[keepIdx], list[srcIdx]);
+      list[keepIdx] = merged;
+      list.splice(srcIdx, 1);
+      (db.movimientos || []).forEach((m) => {
+        if (m.idAlumno === mergeId) {
+          m.idAlumno = keepId;
+          m.allievo = merged.cognomeNome;
+        }
+      });
+      if (Array.isArray(db.cuotasAlumnos)) {
+        db.cuotasAlumnos = db.cuotasAlumnos.filter((c) => c.id !== mergeId);
+      }
+      if (Array.isArray(db.examen?.candidatos)) {
+        db.examen.candidatos.forEach((c) => {
+          if (c.idAlumno === mergeId) {
+            c.idAlumno = keepId;
+            c.allievo = merged.cognomeNome;
+          }
+        });
+      }
+      res = okResponse(action, reqId, { merged: true, keepId, removedId: mergeId, fullName: merged.cognomeNome });
+    }
   } else if (action === 'PWA_GET_FEEDBACK') {
     const items = Array.isArray(db.feedbackRequests) ? db.feedbackRequests : [];
     res = okResponse(action, reqId, {
@@ -1912,6 +2124,78 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     };
     db.feedbackRequests.unshift(item);
     res = okResponse(action, reqId, { item });
+  } else if (action === 'PWA_GET_SUPERIOR_NOTICES') {
+    if (!Array.isArray(db.superiorNotices)) {
+      db.superiorNotices = [
+        {
+          id: 'NOT-DEMO-1',
+          instructorId: 'demo_inst',
+          tenantId: 'demo_inst',
+          instructorName: 'Sabonim Demo',
+          superiorId: 'pablo',
+          category: 'Novedad',
+          priority: 'normal',
+          title: 'Turno infantil sede centro completo',
+          message: 'Aviso operativo sin datos de alumnos: se completó el cupo del turno martes y jueves.',
+          status: 'Pendiente',
+          reply: '',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ];
+    }
+    const items = db.superiorNotices;
+    res = okResponse(action, reqId, {
+      canManage: true,
+      superiorId: 'pablo',
+      superiorName: 'Sabonim Pablo Gil',
+      pendingCount: items.filter((i) => i.status === 'Pendiente').length,
+      totalCount: items.length,
+      items,
+      inboxItems: items,
+      sentItems: items.filter((i) => i.tenantId === 'demo')
+    });
+  } else if (action === 'PWA_CREATE_SUPERIOR_NOTICE') {
+    if (!Array.isArray(db.superiorNotices)) db.superiorNotices = [];
+    const nowIso = new Date().toISOString();
+    const item = {
+      id: `NOT-DEMO-${Date.now().toString(36).toUpperCase()}`,
+      instructorId: 'demo',
+      tenantId: 'demo',
+      instructorName: 'Sabonim Demo',
+      superiorId: 'pablo',
+      category: String(payload?.category || 'Novedad'),
+      priority: ['baja', 'normal', 'alta'].includes(String(payload?.priority || '').toLowerCase())
+        ? String(payload.priority).toLowerCase()
+        : 'normal',
+      title: String(payload?.title || 'Novedad').trim(),
+      message: String(payload?.message || '').trim(),
+      status: 'Pendiente',
+      reply: '',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    db.superiorNotices.unshift(item);
+    res = okResponse(action, reqId, { item });
+  } else if (action === 'PWA_UPDATE_SUPERIOR_NOTICE_STATUS') {
+    if (!Array.isArray(db.superiorNotices)) db.superiorNotices = [];
+    const nt = db.superiorNotices.find((i) => i.id === payload?.id);
+    if (!nt) return errResponse(action, reqId, 'NOT_FOUND', 'Aviso no encontrado.');
+    if (['Pendiente', 'Leído', 'Resuelto'].includes(String(payload?.status || ''))) {
+      nt.status = String(payload.status);
+    }
+    if (payload?.reply !== undefined) nt.reply = String(payload.reply || '').trim();
+    nt.updatedAt = new Date().toISOString();
+    const items = db.superiorNotices;
+    res = okResponse(action, reqId, {
+      canManage: true,
+      pendingCount: items.filter((i) => i.status === 'Pendiente').length,
+      totalCount: items.length,
+      items,
+      inboxItems: items,
+      sentItems: items.filter((i) => i.tenantId === 'demo'),
+      item: nt
+    });
   } else if (action === 'PWA_PROVA_UPDATE_STATUS') {
     const { provaId, stato, noteInterne } = payload;
     const prova = db.pendingTrials.find((p) => p.provaId === provaId);
@@ -1986,7 +2270,15 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       .map((item) => ({ ...item, precio: item.precio !== undefined ? String(item.precio) : '' }));
     res = okResponse(action, reqId, {
       items,
-      pedidos: db.pedidosMaterial
+      pedidos: db.pedidosMaterial,
+      materialShowPrices: db.materialShowPrices === true
+    });
+  } else if (action === 'PWA_TOGGLE_MATERIAL_PRICES') {
+    const nextVal = typeof payload?.showPrices === 'boolean' ? payload.showPrices : !(db.materialShowPrices === true);
+    db.materialShowPrices = nextVal;
+    saveDb(db);
+    res = okResponse(action, reqId, {
+      materialShowPrices: nextVal
     });
   } else if (action === 'PWA_STOCK_UPDATE') {
     const { mode = 'UPDATE', row, articulo, categoria = 'Dobok', disponible = 0, inArrivo = 0, asignadoNota = '', precio = '' } = payload;
@@ -2157,6 +2449,236 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       candidato,
       totales: computeExamenTotales(db.examen)
     });
+  } else if (action === 'PWA_AI_EXTRACT_STUDENTS') {
+    const mode = String(payload?.mode || 'auto').trim().toLowerCase();
+    if (mode === 'voice') {
+      const txt = String(payload?.text || '').trim();
+      if (!txt) return errResponse(action, reqId, 'VALIDATION_ERROR', 'Dictá o escribí los alumnos antes de interpretar.');
+      const segs = txt
+        .replace(/\b(?:siguiente\s+alumno|pr[oó]ximo\s+alumno|otro\s+alumno|siguiente|pr[oó]ximo)\b/gi, '\n')
+        .replace(/[;\r]+/g, '\n')
+        .replace(/\.\s+(?=[A-ZÁÉÍÓÚÑa-záéíóúñ])/g, '\n')
+        .split('\n')
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+      const rows = segs.map((seg) => {
+        const telM = seg.match(/(?:\b(?:tel[eé]fono|tel|cel|whatsapp|wsp)\s*:?\s*)?(\+?\d[\d\s\-]{6,14}\d)/i);
+        const tel = telM ? telM[1].replace(/\s+/g, '') : '';
+        const beltM = seg.match(/\b(?:(?:10|[1-9])\s*[°oº]?\s*(?:kup|gup|dan)|blanco|amarillo|verde|azul|rojo|negro)\b/i);
+        const grado = beltM ? normalizeBeltPreview(beltM[0]) : '10° Kup (Blanco)';
+        const clean = seg
+          .replace(telM ? telM[0] : '', ' ')
+          .replace(beltM ? beltM[0] : '', ' ')
+          .replace(/\b(?:tel[eé]fono|tel|cel|whatsapp|wsp|turno\s+\w+|cintur[oó]n|grado|alumno|agregar)\b/gi, ' ')
+          .replace(/[,:\-]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const parts = clean.split(' ').filter(Boolean);
+        return {
+          apellido: parts.length > 1 ? parts[0] : '',
+          nombre: parts.length > 1 ? parts.slice(1).join(' ') : (parts[0] || 'Alumno'),
+          grado,
+          cellulare: tel,
+          dni: '',
+          dataDiNascita: '',
+          sede: '',
+          turno: /infantil/i.test(seg) ? 'Infantil' : /adult/i.test(seg) ? 'Adultos' : '',
+          tutor: '',
+          tutorTelefono: '',
+          email: '',
+          noteFamiglia: '',
+          dudosos: parts.length < 2 ? ['apellido'] : []
+        };
+      });
+      res = okResponse(action, reqId, {
+        docType: 'voice',
+        rows: rows.length
+          ? rows
+          : [
+              { apellido: 'Pérez', nombre: 'Lucas', grado: '8° Kup (Amarillo)', cellulare: '2615551234', dni: '', dataDiNascita: '', sede: '', turno: 'Infantil', tutor: '', tutorTelefono: '', email: '', noteFamiglia: '', dudosos: [] },
+              { apellido: 'Gómez', nombre: 'Sofía', grado: '10° Kup (Blanco)', cellulare: '2614449876', dni: '', dataDiNascita: '', sede: '', turno: '', tutor: '', tutorTelefono: '', email: '', noteFamiglia: '', dudosos: [] }
+            ],
+        advertencias: [],
+        engine: 'demo'
+      });
+    } else {
+      const imgs = Array.isArray(payload?.images) ? payload.images : [];
+      if (!imgs.length) return errResponse(action, reqId, 'VALIDATION_ERROR', 'Seleccioná al menos una foto.');
+      res = okResponse(action, reqId, {
+        docType: mode === 'ficha' ? 'ficha' : 'lista',
+        rows: [
+          {
+            apellido: 'Pérez',
+            nombre: 'Lucas',
+            grado: '8° Kup (Amarillo)',
+            cellulare: '2615551234',
+            dni: '46123456',
+            dataDiNascita: '14/05/2014',
+            sede: SEDES[0],
+            turno: '',
+            tutor: 'Martín Pérez',
+            tutorTelefono: '2615550001',
+            email: '',
+            noteFamiglia: '',
+            dudosos: ['cellulare']
+          },
+          {
+            apellido: 'Gómez',
+            nombre: 'Sofía',
+            grado: '10° Kup (Blanco)',
+            cellulare: '2614449876',
+            dni: '48987654',
+            dataDiNascita: '03/09/2016',
+            sede: SEDES[0],
+            turno: '',
+            tutor: '',
+            tutorTelefono: '',
+            email: '',
+            noteFamiglia: '',
+            dudosos: []
+          },
+          {
+            apellido: 'Martínez',
+            nombre: 'Mateo',
+            grado: '6° Kup (Verde)',
+            cellulare: '2613337788',
+            dni: '',
+            dataDiNascita: '',
+            sede: SEDES[0],
+            turno: '',
+            tutor: '',
+            tutorTelefono: '',
+            email: '',
+            noteFamiglia: '',
+            dudosos: []
+          }
+        ],
+        advertencias: ['Modo Demo: revisá la celda marcada en amarillo antes de continuar.'],
+        engine: 'demo'
+      });
+    }
+  } else if (action === 'PWA_AI_ANALYZE_IMAGE') {
+    const imgs = Array.isArray(payload?.images) ? payload.images : [];
+    if (!imgs.length) return errResponse(action, reqId, 'VALIDATION_ERROR', 'Seleccioná al menos una foto.');
+    const cap = String(payload?.caption || '').toLowerCase();
+    if (/gasto|ticket|factura|compra|ferreter/.test(cap)) {
+      res = okResponse(action, reqId, {
+        intent: 'caja_expense',
+        docType: 'ticket',
+        reply: 'Detecté un ticket de gasto por **25 €** (Efectivo · Ferretería / Material Dojang). Confirmá o ajustá antes de guardar.',
+        rows: [],
+        actions: [{ tool: 'UPDATE_CAJA', isIncome: false, amount: 25, account: 'Efectivo', concept: 'Compra material Dojang (ticket)' }],
+        advertencias: [],
+        engine: 'demo'
+      });
+    } else if (/cuota|pago|transfer|comprobante/.test(cap)) {
+      res = okResponse(action, reqId, {
+        intent: 'caja_fee',
+        docType: 'comprobante',
+        reply: 'Detecté un comprobante de cuota de **Rossi Lorenzo** por **50 €** (Banco Personal).',
+        rows: [],
+        actions: [{ tool: 'RECORD_STUDENT_FEE', studentId: 'AR-001', studentName: 'Rossi Lorenzo', amount: 50, metodo: 'Banco Personal', concept: 'Cuota mensual' }],
+        advertencias: [],
+        engine: 'demo'
+      });
+    } else if (/rapido|dos|\b2\b/.test(cap)) {
+      res = okResponse(action, reqId, {
+        intent: 'students',
+        docType: 'lista',
+        reply: 'Leí **2 alumnos** claros de la foto. Confirmá directo o editá antes de guardar.',
+        rows: [
+          {
+            apellido: 'Pérez',
+            nombre: 'Lucas',
+            grado: '8° Kup (Amarillo)',
+            cellulare: '2615551234',
+            dni: '46123456',
+            dataDiNascita: '',
+            sede: SEDES[0],
+            turno: '',
+            tutor: '',
+            tutorTelefono: '',
+            email: '',
+            noteFamiglia: '',
+            dudosos: []
+          },
+          {
+            apellido: 'Gómez',
+            nombre: 'Sofía',
+            grado: '6° Kup (Verde)',
+            cellulare: '2614449876',
+            dni: '',
+            dataDiNascita: '',
+            sede: SEDES[0],
+            turno: '',
+            tutor: '',
+            tutorTelefono: '',
+            email: '',
+            noteFamiglia: '',
+            dudosos: []
+          }
+        ],
+        actions: [],
+        advertencias: [],
+        engine: 'demo'
+      });
+    } else {
+      res = okResponse(action, reqId, {
+        intent: 'students',
+        docType: 'lista',
+        reply: 'Leí **3 alumnos** de la foto (1 dato marcado para revisar).',
+        rows: [
+          {
+            apellido: 'Pérez',
+            nombre: 'Lucas',
+            grado: '8° Kup (Amarillo)',
+            cellulare: '2615551234',
+            dni: '46123456',
+            dataDiNascita: '14/05/2014',
+            sede: SEDES[0],
+            turno: '',
+            tutor: 'Martín Pérez',
+            tutorTelefono: '2615550001',
+            email: '',
+            noteFamiglia: '',
+            dudosos: ['cellulare']
+          },
+          {
+            apellido: 'Gómez',
+            nombre: 'Sofía',
+            grado: '10° Kup (Blanco)',
+            cellulare: '2614449876',
+            dni: '48987654',
+            dataDiNascita: '03/09/2016',
+            sede: SEDES[0],
+            turno: '',
+            tutor: '',
+            tutorTelefono: '',
+            email: '',
+            noteFamiglia: '',
+            dudosos: []
+          },
+          {
+            apellido: 'Martínez',
+            nombre: 'Mateo',
+            grado: '6° Kup (Verde)',
+            cellulare: '2613337788',
+            dni: '',
+            dataDiNascita: '',
+            sede: SEDES[0],
+            turno: '',
+            tutor: '',
+            tutorTelefono: '',
+            email: '',
+            noteFamiglia: '',
+            dudosos: []
+          }
+        ],
+        actions: [],
+        advertencias: ['Modo Demo: revisá la celda marcada en amarillo antes de continuar.'],
+        engine: 'demo'
+      });
+    }
   } else if (action === 'PWA_AI_CHAT') {
     const msg = String(payload.message || '').trim();
     if (!msg) return errResponse(action, reqId, 'VALIDATION_ERROR', 'Escribí un mensaje para la IA.');
@@ -2171,6 +2693,20 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       const cleaned = msg.replace(/^(por favor\s+)?(agrega(r|me)?|anota(r|me)?|crea(r)?|suma(r)?)\s+(una\s+)?(tarea|pendiente)\s*:?\s*/i, '').trim() || msg;
       reply = `Puedo anotar esta tarea en Drive (**pendientes.md**): **"${cleaned}"**. Confirmá abajo para guardarla.`;
       actions = [{ tool: 'ADD_TASK', taskText: cleaned }];
+    } else if (/(agrega|carga|anota|nuevo|sumar|alta)/.test(low) && /(alumno|alumna|chico|estudiante|kup|dan|cintur)/.test(low)) {
+      const telM = msg.match(/(?:\b(?:tel[eé]fono|tel|cel|whatsapp|wsp)\s*:?\s*)?(\+?\d[\d\s\-]{6,14}\d)/i);
+      const tel = telM ? telM[1].replace(/\s+/g, '') : '';
+      const beltM = msg.match(/\b(?:(?:10|[1-9])\s*[°oº]?\s*(?:kup|gup|dan)|blanco|amarillo|verde|azul|rojo|negro)\b/i);
+      const grado = beltM ? normalizeBeltPreview(beltM[0]) : '10° Kup (Blanco)';
+      const cleanName = msg
+        .replace(telM ? telM[0] : '', ' ')
+        .replace(beltM ? beltM[0] : '', ' ')
+        .replace(/\b(?:por favor|agrega(r)?|carga(r)?|anota(r)?|sumar|alta|nuevo|nueva|alumno|alumna|tel[eé]fono|tel|cel|turno\s+\w+|cintur[oó]n|grado)\b/gi, ' ')
+        .replace(/[,:\-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || 'Alumno Nuevo';
+      reply = `Preparé el alta de **${cleanName}** (${grado}${tel ? `, tel ${tel}` : ''}). Confirmá abajo para guardarlo.`;
+      actions = [{ tool: 'UPSERT_STUDENT', cognomeNome: cleanName, sede: SEDES[0], grado, cellulare: tel }];
     } else if (/gasto|cobr|pago|caja|ingres/.test(low) && /\d+/.test(low)) {
       const amtMatch = low.match(/(\d+(?:[.,]\d+)?)/);
       const amount = amtMatch ? parseFloat(amtMatch[1].replace(',', '.')) : 20;
@@ -2218,7 +2754,8 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       } else if (act.tool === 'UPDATE_CAJA') {
         const amt = Math.abs(parseFloat(act.amount) || 0);
         const isInc = Boolean(act.isIncome);
-        const acc = act.account === 'asd' ? 'Cuenta ASD' : (act.account === 'banco' ? 'Banco Personal' : 'Efectivo');
+        const accRaw = String(act.account || '').toLowerCase();
+        const acc = /asd/.test(accRaw) ? 'Cuenta ASD' : (/banco/.test(accRaw) ? 'Banco Personal' : 'Efectivo');
         if (amt > 0) {
           db.cuentas[acc] = Math.round(((db.cuentas[acc] || 0) + (isInc ? amt : -amt)) * 100) / 100;
           db.movimientos.unshift({
@@ -2230,11 +2767,69 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
             tipo: `${isInc ? 'INGRESO' : 'GASTO'}: ${act.concept || 'IA PWA'}`,
             importe: isInc ? amt : -amt,
             metodo: acc === 'Efectivo' ? 'Contanti' : (acc === 'Banco Personal' ? 'Banco Personal' : 'Conto ASD'),
-            account: act.account || 'efectivo',
+            account: accRaw || 'efectivo',
             dettaglio: 'Acción Chat IA (Demo)',
             affectsCajaDefault: true
           });
           logs.push(`✅ Caja actualizada (${isInc ? '+' : '-'}${amt} € en ${acc})`);
+        }
+      } else if (act.tool === 'RECORD_STUDENT_FEE') {
+        const amt = Math.abs(parseFloat(act.amount) || 0);
+        const metRaw = String(act.metodo || '').toLowerCase();
+        const acc = /asd/.test(metRaw) ? 'Cuenta ASD' : (/banco|bonif|transf/.test(metRaw) ? 'Banco Personal' : 'Efectivo');
+        const st = db.students.find(
+          (s) =>
+            (act.studentId && s.id === act.studentId) ||
+            (act.studentName && s.cognomeNome.toLowerCase().includes(String(act.studentName).toLowerCase()))
+        );
+        if (amt > 0 && st) {
+          db.cuentas[acc] = Math.round(((db.cuentas[acc] || 0) + amt) * 100) / 100;
+          db.movimientos.unshift({
+            row: db.movimientos.length + 12,
+            fecha: nowFormattedIt(),
+            alumnoId: st.id,
+            alumno: st.cognomeNome,
+            sede: st.sede,
+            tipo: `ABBONAMENTO: ${act.concept || 'Cuota'}`,
+            importe: amt,
+            metodo: act.metodo || acc,
+            account: acc === 'Efectivo' ? 'efectivo' : (acc === 'Banco Personal' ? 'banco' : 'asd'),
+            dettaglio: 'Cobro desde Chat IA (Demo)',
+            affectsCajaDefault: true
+          });
+          st.cuotaEstado = 'Al día';
+          st.statoQuota = 'Al día';
+          logs.push(`✅ Cuota registrada (${st.cognomeNome} · +${amt} €)`);
+        } else {
+          logs.push(`⚠️ No se encontró el alumno "${act.studentName || ''}".`);
+        }
+      } else if (act.tool === 'UPSERT_STUDENT') {
+        const name = String(act.cognomeNome || '').trim();
+        if (name) {
+          const maxNum = db.students.reduce((acc, s) => {
+            const n = parseInt(String(s.id).replace('AR-', ''), 10);
+            return Number.isNaN(n) ? acc : Math.max(acc, n);
+          }, 0);
+          const newId = `AR-${String(maxNum + 1).padStart(3, '0')}`;
+          db.students.unshift({
+            id: newId,
+            cognomeNome: name,
+            nomeBreve: name.split(' ').pop() || name,
+            sede: act.sede || SEDES[0],
+            turno: act.turno || ATTENDANCE_GROUPS[0].id,
+            grado: act.grado || '10° Kup (Blanco)',
+            stato: 'Attivo',
+            modalitaPagamento: 'Mensual',
+            dataDiNascita: act.dataDiNascita || '',
+            cellulare: act.cellulare || '',
+            certificatoMedico: 'Da consegnare',
+            tesseramentoUisp: 'In attesa',
+            statoQuota: 'Nuovo iscritto',
+            noteFamiglia: act.noteFamiglia || '',
+            certOk: false,
+            asdSemaforo: { tesseraOk: false, certOk: false, ammissioneOk: false }
+          });
+          logs.push(`✅ Alumno guardado: ${name} (${newId})`);
         }
       } else if (act.tool === 'CREATE_CALENDAR_EVENT') {
         logs.push(`📅 Evento agendado: ${act.title || 'Evento'}`);
@@ -2473,6 +3068,247 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       mimeType: 'application/pdf',
       sizeBytes: pdfRaw.length,
       base64: btoa(pdfRaw)
+    });
+  } else if (action === 'PWA_GET_ASD_BANK_INFO') {
+    res = okResponse(action, reqId, {
+      intestatario: 'TAEKWONDO ITALIA A.S.D. (DEMO)',
+      iban: 'IT00X0000000000000000000000',
+      banca: 'Banca Demo MPS',
+      bic: 'DEMOBICXXXX',
+      codiceFiscale: '00000000000',
+      sedeLegale: 'Via Demo 1, 52100 Arezzo (AR)',
+      uisp: 'L000000',
+      rasd: '00000000',
+      safeguardingName: 'Responsabile Demo',
+      safeguardingEmail: 'safeguarding.demo@example.org'
+    });
+  } else if (action === 'PWA_GET_INTERNACIONAL') {
+    res = okResponse(action, reqId, scopeDemoInternacional(db.internacional));
+  } else if (action === 'PWA_INT_ADD_ARG_MOVEMENT') {
+    const intl = db.internacional;
+    const sessProfile = getSession()?.profile;
+    const canSeePablo = sessProfile?.features?.internacionalFullArg !== false;
+    const rawBen = String(payload?.beneficiario || '').toLowerCase();
+    if (!canSeePablo && (rawBen === 'pablo' || /pablo|ital/i.test(rawBen))) {
+      return errResponse(action, reqId, 'FORBIDDEN', 'Solo puede registrar movimientos sobre su propio saldo ARS.');
+    }
+    const isTomas = !canSeePablo || rawBen === 'tomas';
+    const aFavor = Math.max(0, Number(payload?.montoAFavor || 0));
+    const pagado = Math.max(0, Number(payload?.montoPagado || 0));
+    const nextRow = (intl.movimientosArg.reduce((mx, m) => Math.max(mx, Number(m.row || 0)), 5)) + 1;
+    const mov = {
+      row: nextRow,
+      fecha: String(payload?.fecha || '').trim() || nowFormattedIt().split(' ')[0],
+      beneficiario: isTomas ? 'Sabonim Tomás Martini (España)' : 'Sabonim Pablo (Italia)',
+      concepto: String(payload?.concepto || 'Movimiento ARS').trim(),
+      aFavor,
+      pagado,
+      saldo: aFavor - pagado,
+      estado: String(payload?.estado || (pagado > 0 && aFavor === 0 ? 'Cobrado' : 'Pendiente')),
+      notas: String(payload?.notas || '').trim()
+    };
+    intl.movimientosArg.unshift(mov);
+    const target = isTomas ? intl.saldoTomas : intl.saldoPablo;
+    target.devengado += aFavor;
+    target.pagado += pagado;
+    target.pendiente = target.devengado - target.pagado;
+    intl.updatedAt = nowFormattedIt();
+    res = okResponse(action, reqId, {
+      message: 'Movimiento ARS registrado en demo.',
+      row: nextRow,
+      saldoPendiente: target.pendiente,
+      internacional: scopeDemoInternacional(intl)
+    });
+  } else if (action === 'PWA_INT_ADD_PEDIDO_EU') {
+    const intl = db.internacional;
+    const total = Math.max(0, Number(payload?.total || 0));
+    const pagado = Math.max(0, Number(payload?.pagado || 0));
+    const saldo = Math.round((total - pagado) * 100) / 100;
+    const proveedor = String(payload?.proveedor || 'Proveedor Europeo').trim();
+    const rawResp = String(payload?.responsable || '').toLowerCase();
+    const responsableLabel =
+      rawResp === 'tomas'
+        ? 'Sabonim Tomás Martini'
+        : rawResp === 'emanuel'
+          ? 'Sabomnim Emanuel Fernández'
+          : 'Sabonim Pablo Gil';
+    const nextRow = (intl.pedidosEuropa.reduce((mx, p) => Math.max(mx, Number(p.row || 0)), 6)) + 1;
+    const pedido = {
+      row: nextRow,
+      fecha: String(payload?.fecha || '').trim() || nowFormattedIt().split(' ')[0],
+      responsable: responsableLabel,
+      proveedor,
+      categoria: String(payload?.categoria || 'Otros').trim(),
+      detalle: String(payload?.detalle || '').trim(),
+      estado: String(payload?.estado || 'Pedido').trim(),
+      total,
+      pagado,
+      saldo,
+      notas: String(payload?.notas || '').trim()
+    };
+    intl.pedidosEuropa.unshift(pedido);
+    const bucket = /emanuel/i.test(proveedor)
+      ? intl.eurEmanuel
+      : /cruce/i.test(proveedor)
+        ? intl.eurCruces
+        : intl.eurProveedor;
+    bucket.total = Math.round((bucket.total + total) * 100) / 100;
+    bucket.pagado = Math.round((bucket.pagado + pagado) * 100) / 100;
+    bucket.saldo = Math.round((bucket.total - bucket.pagado) * 100) / 100;
+    intl.updatedAt = nowFormattedIt();
+    res = okResponse(action, reqId, {
+      message: 'Pedido EUR registrado en demo.',
+      row: nextRow,
+      internacional: scopeDemoInternacional(intl)
+    });
+  } else if (action === 'PWA_INT_UPDATE_STOCK_EU') {
+    const intl = db.internacional;
+    const rowNum = Number(payload?.row || 0);
+    const existing = rowNum > 0 ? intl.stockLibre.find((s) => Number(s.row) === rowNum) : null;
+    if (existing) {
+      if (payload?.setAbsolute !== null && payload?.setAbsolute !== undefined) {
+        existing.cantidad = Math.max(0, Number(payload.setAbsolute || 0));
+      } else {
+        existing.cantidad = Math.max(0, Number(existing.cantidad || 0) + Number(payload?.delta || 0));
+      }
+      if (payload?.notas !== undefined && String(payload.notas).trim()) {
+        existing.notas = String(payload.notas).trim();
+      }
+    } else {
+      const nextRow = (intl.stockLibre.reduce((mx, s) => Math.max(mx, Number(s.row || 0)), 2)) + 1;
+      const qty =
+        payload?.setAbsolute !== null && payload?.setAbsolute !== undefined
+          ? Math.max(0, Number(payload.setAbsolute || 0))
+          : Math.max(0, Number(payload?.delta || 0));
+      intl.stockLibre.unshift({
+        row: nextRow,
+        pais: String(payload?.pais || 'Italia - Arezzo'),
+        categoria: String(payload?.categoria || 'Dobok'),
+        item: String(payload?.item || 'Nuevo ítem'),
+        talle: String(payload?.talle || ''),
+        cantidad: qty,
+        origen: String(payload?.origen || ''),
+        notas: String(payload?.notas || '')
+      });
+    }
+    intl.updatedAt = nowFormattedIt();
+    res = okResponse(action, reqId, {
+      message: 'Stock libre Europa actualizado en demo.',
+      internacional: scopeDemoInternacional(intl)
+    });
+  } else if (action === 'PWA_BILLING_CREATE_CHECKOUT' || action === 'PWA_BILLING_CREATE_PORTAL') {
+    // Modo Demo: simula la pasarela volviendo directo a la App como si Stripe hubiera confirmado.
+    let base = './';
+    try {
+      const u = new URL(String(payload?.returnUrl || ''));
+      base = `${u.origin}${u.pathname}`;
+    } catch (_) {}
+    const query =
+      action === 'PWA_BILLING_CREATE_CHECKOUT'
+        ? `billing=success&session_id=cs_demo_${Date.now().toString(36)}`
+        : 'billing=portal_return';
+    res = okResponse(action, reqId, { url: `${base}?${query}`, trialDays: action === 'PWA_BILLING_CREATE_CHECKOUT' ? 30 : undefined, demo: true });
+  } else if (action === 'PWA_BILLING_SYNC_SESSION' || action === 'PWA_GET_PROFILE') {
+    const sess = getSession();
+    const baseProfile = sess && sess.profile && typeof sess.profile === 'object' ? sess.profile : null;
+    const paidUntil = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    const demoSub = {
+      status: 'active',
+      label: 'Mes gratis activo',
+      source: 'stripe',
+      billingExempt: false,
+      planCode: 'red_chs_1117',
+      paidUntil,
+      daysLeft: 30,
+      isGrace: false,
+      isWriteBlocked: false,
+      priceEur: 11.17,
+      priceLabel: '11,17 €/mes',
+      trialEligible: false,
+      hasStripeCustomer: true,
+      hasStripeSubscription: true,
+      stripeStatus: 'trialing',
+      cancelAtPeriodEnd: false,
+      stripeEnabled: true
+    };
+    const profile = baseProfile
+      ? { ...baseProfile, subscription: action === 'PWA_BILLING_SYNC_SESSION' ? { ...(baseProfile.subscription || {}), ...demoSub } : baseProfile.subscription }
+      : null;
+    res = okResponse(action, reqId, { profile, ...(action === 'PWA_BILLING_SYNC_SESSION' ? { subscription: demoSub } : {}) });
+  } else if (action === 'PWA_GET_PAYMENT_PLANS') {
+    if (!db.paymentPlans) {
+      db.paymentPlans = {
+        enabledPacks: true,
+        enabledAbonos: true,
+        enabledFamilyDiscount: true,
+        enabledMatricula: true,
+        matriculaTitle: 'Matrícula / Inscripción anual',
+        matriculaAmount: 30,
+        matriculaNote: 'Incluida en todos los Packs Iniciales · Renovación anual',
+        dobokPrice: 58,
+        paymentMethodsText: 'Efectivo en el Dojang · Transferencia / Bizum',
+        footerNote: '',
+        packs: [
+          { codigo: 'PACK_BASE', active: true, nombre: 'Pack Base', badge: '', featured: false, promo: false, meses: 1, incluyeDobok: false, precioInd: 88, precioFam2: 83, precioFam3: 78, descripcion: '1° mes de clases + Matrícula / Inscripción anual (sin Dobok).' },
+          { codigo: 'PACK_INTERMEDIO', active: true, nombre: 'Pack Intermedio (con Dobok)', badge: '⭐ Más elegido · 1° Mes al 50%', featured: true, promo: false, meses: 1, incluyeDobok: true, precioInd: 113, precioFam2: 103, precioFam3: 93, descripcion: 'Dobok Oficial ITFU + Cinturón + 1° mes al 50% + Matrícula / Inscripción anual.' },
+          { codigo: 'PACK_TRIMESTRAL', active: true, nombre: 'Pack Trimestral (con Dobok)', badge: '🔥 1° Mes GRATIS', featured: false, promo: true, meses: 3, incluyeDobok: true, precioInd: 197, precioFam2: 182, precioFam3: 167, descripcion: '3 meses de clases (1° mes gratis) + Dobok Oficial ITFU + Cinturón + Matrícula / Inscripción anual.' }
+        ],
+        abonos: [
+          { codigo: 'MENSUAL', active: true, nombre: 'Mensual', subtitulo: '1 mes', badge: '', featured: false, meses: 1, precioInd: 50, precioFam2: 45, precioFam3: 40 },
+          { codigo: 'TRIMESTRAL', active: true, nombre: 'Trimestral', subtitulo: '3 meses', badge: '⭐ Más elegido', featured: true, meses: 3, precioInd: 135, precioFam2: 120, precioFam3: 105 },
+          { codigo: 'SEMESTRAL', active: true, nombre: 'Semestral', subtitulo: '6 meses', badge: '', featured: false, meses: 6, precioInd: 240, precioFam2: 210, precioFam3: 180 }
+        ]
+      };
+    }
+    res = okResponse(action, reqId, {
+      plans: db.paymentPlans,
+      planesActivos: db.planesActivos,
+      currency: 'EUR',
+      currencySymbol: '€',
+      publicSlug: 'demo'
+    });
+  } else if (action === 'PWA_SAVE_PAYMENT_PLANS') {
+    const incoming = payload?.plans && typeof payload.plans === 'object' ? payload.plans : payload;
+    db.paymentPlans = incoming;
+    const nextPlanes = [];
+    if (incoming?.enabledAbonos !== false) {
+      for (const a of incoming?.abonos || []) {
+        if (!a?.active) continue;
+        nextPlanes.push({
+          codigo: a.codigo,
+          nombre: a.nombre,
+          nombreIt: a.nombre,
+          tipo: 'Abono',
+          meses: Number(a.meses || 1),
+          precioInd: Number(a.precioInd || 0),
+          precioFam2: Number(a.precioFam2 || a.precioInd || 0),
+          precioFam3: Number(a.precioFam3 || a.precioFam2 || a.precioInd || 0),
+          incluyeDobok: false
+        });
+      }
+    }
+    if (incoming?.enabledPacks) {
+      for (const p of incoming?.packs || []) {
+        if (!p?.active) continue;
+        nextPlanes.push({
+          codigo: p.codigo,
+          nombre: p.nombre,
+          nombreIt: p.nombre,
+          tipo: 'Pack Inicial',
+          meses: Number(p.meses || 1),
+          precioInd: Number(p.precioInd || 0),
+          precioFam2: Number(p.precioFam2 || p.precioInd || 0),
+          precioFam3: Number(p.precioFam3 || p.precioFam2 || p.precioInd || 0),
+          incluyeDobok: Boolean(p.incluyeDobok),
+          parteDobok: Boolean(p.incluyeDobok) ? Number(incoming?.dobokPrice || 58) : 0
+        });
+      }
+    }
+    if (nextPlanes.length) db.planesActivos = nextPlanes;
+    res = okResponse(action, reqId, {
+      plans: db.paymentPlans,
+      planesActivos: db.planesActivos,
+      cuotaDefault: Number((incoming?.abonos || []).find((a) => a.codigo === 'MENSUAL')?.precioInd || 50)
     });
   } else {
     return errResponse(action, reqId, 'UNKNOWN_ACTION', `Acción no soportada: ${action}`);

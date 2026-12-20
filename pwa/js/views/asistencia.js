@@ -1,8 +1,8 @@
 import { callApi } from '../api.js';
 import { formatMonthLabel, tr } from '../i18n.js';
 import { isFeatureEnabled } from '../profile.js';
-import { executeOrQueue } from '../offlineQueue.js';
-import { getModuleCache, setModuleCache } from '../storage.js';
+import { enqueueAndSync, hasPendingForModule, subscribeSyncComplete, withSubmitLock } from '../offlineQueue.js';
+import { getModuleCache, isModuleCacheFresh, setModuleCache } from '../storage.js';
 import { playTap, playToggle, playSuccess, playError } from '../sound.js';
 import { renderBeltBadge } from '../belts.js';
 import { openWhatsAppModal, resolveStudentPhone } from '../whatsapp.js';
@@ -472,46 +472,37 @@ export async function renderAsistenciaView(container, ctx) {
             if (!rowObj.cells) rowObj.cells = {};
             if (nextVal) rowObj.cells[dateStr] = nextVal;
             else delete rowObj.cells[dateStr];
+
+            const vals = Object.values(rowObj.cells);
+            const present = vals.filter((v) => v === 'SÍ').length;
+            const absent = vals.filter((v) => v === 'NO').length;
+            const total = present + absent;
+            const pct = total > 0 ? Math.round((present / total) * 100) : 0;
+            rowObj.present = present;
+            rowObj.absent = absent;
+            rowObj.total = total;
+            rowObj.pct = pct;
+            const cEl = container.querySelector(`[data-row-count="${CSS.escape(sid)}"]`);
+            const pEl = container.querySelector(`[data-row-pct="${CSS.escape(sid)}"]`);
+            if (cEl) cEl.textContent = `${present}/${total}`;
+            if (pEl) pEl.textContent = `${pct}%`;
           }
 
-          try {
-            const res = await executeOrQueue(
-              'PWA_TOGGLE_ATTENDANCE_CELL',
-              {
-                dateStr,
-                groupId: state.selectedGroupId,
-                studentId: sid,
-                studentName: sname,
-                status: nextVal
-              },
-              `Asistencia ${dateStr}`
-            );
-            if (!isAlive()) return;
-            if (res.queued) {
-              ctx.toast('Sin señal: cambio en cola offline.', 'warn');
-            } else {
-              const st = res.response?.data?.rowStats;
-              if (st && rowObj) {
-                rowObj.present = st.present;
-                rowObj.absent = st.absent;
-                rowObj.total = st.total;
-                rowObj.pct = st.pct;
-                rowObj.streak = st.streak;
-                const cEl = container.querySelector(`[data-row-count="${CSS.escape(sid)}"]`);
-                const pEl = container.querySelector(`[data-row-pct="${CSS.escape(sid)}"]`);
-                if (cEl) cEl.textContent = `${st.present}/${st.total}`;
-                if (pEl) pEl.textContent = `${st.pct}%`;
-              }
+          enqueueAndSync(
+            'PWA_TOGGLE_ATTENDANCE_CELL',
+            {
+              dateStr,
+              groupId: state.selectedGroupId,
+              studentId: sid,
+              studentName: sname,
+              status: nextVal
+            },
+            `Asistencia ${sname} (${formatShortDate(dateStr)})`,
+            {
+              module: 'attendance',
+              coalesceKey: `att_cell:${dateStr}:${state.selectedGroupId}:${sid}`
             }
-          } catch (err) {
-            applyBtnVisual(prevVal);
-            if (rowObj) {
-              if (prevVal) rowObj.cells[dateStr] = prevVal;
-              else delete rowObj.cells[dateStr];
-            }
-            playError();
-            ctx.toast(err.message || 'No se pudo guardar el cambio.', 'err');
-          }
+          );
         });
       });
       return;
@@ -634,24 +625,27 @@ export async function renderAsistenciaView(container, ctx) {
       </form>
     `;
     ctx.openModal('Nueva Sede o Turno', html, (modalEl) => {
-      modalEl.querySelector('#att-group-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#att-group-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        try {
-          const res = await callApi('PWA_UPSERT_GROUP', {
-            sede: modalEl.querySelector('#grp-sede').value.trim(),
-            label: modalEl.querySelector('#grp-label').value.trim(),
-            scheduleTime: modalEl.querySelector('#grp-time').value.trim(),
-            days: [1, 3]
-          });
-          playSuccess();
-          ctx.closeModal();
-          state.selectedGroupId = res?.data?.id || state.selectedGroupId;
-          ctx.toast('Turno creado.', 'ok');
-          await loadRemote(true);
-        } catch (err) {
-          playError();
-          ctx.toast(err.message || 'No se pudo crear el turno.', 'err');
-        }
+        await withSubmitLock(formEl, async () => {
+          try {
+            const res = await callApi('PWA_UPSERT_GROUP', {
+              sede: modalEl.querySelector('#grp-sede').value.trim(),
+              label: modalEl.querySelector('#grp-label').value.trim(),
+              scheduleTime: modalEl.querySelector('#grp-time').value.trim(),
+              days: [1, 3]
+            });
+            playSuccess();
+            ctx.closeModal();
+            state.selectedGroupId = res?.data?.id || state.selectedGroupId;
+            ctx.toast('Turno creado.', 'ok');
+            await loadRemote(true, true);
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo crear el turno.', 'err');
+          }
+        });
       });
     });
   }
@@ -721,30 +715,25 @@ export async function renderAsistenciaView(container, ctx) {
   }
 
   async function saveAttendance() {
-    const roster = state.data?.rosterByGroup?.[state.selectedGroupId] || [];
-    const records = [
-      ...roster.map((s) => ({
-        id: s.id,
-        name: s.name,
-        status: state.statuses[s.id] || 'SÍ',
-        note: state.classNote || ''
-      })),
-      ...state.trials.map((t) => ({
-        id: 'PRUEBA',
-        name: t.name,
-        status: 'PRUEBA',
-        note: t.note || state.classNote || ''
-      }))
-    ];
-
     const btn = container.querySelector('#att-save-btn');
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = tr('Guardando...', 'Salvataggio...');
-    }
+    await withSubmitLock(btn, async () => {
+      const roster = state.data?.rosterByGroup?.[state.selectedGroupId] || [];
+      const records = [
+        ...roster.map((s) => ({
+          id: s.id,
+          name: s.name,
+          status: state.statuses[s.id] || 'SÍ',
+          note: state.classNote || ''
+        })),
+        ...state.trials.map((t) => ({
+          id: 'PRUEBA',
+          name: t.name,
+          status: 'PRUEBA',
+          note: t.note || state.classNote || ''
+        }))
+      ];
 
-    try {
-      const result = await executeOrQueue(
+      enqueueAndSync(
         'PWA_SAVE_ATTENDANCE',
         {
           dateStr: state.selectedDate,
@@ -752,34 +741,38 @@ export async function renderAsistenciaView(container, ctx) {
           records,
           classNote: state.classNote
         },
-        `Asistencia ${state.selectedDate}`
+        `Asistencia ${formatShortDate(state.selectedDate)} (${records.length})`,
+        {
+          module: 'attendance',
+          coalesceKey: `att_save:${state.selectedDate}:${state.selectedGroupId}`
+        }
       );
 
-      if (result.queued) {
-        hasLocalEdits = false;
-        playSuccess();
-        ctx.toast(tr('Sin señal: asistencia guardada en cola offline.', 'Offline: presenze salvate in coda.'), 'warn');
-      } else {
-        hasLocalEdits = false;
-        playSuccess();
-        ctx.toast(
-          tr(
-            `Asistencia guardada (${result.response.data.savedCount} registros).`,
-            `Presenze salvate (${result.response.data.savedCount} record).`
-          ),
-          'ok'
-        );
-        await loadRemote(true);
+      if (state.data) {
+        state.data = {
+          ...state.data,
+          dateStr: state.selectedDate,
+          groupId: state.selectedGroupId,
+          sessionRecords: records.map((r) => ({
+            ...r,
+            dateStr: state.selectedDate,
+            groupId: state.selectedGroupId
+          }))
+        };
+        setModuleCache('attendance', state.data);
       }
-    } catch (err) {
-      playError();
-      ctx.toast(err.message || tr('No se pudo guardar asistencia', 'Impossibile salvare le presenze'), 'err');
-    } finally {
-      if (btn && isAlive()) {
-        btn.disabled = false;
-        render();
-      }
-    }
+
+      hasLocalEdits = false;
+      playSuccess();
+      ctx.toast(
+        tr(
+          `Asistencia guardada (${records.length} registros · subiendo en segundo plano).`,
+          `Presenze salvate (${records.length} record · invio in corso).`
+        ),
+        'ok'
+      );
+      render();
+    });
   }
 
   async function loadMonthRemote() {
@@ -809,8 +802,12 @@ export async function renderAsistenciaView(container, ctx) {
     }
   }
 
-  async function loadRemote(keepChoice = false) {
+  async function loadRemote(keepChoice = false, force = false) {
     if (!isAlive()) return;
+    if (!keepChoice && !force && state.data && isModuleCacheFresh('attendance', 30000) && !hasPendingForModule('attendance')) {
+      ctx.setSubtitle(tr('Actualizado recientemente', 'Aggiornato di recente'));
+      return;
+    }
     try {
       const payload = keepChoice
         ? { dateStr: state.selectedDate, groupId: state.selectedGroupId }
@@ -838,16 +835,26 @@ export async function renderAsistenciaView(container, ctx) {
     }
   }
 
+  const unsubSync = subscribeSyncComplete((info) => {
+    if (!isAlive() || !info.modules.includes('attendance')) return;
+    if (state.subTab === 'month') {
+      loadMonthRemote();
+    } else {
+      loadRemote(true, true);
+    }
+  });
+
   if (state.data) {
     hydrateSelection(state.data, false);
   }
   render();
-  await loadRemote(false);
+  await loadRemote(false, false);
 
   return {
-    refresh: () => (state.subTab === 'month' ? loadMonthRemote() : loadRemote(true)),
+    refresh: () => (state.subTab === 'month' ? loadMonthRemote() : loadRemote(true, true)),
     destroy: () => {
       destroyed = true;
+      unsubSync();
     }
   };
 }

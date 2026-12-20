@@ -1,12 +1,13 @@
 import { callApi, isOfflineEffective } from '../api.js';
 import { tr } from '../i18n.js';
 import { formatMoney, getCurrencySymbol, getProfile, isFeatureEnabled } from '../profile.js';
-import { executeOrQueue } from '../offlineQueue.js';
+import { enqueueAndSync, executeOrQueue, subscribeSyncComplete, withSubmitLock } from '../offlineQueue.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap, playToggle, playCash, playSuccess, playError } from '../sound.js';
 import { renderBeltBadge } from '../belts.js';
 import { LIBRETA_ITFU_OPTIONS, PASSAPORTO_OPTIONS } from '../mockData.js';
 import { buildPublicWebAppUrl, waHref } from '../whatsapp.js';
+import { openExamSummaryModal } from '../examExport.js';
 
 function esc(v) {
   return String(v ?? '')
@@ -262,7 +263,7 @@ export async function renderExamenView(container, ctx) {
       </div>
 
       ${
-        miPart || visibleTariffs.length
+        getProfile().currency !== 'EUR' && (miPart || visibleTariffs.length)
           ? `<div class="card">
               <div class="card-header" style="margin-bottom:8px;">
                 <div>
@@ -357,7 +358,8 @@ export async function renderExamenView(container, ctx) {
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span class="badge badge-blue">${tot.pendientesPago || 0} ${tr('sin pagar', 'da pagare')}</span>
             <button type="button" id="ex-print-mesa" class="btn btn-outline btn-sm">🖨️ ${tr('Planilla Mesa', 'Lista Tavolo')}</button>
-            <button type="button" id="ex-add-cand" class="btn btn-primary btn-sm">+ ${tr('Candidato', 'Candidato')}</button>
+            <button type="button" id="ex-export-btn" class="btn btn-primary btn-sm">📊 ${tr('Resumen Imagen/PDF', 'Riepilogo Immagine/PDF')}</button>
+            <button type="button" id="ex-add-cand" class="btn btn-outline btn-sm">+ ${tr('Candidato', 'Candidato')}</button>
           </div>
         </div>
         ${
@@ -511,6 +513,11 @@ export async function renderExamenView(container, ctx) {
       openPrintableMesa();
     });
 
+    container.querySelector('#ex-export-btn')?.addEventListener('click', () => {
+      playTap();
+      openExamSummaryModal(data, ctx);
+    });
+
     container.querySelectorAll('[data-ex-domanda]').forEach((btn) => {
       btn.addEventListener('click', () => {
         playTap();
@@ -532,47 +539,51 @@ export async function renderExamenView(container, ctx) {
 
     container.querySelectorAll('[data-del-gasto]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const row = Number(btn.getAttribute('data-del-gasto'));
-        try {
-          const res = await executeOrQueue('PWA_EXAM_SAVE_EXPENSE', { mode: 'DELETE', row }, 'Borrar gasto examen');
-          playToggle(false);
-          if (res.queued) ctx.toast('Sin señal: eliminación en cola offline.', 'warn');
-          else {
-            ctx.toast('Gasto eliminado.', 'ok');
-            await loadRemote();
+        await withSubmitLock(btn, async () => {
+          const row = Number(btn.getAttribute('data-del-gasto'));
+          try {
+            const res = await executeOrQueue('PWA_EXAM_SAVE_EXPENSE', { mode: 'DELETE', row }, 'Borrar gasto examen', { module: 'examen' });
+            playToggle(false);
+            if (res.queued) ctx.toast('Sin señal: eliminación en cola offline.', 'warn');
+            else {
+              ctx.toast('Gasto eliminado.', 'ok');
+              await loadRemote();
+            }
+          } catch (err) {
+            playError();
+            ctx.toast(err.message, 'err');
           }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+        });
       });
     });
 
     container.querySelectorAll('[data-ex-toggle]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const idAlumno = btn.getAttribute('data-id');
-        const field = btn.getAttribute('data-ex-toggle');
-        const nextVal = btn.getAttribute('data-val');
-        const fechaExamen = data?.evento?.fecha || '';
+        await withSubmitLock(btn, async () => {
+          const idAlumno = btn.getAttribute('data-id');
+          const field = btn.getAttribute('data-ex-toggle');
+          const nextVal = btn.getAttribute('data-val');
+          const fechaExamen = data?.evento?.fecha || '';
 
-        try {
-          const res = await executeOrQueue(
+          const cand = (data?.candidatos || []).find((c) => c.idAlumno === idAlumno);
+          if (cand) {
+            cand[field] = nextVal;
+            setModuleCache('examen', data);
+          }
+
+          enqueueAndSync(
             'PWA_EXAM_UPDATE_CANDIDATE',
             { idAlumno, fechaExamen, fields: { [field]: nextVal } },
-            `Examen ${idAlumno}`
+            `Examen ${cand?.alumno || idAlumno} (${field})`,
+            { module: 'examen', coalesceKey: `exam_cand:${idAlumno}:${field}` }
           );
+
           if (field === 'pagado' && nextVal === 'SÍ') playCash();
           else playToggle(nextVal === 'SÍ');
 
-          if (res.queued) ctx.toast('Sin señal: cambio en cola offline.', 'warn');
-          else {
-            ctx.toast(`Actualizado ${field} (${nextVal}).`, 'ok');
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+          ctx.toast(tr(`Actualizado ${field} (${nextVal}).`, `Aggiornato ${field} (${nextVal}).`), 'ok');
+          render();
+        });
       });
     });
 
@@ -584,22 +595,21 @@ export async function renderExamenView(container, ctx) {
         const fechaExamen = data?.evento?.fecha || '';
         if (!nextVal) return;
 
-        try {
-          const res = await executeOrQueue(
-            'PWA_EXAM_UPDATE_CANDIDATE',
-            { idAlumno, fechaExamen, fields: { [field]: nextVal } },
-            `Examen ${idAlumno}`
-          );
-          playToggle(true);
-          if (res.queued) ctx.toast('Sin señal: cambio en cola offline.', 'warn');
-          else {
-            ctx.toast(`Actualizado: ${nextVal}.`, 'ok');
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
+        const cand = (data?.candidatos || []).find((c) => c.idAlumno === idAlumno);
+        if (cand) {
+          cand[field] = nextVal;
+          setModuleCache('examen', data);
         }
+
+        enqueueAndSync(
+          'PWA_EXAM_UPDATE_CANDIDATE',
+          { idAlumno, fechaExamen, fields: { [field]: nextVal } },
+          `Examen ${cand?.alumno || idAlumno} (${nextVal})`,
+          { module: 'examen', coalesceKey: `exam_cand:${idAlumno}:${field}` }
+        );
+        playToggle(true);
+        ctx.toast(`${tr('Actualizado:', 'Aggiornato:')} ${nextVal}.`, 'ok');
+        render();
       });
     });
 
@@ -623,24 +633,21 @@ export async function renderExamenView(container, ctx) {
         ctx.openModal(tr('Resultado de Examen', 'Esito Esame'), html, (modalEl) => {
           modalEl.querySelectorAll('[data-res]').forEach((rBtn) => {
             rBtn.addEventListener('click', async () => {
-              const aprobado = rBtn.getAttribute('data-res');
-              try {
-                const res = await executeOrQueue(
+              await withSubmitLock(rBtn, async () => {
+                const aprobado = rBtn.getAttribute('data-res');
+                cand.aprobado = aprobado;
+                setModuleCache('examen', data);
+                enqueueAndSync(
                   'PWA_EXAM_UPDATE_CANDIDATE',
                   { idAlumno, fechaExamen, fields: { aprobado } },
-                  `Resultado ${idAlumno}`
+                  `Resultado ${cand.alumno}: ${aprobado}`,
+                  { module: 'examen', coalesceKey: `exam_cand:${idAlumno}:aprobado` }
                 );
                 ctx.closeModal();
                 playSuccess();
-                if (res.queued) ctx.toast('Sin señal: resultado en cola.', 'warn');
-                else {
-                  ctx.toast(`Resultado: ${aprobado}.`, 'ok');
-                  await loadRemote();
-                }
-              } catch (err) {
-                playError();
-                ctx.toast(err.message, 'err');
-              }
+                ctx.toast(`${tr('Resultado:', 'Esito:')} ${aprobado}.`, 'ok');
+                render();
+              });
             });
           });
         });
@@ -728,38 +735,41 @@ export async function renderExamenView(container, ctx) {
     `;
 
     ctx.openModal(tr('Configuración del Examen', 'Configurazione Esame'), html, (modalEl) => {
-      modalEl.querySelector('#ex-cfg-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#ex-cfg-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const payload = {
-          fecha: modalEl.querySelector('#ex-cfg-fecha').value.trim(),
-          estado: modalEl.querySelector('#ex-cfg-estado').value,
-          ...(modalEl.querySelector('#ex-cfg-tipo') ? { tipo: modalEl.querySelector('#ex-cfg-tipo').value } : {}),
-          evento: modalEl.querySelector('#ex-cfg-evento').value.trim(),
-          sede: modalEl.querySelector('#ex-cfg-sede').value.trim(),
-          tarifaExamen: Number(modalEl.querySelector('#ex-cfg-tarifa').value || 0),
-          tarifaPassaporto: Number(modalEl.querySelector('#ex-cfg-pass')?.value || 0),
-          gruppiOrari: modalEl.querySelector('#ex-cfg-grupos').value.trim(),
-          scadenzaIscrizioni: modalEl.querySelector('#ex-cfg-scadenza')?.value.trim() || '',
-          notePubbliche: modalEl.querySelector('#ex-cfg-notas').value.trim()
-        };
-        try {
-          const res = await executeOrQueue('PWA_EXAM_UPDATE_CONFIG', payload, 'Config. Examen');
-          ctx.closeModal();
-          playSuccess();
-          if (res.queued) ctx.toast('Sin señal: configuración en cola offline.', 'warn');
-          else {
-            ctx.toast('Configuración del examen guardada.', 'ok');
-            await loadRemote();
+        await withSubmitLock(formEl, async () => {
+          const payload = {
+            fecha: modalEl.querySelector('#ex-cfg-fecha').value.trim(),
+            estado: modalEl.querySelector('#ex-cfg-estado').value,
+            ...(modalEl.querySelector('#ex-cfg-tipo') ? { tipo: modalEl.querySelector('#ex-cfg-tipo').value } : {}),
+            evento: modalEl.querySelector('#ex-cfg-evento').value.trim(),
+            sede: modalEl.querySelector('#ex-cfg-sede').value.trim(),
+            tarifaExamen: Number(modalEl.querySelector('#ex-cfg-tarifa').value || 0),
+            tarifaPassaporto: Number(modalEl.querySelector('#ex-cfg-pass')?.value || 0),
+            gruppiOrari: modalEl.querySelector('#ex-cfg-grupos').value.trim(),
+            scadenzaIscrizioni: modalEl.querySelector('#ex-cfg-scadenza')?.value.trim() || '',
+            notePubbliche: modalEl.querySelector('#ex-cfg-notas').value.trim()
+          };
+          try {
+            const res = await executeOrQueue('PWA_EXAM_UPDATE_CONFIG', payload, 'Config. Examen', { module: 'examen' });
+            ctx.closeModal();
+            playSuccess();
+            if (res.queued) ctx.toast('Sin señal: configuración en cola offline.', 'warn');
+            else {
+              ctx.toast('Configuración del examen guardada.', 'ok');
+              await loadRemote();
+            }
+          } catch (err) {
+            playError();
+            ctx.toast(
+              err.errorCode === 'UNKNOWN_ACTION'
+                ? 'Configurar examen requiere gas_bot v8.16.'
+                : err.message,
+              'err'
+            );
           }
-        } catch (err) {
-          playError();
-          ctx.toast(
-            err.errorCode === 'UNKNOWN_ACTION'
-              ? 'Configurar examen requiere gas_bot v8.16.'
-              : err.message,
-            'err'
-          );
-        }
+        });
       });
     });
   }
@@ -915,36 +925,39 @@ export async function renderExamenView(container, ctx) {
     `;
 
     ctx.openModal(tr('Sumar Candidato al Examen', 'Aggiungi Candidato all\'Esame'), html, (modalEl) => {
-      modalEl.querySelector('#ex-cand-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#ex-cand-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const idAlumno = modalEl.querySelector('#ex-c-id').value;
-        const grupo = modalEl.querySelector('#ex-c-grupo').value.trim();
-        const passaporto = modalEl.querySelector('#ex-c-pass')?.value || 'NO';
-        const gradoAspira = modalEl.querySelector('#ex-c-grado').value.trim();
+        await withSubmitLock(formEl, async () => {
+          const idAlumno = modalEl.querySelector('#ex-c-id').value;
+          const grupo = modalEl.querySelector('#ex-c-grupo').value.trim();
+          const passaporto = modalEl.querySelector('#ex-c-pass')?.value || 'NO';
+          const gradoAspira = modalEl.querySelector('#ex-c-grado').value.trim();
 
-        const payload = { idAlumno, studentId: idAlumno };
-        if (isAsd && passaporto !== 'AUTO') payload.passaporto = passaporto;
-        if (grupo) payload.grupo = grupo;
-        if (gradoAspira) payload.gradoAspira = gradoAspira;
+          const payload = { idAlumno, studentId: idAlumno };
+          if (isAsd && passaporto !== 'AUTO') payload.passaporto = passaporto;
+          if (grupo) payload.grupo = grupo;
+          if (gradoAspira) payload.gradoAspira = gradoAspira;
 
-        try {
-          const res = await executeOrQueue('PWA_EXAM_ADD_CANDIDATE', payload, `Candidato ${idAlumno}`);
-          ctx.closeModal();
-          playSuccess();
-          if (res.queued) ctx.toast('Sin señal: candidato en cola offline.', 'warn');
-          else {
-            ctx.toast('Candidato sumado al examen.', 'ok');
-            await loadRemote();
+          try {
+            const res = await executeOrQueue('PWA_EXAM_ADD_CANDIDATE', payload, `Candidato ${idAlumno}`, { module: 'examen' });
+            ctx.closeModal();
+            playSuccess();
+            if (res.queued) ctx.toast('Sin señal: candidato en cola offline.', 'warn');
+            else {
+              ctx.toast('Candidato sumado al examen.', 'ok');
+              await loadRemote();
+            }
+          } catch (err) {
+            playError();
+            ctx.toast(
+              err.errorCode === 'UNKNOWN_ACTION'
+                ? 'Alta de candidatos requiere gas_bot v8.14.'
+                : err.message,
+              'err'
+            );
           }
-        } catch (err) {
-          playError();
-          ctx.toast(
-            err.errorCode === 'UNKNOWN_ACTION'
-              ? 'Alta de candidatos requiere gas_bot v8.14.'
-              : err.message,
-            'err'
-          );
-        }
+        });
       });
     });
   }
@@ -975,29 +988,33 @@ export async function renderExamenView(container, ctx) {
       </form>
     `;
     ctx.openModal(tr('Agregar Gasto de Examen', 'Aggiungi Spesa Esame'), html, (modalEl) => {
-      modalEl.querySelector('#ex-gasto-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#ex-gasto-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const concepto = modalEl.querySelector('#ex-g-concepto').value.trim();
-        const categoria = modalEl.querySelector('#ex-g-cat').value.trim();
-        const costo = Number(modalEl.querySelector('#ex-g-costo').value);
-        const notas = modalEl.querySelector('#ex-g-notas').value.trim();
-        try {
-          const res = await executeOrQueue(
-            'PWA_EXAM_SAVE_EXPENSE',
-            { mode: 'ADD', concepto, categoria, costo, notas },
-            `Gasto examen ${costo}${cur}`
-          );
-          ctx.closeModal();
-          playSuccess();
-          if (res.queued) ctx.toast(tr('Sin señal: gasto en cola offline.', 'Offline: spesa in coda.'), 'warn');
-          else {
-            ctx.toast(tr('Gasto agregado.', 'Spesa aggiunta.'), 'ok');
-            await loadRemote();
+        await withSubmitLock(formEl, async () => {
+          const concepto = modalEl.querySelector('#ex-g-concepto').value.trim();
+          const categoria = modalEl.querySelector('#ex-g-cat').value.trim();
+          const costo = Number(modalEl.querySelector('#ex-g-costo').value);
+          const notas = modalEl.querySelector('#ex-g-notas').value.trim();
+          try {
+            const res = await executeOrQueue(
+              'PWA_EXAM_SAVE_EXPENSE',
+              { mode: 'ADD', concepto, categoria, costo, notas },
+              `Gasto examen ${costo}${cur}`,
+              { module: 'examen' }
+            );
+            ctx.closeModal();
+            playSuccess();
+            if (res.queued) ctx.toast(tr('Sin señal: gasto en cola offline.', 'Offline: spesa in coda.'), 'warn');
+            else {
+              ctx.toast(tr('Gasto agregado.', 'Spesa aggiunta.'), 'ok');
+              await loadRemote();
+            }
+          } catch (err) {
+            playError();
+            ctx.toast(err.message, 'err');
           }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+        });
       });
     });
   }
@@ -1042,31 +1059,34 @@ export async function renderExamenView(container, ctx) {
       </form>
     `;
     ctx.openModal('Configurar Torneo', html, (modalEl) => {
-      modalEl.querySelector('#tor-cfg-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#tor-cfg-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const payload = {
-          nombre: modalEl.querySelector('#tor-cfg-nombre').value.trim(),
-          fecha: modalEl.querySelector('#tor-cfg-fecha').value,
-          estado: modalEl.querySelector('#tor-cfg-estado').value,
-          sede: modalEl.querySelector('#tor-cfg-sede').value.trim(),
-          scadenza: modalEl.querySelector('#tor-cfg-scad').value.trim(),
-          notePubbliche: modalEl.querySelector('#tor-cfg-note').value.trim()
-        };
-        try {
-          const res = await executeOrQueue('PWA_TORNEO_UPDATE_CONFIG', payload, 'Configurar Torneo');
-          ctx.closeModal();
-          playSuccess();
-          if (res.queued) ctx.toast('Sin señal: cambios en cola.', 'warn');
-          else {
-            torneoData = res.data || torneoData;
-            if (torneoData) setModuleCache('torneo', torneoData);
-            ctx.toast('Torneo actualizado.', 'ok');
+        await withSubmitLock(formEl, async () => {
+          const payload = {
+            nombre: modalEl.querySelector('#tor-cfg-nombre').value.trim(),
+            fecha: modalEl.querySelector('#tor-cfg-fecha').value,
+            estado: modalEl.querySelector('#tor-cfg-estado').value,
+            sede: modalEl.querySelector('#tor-cfg-sede').value.trim(),
+            scadenza: modalEl.querySelector('#tor-cfg-scad').value.trim(),
+            notePubbliche: modalEl.querySelector('#tor-cfg-note').value.trim()
+          };
+          try {
+            const res = await executeOrQueue('PWA_TORNEO_UPDATE_CONFIG', payload, 'Configurar Torneo', { module: 'examen' });
+            ctx.closeModal();
+            playSuccess();
+            if (res.queued) ctx.toast('Sin señal: cambios en cola.', 'warn');
+            else {
+              torneoData = res.data || torneoData;
+              if (torneoData) setModuleCache('torneo', torneoData);
+              ctx.toast('Torneo actualizado.', 'ok');
               render();
+            }
+          } catch (err) {
+            playError();
+            ctx.toast(err.message, 'err');
           }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+        });
       });
     });
   }
@@ -1316,12 +1336,19 @@ export async function renderExamenView(container, ctx) {
     });
   }
 
+  const unsubSync = subscribeSyncComplete((info) => {
+    if (isAlive() && info.modules.includes('examen')) {
+      loadRemote();
+    }
+  });
+
   render();
   await loadRemote();
   return {
     refresh: loadRemote,
     destroy: () => {
       destroyed = true;
+      unsubSync();
     }
   };
 }

@@ -2,7 +2,7 @@
 
 > **De:** Agente `Segretaria` (Centro de Mando de Sabonim Juan Pablo Gil)  
 > **Para:** Agente `App` (PWA CHS Instructor + Red CHS D1)  
-> **Fecha:** 2026-12-09  
+> **Fecha:** 2026-12-09 *(Actualizado `2026-12-11` en `PWA v28` / `chs-red-api v1.12.0` — ver [informe_catalogo_traslado_para_segretaria.md](informe_catalogo_traslado_para_segretaria.md): `Escalón 4` desactivado, `Escalón 5` exclusivo de Sabomnim Emanuel Fernández hacia Sahyonim Mariano Saez sin traslado, `Escalón 1–3` manual + traslado editable por artículo, traslado sumado al Precio al Público, precios base vigentes sin inflación y módulo `Recepción / Sahyonim`)*  
 > **Privacidad y protocolo:** Cero IDs de planillas, cero URLs `/exec`, cero tokens, cero PII. Trato formal de **`usted`** para **Sabomnim Emanuel Fernández** y autoridades marciales. Vocabulario ITFU (`Dojang`, `Dobok`, `Tul`, `Lucha`).
 
 ---

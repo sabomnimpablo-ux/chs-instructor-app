@@ -1,10 +1,25 @@
 import { callApi } from '../api.js';
 import { tr } from '../i18n.js';
-import { formatMoney, getCurrencySymbol, getProfile, isFeatureEnabled } from '../profile.js';
-import { executeOrQueue } from '../offlineQueue.js';
-import { getModuleCache, setModuleCache } from '../storage.js';
+import { formatMoney, getCurrencySymbol, getProfile, isCloudflareBackendUrl, isFeatureEnabled } from '../profile.js';
+import { openPaymentPlansModal } from '../paymentPlansModal.js';
+import {
+  cancelPendingItem,
+  enqueueAndSync,
+  flushQueue,
+  getFailedItems,
+  getPendingItems,
+  hasPendingForModule,
+  subscribeQueueChange,
+  subscribeSyncComplete,
+  withSubmitLock
+} from '../offlineQueue.js';
+import { getModuleCache, isModuleCacheFresh, setModuleCache } from '../storage.js';
 import { playTap, playCash, playSuccess, playError } from '../sound.js';
 import { openWhatsAppModal, resolveStudentPhone } from '../whatsapp.js';
+
+const RECENT_DUP_WINDOW_MS = 120000;
+const RECENT_DUP_STORAGE_KEY = 'chs_pwa_recent_money_fp';
+const recentMemoryMap = new Map();
 
 function esc(v) {
   return String(v ?? '')
@@ -34,15 +49,195 @@ function planHasDobok(plan) {
   return String(plan.incluyeDobok || '').trim().toLowerCase().startsWith('s');
 }
 
+function resolveAccountForMetodo(metodo, cuentasObj) {
+  const m = String(metodo || '').trim();
+  if (!m || m === 'Recepción Gym') return null;
+  if (cuentasObj && Object.prototype.hasOwnProperty.call(cuentasObj, m)) return m;
+  const map = {
+    Contanti: 'Efectivo',
+    'Conto ASD': 'Cuenta ASD',
+    'Banco Personal': 'Banco Personal',
+    Bonifico: 'Banco Personal',
+    Transferencia: 'Banco Personal',
+    Efectivo: 'Efectivo'
+  };
+  const mapped = map[m];
+  if (mapped && cuentasObj && Object.prototype.hasOwnProperty.call(cuentasObj, mapped)) {
+    return mapped;
+  }
+  return mapped || null;
+}
+
+function recomputeTotalDisponible(cuentasObj) {
+  let total = 0;
+  for (const [k, v] of Object.entries(cuentasObj || {})) {
+    if (k === 'updatedAt') continue;
+    const num = Number(v);
+    if (Number.isFinite(num)) total += num;
+  }
+  return total;
+}
+
+function readRecentFingerprints() {
+  const now = Date.now();
+  let mapObj = {};
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      mapObj = JSON.parse(sessionStorage.getItem(RECENT_DUP_STORAGE_KEY) || '{}') || {};
+    }
+  } catch (_) {}
+  for (const [k, ts] of recentMemoryMap.entries()) {
+    mapObj[k] = Math.max(Number(mapObj[k] || 0), ts);
+  }
+  const clean = {};
+  for (const [k, ts] of Object.entries(mapObj)) {
+    if (now - Number(ts) < RECENT_DUP_WINDOW_MS) {
+      clean[k] = Number(ts);
+    }
+  }
+  return clean;
+}
+
+function isRecentDuplicateFingerprint(fp) {
+  const mapObj = readRecentFingerprints();
+  return Boolean(mapObj[fp]);
+}
+
+function recordRecentFingerprint(fp) {
+  const now = Date.now();
+  const clean = readRecentFingerprints();
+  clean[fp] = now;
+  recentMemoryMap.set(fp, now);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(RECENT_DUP_STORAGE_KEY, JSON.stringify(clean));
+    }
+  } catch (_) {}
+}
+
+function applyPendingCajaOverlay(base) {
+  if (!base) return null;
+  const pending = getPendingItems('caja');
+  if (!pending.length) return base;
+
+  const cuentas = { ...(base.cuentas || {}) };
+  let movimientos = (base.movimientos || []).map((m) => ({ ...m }));
+  const cuotasAlertas = {
+    vencidos: [...(base.cuotasAlertas?.vencidos || [])],
+    esteMes: [...(base.cuotasAlertas?.esteMes || [])],
+    proximoMes: [...(base.cuotasAlertas?.proximoMes || [])]
+  };
+  let hasPendingArqueo = false;
+
+  for (const item of pending) {
+    const p = item.payload || {};
+    const meta = item.meta || {};
+
+    if (item.action === 'PWA_CAJA_MOVEMENT') {
+      const signed = p.tipo === 'GASTO' ? -Math.abs(Number(p.monto || 0)) : Math.abs(Number(p.monto || 0));
+      if (p.cuenta) {
+        cuentas[p.cuenta] = Number(cuentas[p.cuenta] || 0) + signed;
+      }
+      movimientos.unshift({
+        _pending: true,
+        _reqId: item.reqId,
+        _inFlight: item.inFlight,
+        _action: item.action,
+        row: null,
+        fecha: tr('Ahora', 'Ora'),
+        alumno: p.sede || '—',
+        tipo: `${p.tipo}: ${p.concepto || ''}`,
+        metodo: p.metodo || p.cuenta || '',
+        importe: signed,
+        detalle: p.concepto || ''
+      });
+    } else if (item.action === 'PWA_REGISTER_ABBONAMENTO') {
+      const monto = Math.abs(Number(p.montoCustom || meta.monto || 0));
+      const acc = resolveAccountForMetodo(p.metodo, cuentas);
+      if (acc) {
+        cuentas[acc] = Number(cuentas[acc] || 0) + monto;
+      }
+      movimientos.unshift({
+        _pending: true,
+        _reqId: item.reqId,
+        _inFlight: item.inFlight,
+        _action: item.action,
+        row: null,
+        fecha: tr('Ahora', 'Ora'),
+        alumno: meta.alumnoNombre || p.alumnoId || '—',
+        tipo: `${tr('Cuota', 'Quota')} ${p.planCode || ''}`.trim(),
+        metodo: p.metodo || '',
+        importe: monto,
+        detalle: p.notas || ''
+      });
+      if (p.alumnoId) {
+        cuotasAlertas.vencidos = cuotasAlertas.vencidos.filter((a) => a.id !== p.alumnoId);
+        cuotasAlertas.esteMes = cuotasAlertas.esteMes.filter((a) => a.id !== p.alumnoId);
+        cuotasAlertas.proximoMes = cuotasAlertas.proximoMes.filter((a) => a.id !== p.alumnoId);
+      }
+    } else if (item.action === 'PWA_CAJA_EDIT_MOVEMENT') {
+      const target = movimientos.find((m) => !m._pending && Number(m.row) === Number(p.row));
+      if (target) {
+        const oldImp = Number(target.importe || 0);
+        const newImp = Number(p.importe || 0);
+        if (p.adjustCaja !== false) {
+          const oldAcc = resolveAccountForMetodo(target.metodo, cuentas);
+          const newAcc = resolveAccountForMetodo(p.metodo, cuentas);
+          if (oldAcc) cuentas[oldAcc] = Number(cuentas[oldAcc] || 0) - oldImp;
+          if (newAcc) cuentas[newAcc] = Number(cuentas[newAcc] || 0) + newImp;
+        }
+        target._pending = true;
+        target._reqId = item.reqId;
+        target._inFlight = item.inFlight;
+        target._action = item.action;
+        target.tipo = p.tipo || target.tipo;
+        target.importe = newImp;
+        target.metodo = p.metodo || target.metodo;
+        target.detalle = p.detalle ?? target.detalle;
+      }
+    } else if (item.action === 'PWA_CAJA_DELETE_MOVEMENT') {
+      const target = movimientos.find((m) => !m._pending && Number(m.row) === Number(p.row));
+      if (target) {
+        if (p.adjustCaja !== false) {
+          const oldAcc = resolveAccountForMetodo(target.metodo, cuentas);
+          if (oldAcc) cuentas[oldAcc] = Number(cuentas[oldAcc] || 0) - Number(target.importe || 0);
+        }
+        target._pending = true;
+        target._pendingDelete = true;
+        target._reqId = item.reqId;
+        target._inFlight = item.inFlight;
+        target._action = item.action;
+      }
+    } else if (item.action === 'PWA_CAJA_SET_EXACT') {
+      if (p.cuenta && Number.isFinite(Number(p.saldoReal))) {
+        cuentas[p.cuenta] = Number(p.saldoReal);
+      }
+      hasPendingArqueo = true;
+    }
+  }
+
+  return {
+    ...base,
+    cuentas,
+    totalDisponible: recomputeTotalDisponible(cuentas),
+    movimientos,
+    cuotasAlertas,
+    _hasPendingArqueo: hasPendingArqueo
+  };
+}
+
 export async function renderCajaView(container, ctx) {
   let destroyed = false;
   const isAlive = () => !destroyed && (ctx.isActive ? ctx.isActive() : true);
-  let data = getModuleCache('caja')?.data || null;
+  let serverData = getModuleCache('caja')?.data || null;
+  let data = applyPendingCajaOverlay(serverData);
   let showCompromisos = false;
   let showAlertas = true;
 
   function render() {
     if (!isAlive()) return;
+    data = applyPendingCajaOverlay(serverData);
+
     if (!data) {
       container.innerHTML = `<div class="card"><p>${tr('Cargando saldos y movimientos...', 'Caricamento saldi e movimenti...')}</p></div>`;
       return;
@@ -56,6 +251,26 @@ export async function renderCajaView(container, ctx) {
       (alertas.vencidos?.length || 0) +
       (alertas.esteMes?.length || 0) +
       (alertas.proximoMes?.length || 0);
+
+    const pendingCaja = getPendingItems('caja');
+    const failedCaja = getFailedItems('caja');
+
+    let syncBannerHtml = '';
+    if (failedCaja.length > 0) {
+      syncBannerHtml = `
+        <div class="sync-banner alert-box alert-red">
+          <span>⚠ ${tr(`${failedCaja.length} operación(es) de Caja con aviso.`, `${failedCaja.length} operazioni Cassa con avviso.`)}</span>
+          <button type="button" id="caja-open-sync" class="btn btn-outline btn-sm">${tr('Revisar', 'Controlla')}</button>
+        </div>
+      `;
+    } else if (pendingCaja.length > 0) {
+      syncBannerHtml = `
+        <div class="sync-banner alert-box alert-blue">
+          <span>⏳ ${tr(`${pendingCaja.length} cambio(s) subiendo en segundo plano...`, `${pendingCaja.length} modifiche in invio in background...`)}</span>
+          <button type="button" id="caja-open-sync" class="btn btn-outline btn-sm">${tr('Ver cola', 'Vedi coda')}</button>
+        </div>
+      `;
+    }
 
     container.innerHTML = `
       <div class="card hero-card">
@@ -73,8 +288,12 @@ export async function renderCajaView(container, ctx) {
             )
             .join('')}
         </div>
-        <div class="hint" style="color:#94a3b8;margin-top:8px;">${tr('Última act.:', 'Ultimo agg.:')} ${esc(c.updatedAt || '—')}</div>
+        <div class="hint" style="color:#94a3b8;margin-top:8px;">
+          ${tr('Última act.:', 'Ultimo agg.:')} ${esc(c.updatedAt || '—')}${data._hasPendingArqueo ? ` · ⏳ ${tr('Arqueo pendiente', 'Verifica in coda')}` : ''}
+        </div>
       </div>
+
+      ${syncBannerHtml}
 
       <div class="grid-2" style="margin-bottom:12px;">
         <button type="button" id="caja-btn-ingreso" class="btn btn-success">+ ${tr('Ingreso', 'Entrata')}</button>
@@ -133,10 +352,20 @@ export async function renderCajaView(container, ctx) {
             : (data.movimientos || [])
                 .map((m, idx) => {
                   const pos = Number(m.importe) >= 0;
+                  const pendingCls = m._pending ? (m._pendingDelete ? 'mov-pending mov-pending-delete' : 'mov-pending') : '';
+                  const pendingBadge = m._pending
+                    ? `<span class="badge badge-amber" style="margin-left:4px;">⏳ ${
+                        m._inFlight
+                          ? tr('Enviando...', 'Invio...')
+                          : m._pendingDelete
+                            ? tr('Eliminando...', 'Eliminazione...')
+                            : tr('Subiendo', 'In coda')
+                      }</span>`
+                    : '';
                   return `
-                    <div class="list-item" data-edit-mov="${idx}" style="cursor:pointer;">
+                    <div class="list-item ${pendingCls}" data-edit-mov="${idx}" style="cursor:pointer;">
                       <div style="min-width:0;flex:1;">
-                        <strong style="display:block;font-size:0.9rem;">${esc(m.tipo)}</strong>
+                        <strong style="display:block;font-size:0.9rem;">${esc(m.tipo)} ${pendingBadge}</strong>
                         <div class="hint">${esc(m.fecha)} · ${esc(m.alumno)} · <span class="badge badge-gray">${esc(m.metodo)}</span></div>
                       </div>
                       <span class="${pos ? 'amount-pos' : 'amount-neg'}" style="white-space:nowrap;">
@@ -207,8 +436,9 @@ export async function renderCajaView(container, ctx) {
     if (rawName.toLowerCase().startsWith('familia ')) {
       const fam = rawName.replace(/^familia\s+/i, '').trim().toLowerCase();
       const matchFam = list.find(
-        (c) => String(c.familia || '').trim().toLowerCase() === fam &&
-               (!alertDojang || String(c.dojang || '').trim().toLowerCase() === alertDojang.toLowerCase())
+        (c) =>
+          String(c.familia || '').trim().toLowerCase() === fam &&
+          (!alertDojang || String(c.dojang || '').trim().toLowerCase() === alertDojang.toLowerCase())
       );
       if (matchFam) return matchFam.id;
     }
@@ -219,6 +449,11 @@ export async function renderCajaView(container, ctx) {
   }
 
   function bindEvents() {
+    container.querySelector('#caja-open-sync')?.addEventListener('click', () => {
+      playTap();
+      ctx.openSyncPanel?.();
+    });
+
     container.querySelector('#toggle-alertas')?.addEventListener('click', () => {
       showAlertas = !showAlertas;
       render();
@@ -265,7 +500,70 @@ export async function renderCajaView(container, ctx) {
         playTap();
         const idx = Number(el.getAttribute('data-edit-mov'));
         const mov = (data?.movimientos || [])[idx];
-        if (mov) openEditMovementModal(mov);
+        if (!mov) return;
+
+        if (mov._pending) {
+          openPendingMovementModal(mov);
+          return;
+        }
+
+        if (hasPendingForModule('caja') || getFailedItems('caja').length > 0) {
+          playError();
+          ctx.toast(
+            tr(
+              'Esperá unos segundos a que terminen de subir los movimientos pendientes antes de editar o eliminar filas anteriores.',
+              'Attendi il caricamento dei movimenti in coda prima di modificare o eliminare righe precedenti.'
+            ),
+            'warn'
+          );
+          return;
+        }
+
+        openEditMovementModal(mov);
+      });
+    });
+  }
+
+  function openPendingMovementModal(mov) {
+    const html = `
+      <div class="form-stack">
+        <div class="kv-item">
+          <small>${mov._inFlight ? tr('Estado: enviándose al servidor', 'Stato: invio in corso') : tr('Estado: en cola para subir', 'Stato: in coda per l\'invio')}</small>
+          <strong>${esc(mov.tipo)}</strong>
+        </div>
+        <div class="kv-grid">
+          <div class="kv-item">
+            <small>${tr('Importe', 'Importo')}</small>
+            <strong>${Number(mov.importe) >= 0 ? '+' : ''}${fmtEur(mov.importe)}</strong>
+          </div>
+          <div class="kv-item">
+            <small>${tr('Método', 'Metodo')}</small>
+            <strong>${esc(mov.metodo || '—')}</strong>
+          </div>
+        </div>
+        ${
+          mov._inFlight
+            ? `<div class="alert-box alert-blue">${tr('Este movimiento ya se está guardando en este instante. Esperá un segundo.', 'Questo movimento è in fase di salvataggio proprio ora. Attendi un secondo.')}</div>`
+            : `<button type="button" id="pending-mov-cancel" class="btn btn-danger">${tr('Cancelar antes de subir', 'Annulla prima dell\'invio')}</button>`
+        }
+      </div>
+    `;
+
+    ctx.openModal(tr('Movimiento pendiente', 'Movimento in coda'), html, (modalEl) => {
+      const cancelBtn = modalEl.querySelector('#pending-mov-cancel');
+      cancelBtn?.addEventListener('click', async () => {
+        await withSubmitLock(cancelBtn, async () => {
+          const res = cancelPendingItem(mov._reqId);
+          ctx.closeModal();
+          if (res.ok) {
+            playTap();
+            ctx.toast(tr('Movimiento cancelado antes de subir. Saldo restaurado.', 'Movimento annullato prima dell\'invio. Saldo ripristinato.'), 'ok');
+            render();
+          } else {
+            playError();
+            ctx.toast(tr('Ya comenzó a enviarse al servidor.', 'Invio già avviato verso il server.'), 'warn');
+          }
+        });
       });
     });
   }
@@ -316,80 +614,52 @@ export async function renderCajaView(container, ctx) {
     `;
 
     ctx.openModal(tr('Editar / Eliminar Movimiento', 'Modifica / Elimina Movimento'), html, (modalEl) => {
-      modalEl.querySelector('#edit-mov-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#edit-mov-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const payload = {
-          row: mov.row,
-          origFecha: mov.fecha,
-          origTipo: mov.tipo,
-          tipo: modalEl.querySelector('#emov-tipo').value.trim(),
-          importe: Number(modalEl.querySelector('#emov-importe').value),
-          metodo: modalEl.querySelector('#emov-metodo').value,
-          detalle: modalEl.querySelector('#emov-detalle').value.trim(),
-          adjustCaja: modalEl.querySelector('#emov-adj').checked
-        };
-        try {
-          const res = await executeOrQueue('PWA_CAJA_EDIT_MOVEMENT', payload, `Editar mov. #${mov.row}`);
+        await withSubmitLock(formEl, async () => {
+          const payload = {
+            row: mov.row,
+            origFecha: mov.fecha,
+            origTipo: mov.tipo,
+            tipo: modalEl.querySelector('#emov-tipo').value.trim(),
+            importe: Number(modalEl.querySelector('#emov-importe').value),
+            metodo: modalEl.querySelector('#emov-metodo').value,
+            detalle: modalEl.querySelector('#emov-detalle').value.trim(),
+            adjustCaja: modalEl.querySelector('#emov-adj').checked
+          };
+          enqueueAndSync('PWA_CAJA_EDIT_MOVEMENT', payload, `Editar mov. #${mov.row}`, {
+            module: 'caja',
+            coalesceKey: `caja_edit:${mov.row}`
+          });
           ctx.closeModal();
           playSuccess();
-          if (res.queued) ctx.toast(tr('Sin señal: edición en cola offline.', 'Offline: modifica in coda.'), 'warn');
-          else {
-            ctx.toast(tr('Movimiento actualizado.', 'Movimento aggiornato.'), 'ok');
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          if (err.errorCode === 'CONFLICT') {
-            ctx.closeModal();
-            ctx.toast(tr('La planilla cambió: actualizando movimientos...', 'Il foglio è cambiato: aggiornamento...'), 'warn');
-            await loadRemote();
-          } else {
-            ctx.toast(
-              err.errorCode === 'UNKNOWN_ACTION'
-                ? 'Edición de movimientos requiere gas_bot v8.14.'
-                : err.message,
-              'err'
-            );
-          }
-        }
+          ctx.toast(tr('Cambio aplicado (subiendo en segundo plano).', 'Modifica applicata (invio in corso).'), 'ok');
+          render();
+        });
       });
 
-      modalEl.querySelector('#emov-delete-btn')?.addEventListener('click', async () => {
-        const adj = modalEl.querySelector('#emov-adj').checked;
-        const confirmTxt = isAsd
-          ? tr('¿Eliminar este movimiento de MOVIMENTI?', 'Eliminare questo movimento da MOVIMENTI?')
-          : '¿Eliminar este movimiento?';
-        if (typeof window !== 'undefined' && !window.confirm(confirmTxt)) {
-          return;
-        }
-        try {
-          const res = await executeOrQueue(
+      const delBtn = modalEl.querySelector('#emov-delete-btn');
+      delBtn?.addEventListener('click', async () => {
+        await withSubmitLock(delBtn, async () => {
+          const adj = modalEl.querySelector('#emov-adj').checked;
+          const confirmTxt = isAsd
+            ? tr('¿Eliminar este movimiento de MOVIMENTI?', 'Eliminare questo movimento da MOVIMENTI?')
+            : '¿Eliminar este movimiento?';
+          if (typeof window !== 'undefined' && !window.confirm(confirmTxt)) {
+            return;
+          }
+          enqueueAndSync(
             'PWA_CAJA_DELETE_MOVEMENT',
             { row: mov.row, origFecha: mov.fecha, origTipo: mov.tipo, adjustCaja: adj },
-            `Eliminar mov. #${mov.row}`
+            `Eliminar mov. #${mov.row}`,
+            { module: 'caja', coalesceKey: `caja_del:${mov.row}` }
           );
           ctx.closeModal();
           playSuccess();
-          if (res.queued) ctx.toast(tr('Sin señal: eliminación en cola offline.', 'Offline: eliminazione in coda.'), 'warn');
-          else {
-            ctx.toast(tr('Movimiento eliminado.', 'Movimento eliminato.'), 'ok');
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          if (err.errorCode === 'CONFLICT') {
-            ctx.closeModal();
-            ctx.toast(tr('La planilla cambió: actualizando movimientos...', 'Il foglio è cambiato: aggiornamento...'), 'warn');
-            await loadRemote();
-          } else {
-            ctx.toast(
-              err.errorCode === 'UNKNOWN_ACTION'
-                ? 'Borrado de movimientos requiere gas_bot v8.14.'
-                : err.message,
-              'err'
-            );
-          }
-        }
+          ctx.toast(tr('Eliminación en curso (subiendo en segundo plano).', 'Eliminazione in coda (invio in corso).'), 'ok');
+          render();
+        });
       });
     });
   }
@@ -400,6 +670,7 @@ export async function renderCajaView(container, ctx) {
     const sedes = getProfile().sedes || ['Dojang'];
     const cur = getCurrencySymbol();
     const isAsd = isFeatureEnabled('asdCompliance');
+    const canEditPlans = isCloudflareBackendUrl() && getProfile().currency === 'EUR';
     const html = `
       <form id="mov-form" class="form-stack">
         <div class="field">
@@ -430,39 +701,49 @@ export async function renderCajaView(container, ctx) {
     `;
 
     ctx.openModal(isIngreso ? tr('Registrar Ingreso', 'Registra Entrata') : tr('Registrar Gasto', 'Registra Uscita'), html, (modalEl) => {
-      modalEl.querySelector('#mov-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#mov-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const cuenta = modalEl.querySelector('#mov-cuenta').value;
-        const monto = Number(modalEl.querySelector('#mov-monto').value);
-        const concepto = modalEl.querySelector('#mov-concepto').value.trim();
-        const sede = modalEl.querySelector('#mov-sede').value;
-        const metodo = isAsd
-          ? cuenta === 'Efectivo'
-            ? 'Contanti'
-            : cuenta === 'Cuenta ASD'
-              ? 'Conto ASD'
-              : 'Banco Personal'
-          : cuenta;
+        await withSubmitLock(formEl, async () => {
+          const cuenta = modalEl.querySelector('#mov-cuenta').value;
+          const monto = Number(modalEl.querySelector('#mov-monto').value);
+          const concepto = modalEl.querySelector('#mov-concepto').value.trim();
+          const sede = modalEl.querySelector('#mov-sede').value;
+          const metodo = isAsd
+            ? cuenta === 'Efectivo'
+              ? 'Contanti'
+              : cuenta === 'Cuenta ASD'
+                ? 'Conto ASD'
+                : 'Banco Personal'
+            : cuenta;
 
-        try {
-          const res = await executeOrQueue(
+          const fp = `MOV|${tipo}|${cuenta}|${monto}|${concepto.toLowerCase()}`;
+          if (isRecentDuplicateFingerprint(fp)) {
+            const okDup =
+              typeof window === 'undefined' ||
+              window.confirm(
+                tr(
+                  `Ya cargaste hace menos de 2 minutos un ${tipo} igual (${monto}${cur} · "${concepto}"). ¿Confirmás que es otro distinto y querés cargarlo igual?`,
+                  `Hai già inserito meno di 2 minuti fa un movimento uguale (${monto}${cur} · "${concepto}"). Confermi di volerlo registrare di nuovo?`
+                )
+              );
+            if (!okDup) return;
+          }
+
+          recordRecentFingerprint(fp);
+          enqueueAndSync(
             'PWA_CAJA_MOVEMENT',
             { tipo, cuenta, monto, concepto, metodo, sede },
-            `${tipo} ${monto}${cur}`
+            `${tipo} ${monto}${cur} · ${concepto}`,
+            { module: 'caja', meta: { cuenta, monto, concepto } }
           );
+
           ctx.closeModal();
           if (isIngreso) playCash();
           else playSuccess();
-          if (res.queued) {
-            ctx.toast(tr('Sin señal: movimiento en cola offline.', 'Offline: movimento salvato in coda.'), 'warn');
-          } else {
-            ctx.toast(tr('Movimiento registrado en Caja.', 'Movimento registrato in Cassa.'), 'ok');
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+          ctx.toast(tr('Guardado en Caja (subiendo en segundo plano).', 'Salvato in Cassa (invio in corso).'), 'ok');
+          render();
+        });
       });
     });
   }
@@ -473,6 +754,7 @@ export async function renderCajaView(container, ctx) {
     const metodos = getMetodosList();
     const cur = getCurrencySymbol();
     const isAsd = isFeatureEnabled('asdCompliance');
+    const canEditPlans = isCloudflareBackendUrl() && getProfile().currency === 'EUR';
 
     const html = `
       <form id="cuota-form" class="form-stack">
@@ -490,7 +772,10 @@ export async function renderCajaView(container, ctx) {
         </div>
 
         <div class="field">
-          <label for="cuota-plan">${isAsd ? tr('Plan / Abbonamento', 'Piano / Abbonamento') : 'Plan de Cuota'}</label>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <label for="cuota-plan" style="margin:0;">${isAsd ? tr('Plan / Abbonamento', 'Piano / Abbonamento') : 'Plan / Pack'}</label>
+            ${canEditPlans ? `<button type="button" id="cuota-edit-plans-btn" class="btn btn-ghost btn-sm" style="padding:4px 8px;">⚙️ Editar planes</button>` : ''}
+          </div>
           <select id="cuota-plan" required>
             ${planes
               .map(
@@ -540,6 +825,7 @@ export async function renderCajaView(container, ctx) {
     `;
 
     ctx.openModal(tr('Cobrar Cuota / Pack', 'Incassa Quota / Pack'), html, (modalEl) => {
+      const formEl = modalEl.querySelector('#cuota-form');
       const planSel = modalEl.querySelector('#cuota-plan');
       const tierSel = modalEl.querySelector('#cuota-tier');
       const montoInput = modalEl.querySelector('#cuota-monto');
@@ -563,7 +849,7 @@ export async function renderCajaView(container, ctx) {
             `<div class="alert-box alert-blue">${
               isAsd
                 ? tr('Incluye Dobok: se desdobla en 2 líneas en MOVIMENTI y suma 1 a STOCK In Arrivo.', 'Include Dobok: registrato in 2 righe nei Movimenti e +1 in Arrivo.')
-                : 'Incluye Dobok en el cobro.'
+                : 'Incluye Dobok en el pack (podés anotar el talle abajo).'
             }</div>`
           );
         }
@@ -578,35 +864,66 @@ export async function renderCajaView(container, ctx) {
       metodoSel.addEventListener('change', syncPlanDetails);
       syncPlanDetails();
 
-      modalEl.querySelector('#cuota-form')?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const alumnoId = modalEl.querySelector('#cuota-alumno').value;
-        const planCode = planSel.value;
-        const tier = tierSel.value;
-        const metodo = metodoSel.value;
-        const montoCustom = montoInput.value;
-        const dobokSize = dobokGroup.classList.contains('hidden') ? '' : dobokSizeInput.value.trim();
-        const notas = modalEl.querySelector('#cuota-notas').value.trim();
+      modalEl.querySelector('#cuota-edit-plans-btn')?.addEventListener('click', () => {
+        playTap();
+        const curStudent = modalEl.querySelector('#cuota-alumno')?.value || preselectedId;
+        openPaymentPlansModal(ctx, {
+          onSaved: async (savedData) => {
+            if (Array.isArray(savedData?.planesActivos)) {
+              serverData = {
+                ...(serverData || {}),
+                planes: savedData.planesActivos,
+                planesActivos: savedData.planesActivos
+              };
+              setModuleCache('caja', serverData);
+              render();
+            } else {
+              await loadRemote(true);
+            }
+            openCuotaModal(curStudent);
+          }
+        });
+      });
 
-        try {
-          const res = await executeOrQueue(
+      formEl?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await withSubmitLock(formEl, async () => {
+          const alumnoId = modalEl.querySelector('#cuota-alumno').value;
+          const alumnoObj = alumnos.find((a) => a.id === alumnoId);
+          const alumnoNombre = alumnoObj?.alumno || alumnoId;
+          const planCode = planSel.value;
+          const tier = tierSel.value;
+          const metodo = metodoSel.value;
+          const montoCustom = montoInput.value;
+          const dobokSize = dobokGroup.classList.contains('hidden') ? '' : dobokSizeInput.value.trim();
+          const notas = modalEl.querySelector('#cuota-notas').value.trim();
+
+          const fp = `CUOTA|${alumnoId}|${planCode}|${montoCustom}|${metodo}`;
+          if (isRecentDuplicateFingerprint(fp)) {
+            const okDup =
+              typeof window === 'undefined' ||
+              window.confirm(
+                tr(
+                  `Ya cobraste hace menos de 2 minutos una cuota igual a ${alumnoNombre} (${montoCustom}${cur}). ¿Confirmás que querés cobrarla de nuevo?`,
+                  `Hai già incassato meno di 2 minuti fa una quota uguale per ${alumnoNombre} (${montoCustom}${cur}). Confermi di volerla registrare di nuovo?`
+                )
+              );
+            if (!okDup) return;
+          }
+
+          recordRecentFingerprint(fp);
+          enqueueAndSync(
             'PWA_REGISTER_ABBONAMENTO',
             { alumnoId, planCode, tier, metodo, montoCustom, dobokSize, notas },
-            `Cuota ${alumnoId}`
+            `Cuota ${alumnoNombre} (${montoCustom}${cur})`,
+            { module: 'caja', meta: { alumnoNombre, monto: Number(montoCustom || 0) } }
           );
+
           ctx.closeModal();
           playCash();
-          if (res.queued) {
-            ctx.toast(tr('Sin señal: cobro guardado en cola offline.', 'Offline: pagamento salvato in coda.'), 'warn');
-          } else {
-            const extra = res.response.data.dobokRegistered ? tr(' (Dobok anotado en Stock)', ' (Dobok segnato in Magazzino)') : '';
-            ctx.toast(`${tr('Cobro registrado', 'Pagamento registrato')}${extra}.`, 'ok');
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+          ctx.toast(tr('Cobro registrado (subiendo en segundo plano).', 'Pagamento registrato (invio in corso).'), 'ok');
+          render();
+        });
       });
     });
   }
@@ -614,31 +931,59 @@ export async function renderCajaView(container, ctx) {
   function openArqueoModal() {
     const cuentas = getAccountsList(data);
     const cur = getCurrencySymbol();
+    const pendingCajaCount = getPendingItems('caja').length + getFailedItems('caja').length;
+
     const html = `
       <form id="arqueo-form" class="form-stack">
+        ${
+          pendingCajaCount > 0
+            ? `<div class="alert-box alert-amber">
+                 <div>${tr(`Hay ${pendingCajaCount} movimiento(s) de Caja pendientes de subir. Sincronizá antes de arquear para no desfasar el saldo.`, `Ci sono ${pendingCajaCount} movimenti di Cassa in attesa. Sincronizza prima della verifica per evitare differenze.`)}</div>
+                 <button type="button" id="arq-sync-first" class="btn btn-primary btn-sm" style="margin-top:8px;">${tr('Sincronizar ahora', 'Sincronizza ora')}</button>
+               </div>`
+            : ''
+        }
         <div class="field">
           <label for="arq-cuenta">${tr('Cuenta a arquear', 'Conto da verificare')}</label>
-          <select id="arq-cuenta">
+          <select id="arq-cuenta" ${pendingCajaCount > 0 ? 'disabled' : ''}>
             ${cuentas.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
           </select>
         </div>
         <div id="arq-diff-info" class="alert-box alert-blue"></div>
         <div class="field">
           <label for="arq-saldo">${tr('Saldo real contado', 'Saldo reale contato')} (${esc(cur)})</label>
-          <input id="arq-saldo" type="number" step="0.01" inputmode="decimal" required>
+          <input id="arq-saldo" type="number" step="0.01" inputmode="decimal" required ${pendingCajaCount > 0 ? 'disabled' : ''}>
         </div>
         <div class="field">
           <label for="arq-nota">${tr('Motivo / Nota', 'Motivo / Nota')}</label>
-          <input id="arq-nota" type="text" placeholder="${tr('Ej. Arqueo cierre semana', 'Es. Verifica chiusura settimana')}">
+          <input id="arq-nota" type="text" placeholder="${tr('Ej. Arqueo cierre semana', 'Es. Verifica chiusura settimana')}" ${pendingCajaCount > 0 ? 'disabled' : ''}>
         </div>
-        <button type="submit" class="btn btn-amber btn-lg">${tr('Aplicar Arqueo', 'Applica Verifica')}</button>
+        <button type="submit" class="btn btn-amber btn-lg" ${pendingCajaCount > 0 ? 'disabled' : ''}>${tr('Aplicar Arqueo', 'Applica Verifica')}</button>
       </form>
     `;
 
     ctx.openModal(tr('Arqueo Exacto de Caja', 'Verifica Esatta Cassa'), html, (modalEl) => {
+      const formEl = modalEl.querySelector('#arqueo-form');
       const cuentaSel = modalEl.querySelector('#arq-cuenta');
       const saldoInput = modalEl.querySelector('#arq-saldo');
       const infoEl = modalEl.querySelector('#arq-diff-info');
+      const syncFirstBtn = modalEl.querySelector('#arq-sync-first');
+
+      syncFirstBtn?.addEventListener('click', async () => {
+        await withSubmitLock(syncFirstBtn, async () => {
+          playTap();
+          const res = await flushQueue({ force: true });
+          await loadRemote(true);
+          if (res.remaining === 0 && res.failedCount === 0) {
+            playSuccess();
+            ctx.closeModal();
+            openArqueoModal();
+          } else {
+            playError();
+            ctx.toast(tr('Todavía quedan pendientes o avisos. Revisá la cola.', 'Ci sono ancora movimenti in coda o con avviso.'), 'warn');
+          }
+        });
+      });
 
       function updateDiff() {
         const cuenta = cuentaSel.value;
@@ -660,46 +1005,51 @@ export async function renderCajaView(container, ctx) {
       saldoInput.value = Number(data.cuentas?.[cuentaSel.value] || 0);
       updateDiff();
 
-      modalEl.querySelector('#arqueo-form')?.addEventListener('submit', async (e) => {
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const cuenta = cuentaSel.value;
-        const saldoReal = Number(saldoInput.value);
-        const nota = modalEl.querySelector('#arq-nota').value.trim();
+        if (getPendingItems('caja').length + getFailedItems('caja').length > 0) {
+          playError();
+          ctx.toast(tr('Sincronizá los pendientes antes de aplicar el arqueo.', 'Sincronizza la coda prima di applicare la verifica.'), 'warn');
+          return;
+        }
+        await withSubmitLock(formEl, async () => {
+          const cuenta = cuentaSel.value;
+          const saldoReal = Number(saldoInput.value);
+          const nota = modalEl.querySelector('#arq-nota').value.trim();
 
-        try {
-          const res = await executeOrQueue(
+          enqueueAndSync(
             'PWA_CAJA_SET_EXACT',
             { cuenta, saldoReal, nota },
-            `Arqueo ${cuenta}`
+            `Arqueo ${cuenta} (${saldoReal}${cur})`,
+            { module: 'caja', meta: { cuenta, saldoReal } }
           );
           ctx.closeModal();
           playSuccess();
-          if (res.queued) {
-            ctx.toast(tr('Sin señal: arqueo guardado en cola offline.', 'Offline: verifica salvata in coda.'), 'warn');
-          } else {
-            ctx.toast(tr('Saldo ajustado con éxito.', 'Saldo aggiornato.'), 'ok');
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+          ctx.toast(tr('Arqueo aplicado (subiendo en segundo plano).', 'Verifica applicata (invio in corso).'), 'ok');
+          render();
+        });
       });
     });
   }
 
-  async function loadRemote() {
+  async function loadRemote(force = false) {
     if (!isAlive()) return;
+    if (!force && serverData && isModuleCacheFresh('caja', 30000) && !hasPendingForModule('caja')) {
+      render();
+      ctx.setSubtitle(tr('Actualizado recientemente', 'Aggiornato di recente'));
+      return;
+    }
     try {
       const res = await callApi('PWA_GET_CAJA', { limitMovements: 40 });
       if (!isAlive()) return;
-      data = res.data;
-      setModuleCache('caja', data);
+      serverData = res.data;
+      setModuleCache('caja', serverData);
       render();
       ctx.setSubtitle(tr('Actualizado ahora', 'Aggiornato ora'));
     } catch (err) {
       if (!isAlive()) return;
-      if (data) {
+      if (serverData) {
+        render();
         ctx.setSubtitle(tr('Usando caché local', 'Cache locale'));
       } else {
         container.innerHTML = `<div class="card"><div class="alert-box alert-red">${esc(err.message)}</div></div>`;
@@ -707,12 +1057,24 @@ export async function renderCajaView(container, ctx) {
     }
   }
 
+  const unsubQueue = subscribeQueueChange(() => {
+    if (isAlive()) render();
+  });
+  const unsubSync = subscribeSyncComplete((info) => {
+    if (isAlive() && info.modules.includes('caja')) {
+      loadRemote(true);
+    }
+  });
+
   render();
-  await loadRemote();
+  await loadRemote(false);
+
   return {
-    refresh: loadRemote,
+    refresh: () => loadRemote(true),
     destroy: () => {
       destroyed = true;
+      unsubQueue();
+      unsubSync();
     }
   };
 }

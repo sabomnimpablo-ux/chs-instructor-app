@@ -1,8 +1,15 @@
-import { callApi } from '../api.js';
+import { callApi, isOfflineEffective } from '../api.js';
 import { isIt, tr } from '../i18n.js';
+import { withSubmitLock } from '../offlineQueue.js';
+import { ITFU_BELT_OPTIONS, compressImageFile } from '../photoImport.js';
 import { getCurrencySymbol, getProfile, isArsProfile, isCloudflareBackendUrl, isFeatureEnabled, isUsted } from '../profile.js';
-import { getAiChatHistory, getConfig, setAiChatHistory } from '../storage.js';
 import { playError, playSuccess, playTap } from '../sound.js';
+import { parseSpreadsheetFile } from '../spreadsheetParser.js';
+import { getAiChatHistory, getConfig, getModuleCache, setAiChatHistory, setModuleCache } from '../storage.js';
+import { openStudentImportModal } from '../studentImportModal.js';
+
+const sessionThumbs = new Map();
+const sessionWorkbooks = new Map();
 
 function esc(v) {
   return String(v ?? '')
@@ -18,6 +25,31 @@ function formatChatText(raw) {
     .replace(/\n/g, '<br>');
 }
 
+function saveHistorySafe(list) {
+  const safe = (Array.isArray(list) ? list : []).slice(-40).map((m) => {
+    const copy = {
+      id: m.id,
+      role: m.role,
+      text: m.text,
+      actions: Array.isArray(m.actions) ? m.actions : [],
+      executed: Boolean(m.executed),
+      execSummary: m.execSummary || '',
+      ts: m.ts || new Date().toISOString()
+    };
+    if (m.thumbCount) copy.thumbCount = m.thumbCount;
+    if (m.reviewPayload) {
+      copy.reviewPayload = {
+        aiOrigin: m.reviewPayload.aiOrigin || 'photo',
+        aiRows: Array.isArray(m.reviewPayload.aiRows) ? m.reviewPayload.aiRows : [],
+        aiWarnings: Array.isArray(m.reviewPayload.aiWarnings) ? m.reviewPayload.aiWarnings : []
+      };
+    }
+    if (m.workbookMeta) copy.workbookMeta = m.workbookMeta;
+    return copy;
+  });
+  setAiChatHistory(safe);
+}
+
 function describeAction(act) {
   const cur = getCurrencySymbol();
   if (!act || !act.tool) return 'Acción desconocida';
@@ -25,7 +57,8 @@ function describeAction(act) {
   if (act.tool === 'COMPLETE_TASK') return `Completar tarea que contenga: "${act.keyword || ''}"`;
   if (act.tool === 'UPDATE_CAJA') {
     const sign = act.isIncome ? '+' : '-';
-    return `Caja (${String(act.account || 'efectivo').toUpperCase()}): ${sign}${act.amount} ${cur} — ${act.concept || ''}`;
+    const label = act.isIncome ? 'Ingreso Caja' : 'Gasto Caja';
+    return `${label} (${String(act.account || 'Efectivo')}): ${sign}${act.amount} ${cur} — ${act.concept || ''}`;
   }
   if (act.tool === 'CREATE_CALENDAR_EVENT') {
     return `Calendar: ${act.title || 'Evento'} (${act.date || ''} ${act.startTime || ''})`;
@@ -34,7 +67,8 @@ function describeAction(act) {
     return `Eliminar evento Calendar: "${act.titleKeyword || ''}" (${act.date || ''})`;
   }
   if (act.tool === 'RECORD_STUDENT_FEE') {
-    return `Registrar cuota: ${act.studentName || ''} · ${act.amount || ''} ${cur} (${act.month || ''})`;
+    const met = act.metodo ? ` · ${act.metodo}` : '';
+    return `Cobro cuota: ${act.studentName || act.studentId || ''} · ${act.amount || ''} ${cur}${met}`;
   }
   if (act.tool === 'RECORD_ATTENDANCE') {
     return `Registrar asistencia: ${act.sede || ''} ${act.turno || act.groupId || ''} (${act.date || ''})`;
@@ -45,7 +79,8 @@ function describeAction(act) {
     return `Registrar abono: ${act.studentName || ''} (${plan})${amt}`;
   }
   if (act.tool === 'UPSERT_STUDENT') {
-    return `Guardar alumno: ${act.cognomeNome || ''} (${act.sede || ''})`;
+    const extras = [act.grado, act.sede, act.turno, act.cellulare].filter(Boolean).join(' · ');
+    return `Alta alumno: ${act.cognomeNome || ''}${extras ? ` (${extras})` : ''}`;
   }
   if (act.tool === 'ADD_EXAM_CANDIDATE') {
     return `Anotar a examen: ${act.alumno || act.studentId || ''} (${act.gradoAspira || ''})`;
@@ -64,6 +99,7 @@ function getQuickPrompts(isRedChs) {
       { label: 'Mis aranceles', text: '¿Cuáles son los aranceles y mi participación para mi graduación?' },
       { label: '+ Gasto rápido', text: 'Registrar gasto 15000 ARS en Efectivo por material de Dojang' },
       { label: '+ Cobro cuota', text: 'Registrar cuota mensual de Gómez Mateo 35000 ARS en Efectivo' },
+      { label: '+ Cargar alumno', text: 'Agregar alumno Lucas Pérez, 8° Kup, turno infantil, tel 2615551234' },
       { label: '💡 Pedir ajuste', text: 'Quiero enviar una sugerencia o pedido de ajuste para mi cuenta en la app.' }
     ];
   }
@@ -73,6 +109,7 @@ function getQuickPrompts(isRedChs) {
       { label: '¿Quién debe cuota?', text: '¿Qué alumnos tienen la cuota vencida o pendiente?' },
       { label: '+ Gasto rápido', text: 'Registrar gasto 20 EUR en Efectivo por material de Dojang' },
       { label: '+ Cobro cuota', text: 'Registrar cuota mensual 50 EUR en Efectivo' },
+      { label: '+ Cargar alumno', text: 'Agregar alumno Lucas Pérez, 8° Kup, turno infantil, tel 612345678' },
       { label: '💡 Pedir ajuste', text: 'Quiero enviar una sugerencia o pedido de ajuste para mi cuenta (catálogo/formularios).' }
     ];
   }
@@ -90,7 +127,8 @@ function getQuickPrompts(isRedChs) {
     { label: 'Tareas urgentes', text: '¿Qué tareas pendientes tengo hoy?' },
     { label: '¿Quién debe cuota?', text: '¿Quién debe cuota o tiene abono vencido?' },
     { label: '+ Agregar tarea', text: 'Agregar tarea revisar certificados médicos' },
-    { label: '+ Gasto rápido', text: 'Registrar gasto 20 € efectivo material de entrenamiento' }
+    { label: '+ Gasto rápido', text: 'Registrar gasto 20 € efectivo material de entrenamiento' },
+    { label: '+ Cargar alumno', text: 'Agregar alumno Lucas Pérez, 8° Kup, tel 612345678' }
   ];
 }
 
@@ -99,7 +137,9 @@ export async function renderIaView(container, ctx) {
   const usted = isUsted();
   const isAsd = isFeatureEnabled('asdCompliance');
   const isRedChs = !isAsd && (isCloudflareBackendUrl() || isFeatureEnabled('feedbackInbox'));
+  const canAttach = isRedChs || getConfig().mode === 'demo';
   const curCode = profile.currency || 'ARS';
+
   let messages = getAiChatHistory();
   if (!messages.length) {
     messages = [
@@ -107,9 +147,9 @@ export async function renderIaView(container, ctx) {
         id: 'welcome',
         role: 'assistant',
         text: usted
-          ? `Bienvenido, **${profile.displayName}**. Soy su **Asistente IA CHS**: puede consultarme en vivo por sus alumnos, cuotas ${curCode}, asistencia, caja o enviarme pedidos de ajuste y sugerencias para su cuenta.`
+          ? `Bienvenido, **${profile.displayName}**. Soy su **Asistente IA CHS**: puede consultarme en vivo, dictar por micrófono o tocar **📎** para enviar fotos de alumnos, tickets de Caja o un Excel.`
           : isRedChs
-            ? `Hola ${profile.displayName}. Soy tu **Asistente IA CHS**: consultá resúmenes, cuotas ${curCode}, aranceles o pedime registrar cobros, gastos, alumnos, asistencia y ajustes de la app.`
+            ? `Hola ${profile.displayName}. Soy tu **Asistente IA CHS**: consultá o dictá por micrófono, y tocá **📎** para subir fotos de alumnos, tickets de Caja o un Excel.`
             : tr(
                 'Hola Sabonim. Soy tu **Asistente IA CHS**: consultá resúmenes, cuotas, agenda o pedime anotar tareas en **pendientes.md** y movimientos en **Caja**.',
                 'Ciao Sabonim! Sono il tuo **Assistente IA CHS**: chiedimi il riepilogo di oggi, scadenze, agenda o dimmi di annotare attività e movimenti in **Cassa**.'
@@ -118,16 +158,40 @@ export async function renderIaView(container, ctx) {
         ts: new Date().toISOString()
       }
     ];
-    setAiChatHistory(messages);
+    saveHistorySafe(messages);
   }
 
   let busy = false;
+  let busyLabel = '';
   let backendNotice = '';
   let destroyed = false;
   let listening = false;
   let recognition = null;
   let voiceLang = isIt() ? 'it-IT' : 'es-AR';
   let feedbackItems = [];
+  let superiorNotices = [];
+  let superiorName = '';
+
+  async function loadStudentsContext() {
+    let cached = getModuleCache('students')?.data || null;
+    if (!cached && (!isOfflineEffective() || getConfig().mode === 'demo')) {
+      try {
+        const res = await callApi('PWA_GET_STUDENTS', { includeInactive: false });
+        if (res?.data) {
+          cached = res.data;
+          setModuleCache('students', cached);
+        }
+      } catch (_) {}
+    }
+    const sedes = Array.isArray(cached?.sedes) && cached.sedes.length
+      ? cached.sedes
+      : (Array.isArray(profile.sedes) && profile.sedes.length ? profile.sedes : ['Sede Principal']);
+    return {
+      sedes,
+      groups: Array.isArray(cached?.groups) ? cached.groups : [],
+      existingStudents: Array.isArray(cached?.students) ? cached.students : []
+    };
+  }
 
   async function loadFeedback() {
     if (!isRedChs && getConfig().mode !== 'demo') return;
@@ -136,6 +200,82 @@ export async function renderIaView(container, ctx) {
       feedbackItems = Array.isArray(res?.data?.items) ? res.data.items : [];
       if (!destroyed) render();
     } catch (_) {}
+  }
+
+  async function loadSuperiorNotices() {
+    if ((!isRedChs && getConfig().mode !== 'demo') || profile.role === 'master') return;
+    try {
+      const res = await callApi('PWA_GET_SUPERIOR_NOTICES', {});
+      superiorNotices = Array.isArray(res?.data?.sentItems) ? res.data.sentItems : Array.isArray(res?.data?.items) ? res.data.items : [];
+      superiorName = String(res?.data?.superiorName || '').trim();
+      if (!destroyed) render();
+    } catch (_) {}
+  }
+
+  function openDirectNoticeModal() {
+    const destLabel = superiorName || 'su superior';
+    const html = `
+      <form id="ia-notice-form" class="form-stack">
+        <div class="alert-box alert-amber" style="margin:0;font-size:0.82rem;">
+          ${usted
+            ? 'Por privacidad, <strong>no incluya</strong> nombres ni datos privados de alumnos (teléfonos, DNI, salud) ni movimientos de caja privada.'
+            : 'Por privacidad, <strong>no incluyas</strong> nombres ni datos privados de alumnos (teléfonos, DNI, salud) ni movimientos de caja privada.'}
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="nt-cat">Categoría</label>
+            <select id="nt-cat">
+              <option value="Novedad">Novedad</option>
+              <option value="Consulta">Consulta</option>
+              <option value="Logística">Logística</option>
+              <option value="Evento">Evento</option>
+              <option value="Otro">Otro</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="nt-prio">Prioridad</label>
+            <select id="nt-prio">
+              <option value="normal">Normal</option>
+              <option value="alta">Alta</option>
+              <option value="baja">Baja</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="nt-title">Asunto breve *</label>
+          <input id="nt-title" type="text" maxlength="140" required placeholder="Ej. Cambio de horario en sede centro">
+        </div>
+        <div class="field">
+          <label for="nt-msg">Mensaje *</label>
+          <textarea id="nt-msg" rows="4" maxlength="1000" required placeholder="${usted ? 'Escriba la novedad breve (sin datos de alumnos ni caja privada)...' : 'Escribí la novedad breve (sin datos de alumnos ni caja privada)...'}"></textarea>
+        </div>
+        <button type="submit" class="btn btn-primary btn-lg">${usted ? `Enviar aviso a ${esc(destLabel)}` : `Enviar aviso a ${esc(superiorName || 'mi superior')}`}</button>
+      </form>
+    `;
+    ctx.openModal('Aviso al Superior', html, (modalEl) => {
+      const formEl = modalEl.querySelector('#ia-notice-form');
+      formEl?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await withSubmitLock(formEl, async () => {
+          playTap();
+          try {
+            await callApi('PWA_CREATE_SUPERIOR_NOTICE', {
+              category: modalEl.querySelector('#nt-cat').value,
+              priority: modalEl.querySelector('#nt-prio').value,
+              title: modalEl.querySelector('#nt-title').value.trim(),
+              message: modalEl.querySelector('#nt-msg').value.trim()
+            });
+            playSuccess();
+            ctx.closeModal();
+            ctx.toast('Aviso enviado correctamente.', 'ok');
+            await loadSuperiorNotices();
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo enviar el aviso.', 'err');
+          }
+        });
+      });
+    });
   }
 
   function openDirectFeedbackModal() {
@@ -163,23 +303,531 @@ export async function renderIaView(container, ctx) {
       </form>
     `;
     ctx.openModal('Pedir ajuste o sugerencia', html, (modalEl) => {
-      modalEl.querySelector('#ia-fb-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#ia-fb-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        playTap();
-        try {
-          await callApi('PWA_CREATE_FEEDBACK', {
-            category: modalEl.querySelector('#fb-cat').value,
-            title: modalEl.querySelector('#fb-title').value.trim(),
-            detail: modalEl.querySelector('#fb-detail').value.trim()
-          });
-          playSuccess();
+        await withSubmitLock(formEl, async () => {
+          playTap();
+          try {
+            await callApi('PWA_CREATE_FEEDBACK', {
+              category: modalEl.querySelector('#fb-cat').value,
+              title: modalEl.querySelector('#fb-title').value.trim(),
+              detail: modalEl.querySelector('#fb-detail').value.trim()
+            });
+            playSuccess();
+            ctx.closeModal();
+            ctx.toast('Pedido enviado al Buzón CHS.', 'ok');
+            await loadFeedback();
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo enviar el pedido.', 'err');
+          }
+        });
+      });
+    });
+  }
+
+  async function openReviewForMessage(idx) {
+    const targetMsg = messages[idx];
+    if (!targetMsg) return;
+    const studentsCtx = await loadStudentsContext();
+    const fallbackSede = studentsCtx.sedes[0] || 'Sede Principal';
+
+    let reviewObj = targetMsg.reviewPayload || null;
+    if (!reviewObj && Array.isArray(targetMsg.actions) && targetMsg.actions.length) {
+      reviewObj = {
+        aiOrigin: 'photo',
+        aiWarnings: [],
+        aiRows: targetMsg.actions
+          .filter((a) => a.tool === 'UPSERT_STUDENT')
+          .map((a) => {
+            const parts = String(a.cognomeNome || '').trim().split(/\s+/).filter(Boolean);
+            return {
+              apellido: parts.length > 1 ? parts[0] : '',
+              nombre: parts.length > 1 ? parts.slice(1).join(' ') : (parts[0] || ''),
+              grado: a.grado || '10° Kup (Blanco)',
+              cellulare: a.cellulare || '',
+              dni: a.dni || '',
+              dataDiNascita: a.dataDiNascita || '',
+              sede: a.sede || fallbackSede,
+              turno: a.turno || '',
+              tutor: a.tutor || '',
+              tutorTelefono: a.tutorTelefono || '',
+              email: a.email || '',
+              noteFamiglia: a.noteFamiglia || '',
+              dudosos: []
+            };
+          })
+      };
+    }
+
+    const storedWb = sessionWorkbooks.get(targetMsg.id) || null;
+    const photos = sessionThumbs.get(targetMsg.id) || [];
+
+    const onImportedCb = (summary) => {
+      const count = Number(summary?.importedCount || 0);
+      targetMsg.executed = true;
+      targetMsg.execSummary = `Importados ${count} alumno${count === 1 ? '' : 's'}`;
+      messages.push({
+        id: 'imp-' + Date.now(),
+        role: 'assistant',
+        text: `✅ Se importaron **${count}** alumno${count === 1 ? '' : 's'} correctamente.`,
+        actions: [],
+        ts: new Date().toISOString()
+      });
+      setModuleCache('students', null);
+      saveHistorySafe(messages);
+      if (!destroyed) render();
+    };
+
+    if (reviewObj) {
+      openStudentImportModal(ctx, {
+        ...studentsCtx,
+        preloadedReview: {
+          ...reviewObj,
+          photos
+        },
+        onImported: onImportedCb
+      });
+    } else if (storedWb) {
+      openStudentImportModal(ctx, {
+        ...studentsCtx,
+        preloadedWorkbook: storedWb,
+        preloadedSourceName: targetMsg.workbookMeta?.fileName || 'Planilla',
+        onImported: onImportedCb
+      });
+    }
+  }
+
+  async function openAdjustModal(idx) {
+    const targetMsg = messages[idx];
+    if (!targetMsg || !Array.isArray(targetMsg.actions) || !targetMsg.actions.length) return;
+    const act = targetMsg.actions[0];
+
+    if (act.tool === 'UPSERT_STUDENT' && targetMsg.actions.length === 1) {
+      const studentsCtx = await loadStudentsContext();
+      const beltOpts = ITFU_BELT_OPTIONS.includes(act.grado) ? ITFU_BELT_OPTIONS : [act.grado, ...ITFU_BELT_OPTIONS].filter(Boolean);
+      const html = `
+        <form id="ia-adj-st-form" class="form-stack">
+          <div class="field">
+            <label for="adj-st-name">Apellido y Nombre *</label>
+            <input id="adj-st-name" type="text" required value="${esc(act.cognomeNome || '')}">
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="adj-st-grado">Grado / Cinturón</label>
+              <select id="adj-st-grado">
+                ${beltOpts.map((b) => `<option value="${esc(b)}" ${b === act.grado ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label for="adj-st-tel">Teléfono</label>
+              <input id="adj-st-tel" type="tel" value="${esc(act.cellulare || '')}">
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="adj-st-sede">Sede</label>
+              <select id="adj-st-sede">
+                ${studentsCtx.sedes.map((s) => `<option value="${esc(s)}" ${s === act.sede ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label for="adj-st-turno">Turno</label>
+              <input id="adj-st-turno" type="text" value="${esc(act.turno || '')}">
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-lg">Aplicar ajuste</button>
+        </form>
+      `;
+      ctx.openModal('Ajustar alumno', html, (modalEl) => {
+        modalEl.querySelector('#ia-adj-st-form')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          playTap();
+          targetMsg.actions[0] = {
+            ...act,
+            cognomeNome: modalEl.querySelector('#adj-st-name').value.trim(),
+            grado: modalEl.querySelector('#adj-st-grado').value,
+            cellulare: modalEl.querySelector('#adj-st-tel').value.trim(),
+            sede: modalEl.querySelector('#adj-st-sede').value,
+            turno: modalEl.querySelector('#adj-st-turno').value.trim()
+          };
+          saveHistorySafe(messages);
           ctx.closeModal();
-          ctx.toast('Pedido enviado al Buzón CHS.', 'ok');
-          await loadFeedback();
-        } catch (err) {
-          playError();
-          ctx.toast(err.message || 'No se pudo enviar el pedido.', 'err');
+          render();
+        });
+      });
+      return;
+    }
+
+    if (act.tool === 'UPDATE_CAJA' || act.tool === 'RECORD_STUDENT_FEE') {
+      const studentsCtx = await loadStudentsContext();
+      const accountsList = Array.isArray(profile.accounts) && profile.accounts.length
+        ? profile.accounts
+        : ['Efectivo', 'Transferencia / MP', 'Banco'];
+      const curType = act.tool === 'RECORD_STUDENT_FEE'
+        ? 'cuota'
+        : (act.isIncome ? 'ingreso' : 'gasto');
+      const curAccount = act.tool === 'RECORD_STUDENT_FEE' ? (act.metodo || accountsList[0]) : (act.account || accountsList[0]);
+      const accOptions = accountsList.includes(curAccount) ? accountsList : [curAccount, ...accountsList];
+
+      const html = `
+        <form id="ia-adj-caja-form" class="form-stack">
+          <div class="grid-2">
+            <div class="field">
+              <label for="adj-tipo">Tipo</label>
+              <select id="adj-tipo">
+                <option value="gasto" ${curType === 'gasto' ? 'selected' : ''}>Gasto Caja</option>
+                <option value="ingreso" ${curType === 'ingreso' ? 'selected' : ''}>Ingreso Caja</option>
+                <option value="cuota" ${curType === 'cuota' ? 'selected' : ''}>Cobro de cuota</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="adj-amount">Monto (${esc(curCode)}) *</label>
+              <input id="adj-amount" type="number" min="1" step="any" required value="${Number(act.amount || 0)}">
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="adj-account">Cuenta / Método</label>
+            <select id="adj-account">
+              ${accOptions.map((a) => `<option value="${esc(a)}" ${a === curAccount ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+            </select>
+          </div>
+
+          <div id="adj-student-wrap" class="field ${curType === 'cuota' ? '' : 'hidden'}">
+            <label for="adj-student">Alumno</label>
+            <select id="adj-student">
+              <option value="">— Elegir alumno —</option>
+              ${studentsCtx.existingStudents
+                .map((s) => {
+                  const sel = (act.studentId && s.id === act.studentId) ||
+                    (act.studentName && s.cognomeNome.toLowerCase().includes(act.studentName.toLowerCase()));
+                  return `<option value="${esc(s.id)}" data-name="${esc(s.cognomeNome)}" ${sel ? 'selected' : ''}>${esc(s.cognomeNome)} (${esc(s.sede)})</option>`;
+                })
+                .join('')}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="adj-concept">Concepto / Detalle</label>
+            <input id="adj-concept" type="text" value="${esc(act.concept || 'Cuota mensual')}">
+          </div>
+
+          <button type="submit" class="btn btn-primary btn-lg">Aplicar ajuste</button>
+        </form>
+      `;
+
+      ctx.openModal('Ajustar movimiento', html, (modalEl) => {
+        const tipoEl = modalEl.querySelector('#adj-tipo');
+        const stWrap = modalEl.querySelector('#adj-student-wrap');
+        tipoEl?.addEventListener('change', () => {
+          if (stWrap) stWrap.classList.toggle('hidden', tipoEl.value !== 'cuota');
+        });
+
+        modalEl.querySelector('#ia-adj-caja-form')?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          playTap();
+          const tipo = tipoEl?.value || 'gasto';
+          const amount = Math.abs(Number(modalEl.querySelector('#adj-amount')?.value || 0));
+          const account = modalEl.querySelector('#adj-account')?.value || accountsList[0];
+          const concept = modalEl.querySelector('#adj-concept')?.value.trim() || 'Movimiento Caja';
+
+          if (tipo === 'cuota') {
+            const stSel = modalEl.querySelector('#adj-student');
+            const chosenOpt = stSel?.options[stSel.selectedIndex];
+            const sid = stSel?.value || '';
+            const sname = chosenOpt?.getAttribute('data-name') || act.studentName || '';
+            if (!sid && !sname) {
+              playError();
+              ctx.toast('Elegí un alumno para el cobro de cuota.', 'warn');
+              return;
+            }
+            targetMsg.actions[0] = {
+              tool: 'RECORD_STUDENT_FEE',
+              studentId: sid,
+              studentName: sname,
+              amount,
+              metodo: account,
+              concept
+            };
+          } else {
+            targetMsg.actions[0] = {
+              tool: 'UPDATE_CAJA',
+              isIncome: tipo === 'ingreso',
+              amount,
+              account,
+              concept
+            };
+          }
+
+          saveHistorySafe(messages);
+          ctx.closeModal();
+          render();
+        });
+      });
+    }
+  }
+
+  async function handleAttachPhotos(fileList) {
+    const files = Array.from(fileList || []).slice(0, 5);
+    if (!files.length) return;
+    if (isOfflineEffective() && getConfig().mode !== 'demo') {
+      playError();
+      ctx.toast('Analizar fotos con IA requiere conexión a internet.', 'warn');
+      return;
+    }
+
+    const inputEl = container.querySelector('#ia-input');
+    const caption = String(inputEl?.value || '').trim();
+    if (inputEl) inputEl.value = '';
+
+    playTap();
+    ctx.closeModal();
+
+    const uId = 'u-img-' + Date.now();
+    busy = true;
+    busyLabel = 'Preparando imagen...';
+    backendNotice = '';
+    render();
+
+    try {
+      const compressed = [];
+      for (const f of files) {
+        compressed.push(await compressImageFile(f));
+      }
+
+      sessionThumbs.set(uId, compressed);
+      messages.push({
+        id: uId,
+        role: 'user',
+        text: caption
+          ? `📷 Foto enviada (${compressed.length}): ${caption}`
+          : `📷 Foto${compressed.length > 1 ? `s (${compressed.length})` : ''} enviada${compressed.length > 1 ? 's' : ''}`,
+        actions: [],
+        thumbCount: compressed.length,
+        ts: new Date().toISOString()
+      });
+      saveHistorySafe(messages);
+
+      busyLabel = 'Analizando foto con IA...';
+      render();
+
+      const res = await callApi(
+        'PWA_AI_ANALYZE_IMAGE',
+        {
+          images: compressed.map((im) => ({ mimeType: im.mimeType, data: im.data })),
+          caption
+        },
+        { timeoutMs: 45000 }
+      );
+
+      const d = res?.data || {};
+      const intent = d.intent || 'unknown';
+      const aId = 'a-img-' + Date.now();
+
+      if (intent === 'students') {
+        const rows = Array.isArray(d.rows) ? d.rows : [];
+        const doubts = rows.reduce((s, r) => s + (Array.isArray(r.dudosos) ? r.dudosos.length : 0), 0);
+        sessionThumbs.set(aId, compressed);
+        const studentsCtx = await loadStudentsContext();
+        const fallbackSede = studentsCtx.sedes[0] || 'Sede Principal';
+
+        if (rows.length >= 1 && rows.length <= 3 && doubts === 0) {
+          const actions = rows.map((r) => ({
+            tool: 'UPSERT_STUDENT',
+            cognomeNome: [r.apellido, r.nombre].filter(Boolean).join(' ').trim() || r.cognomeNome || '',
+            sede: r.sede || fallbackSede,
+            turno: r.turno || '',
+            grado: r.grado || '10° Kup (Blanco)',
+            cellulare: r.cellulare || '',
+            dni: r.dni || '',
+            dataDiNascita: r.dataDiNascita || '',
+            tutor: r.tutor || '',
+            tutorTelefono: r.tutorTelefono || '',
+            noteFamiglia: r.noteFamiglia || ''
+          }));
+          messages.push({
+            id: aId,
+            role: 'assistant',
+            text: d.reply || `Leí **${rows.length}** alumno${rows.length === 1 ? '' : 's'} de la foto. Podés confirmar directo o editar antes de guardar.`,
+            actions,
+            reviewPayload: {
+              aiOrigin: 'photo',
+              aiRows: rows,
+              aiWarnings: Array.isArray(d.advertencias) ? d.advertencias : []
+            },
+            ts: new Date().toISOString()
+          });
+        } else {
+          messages.push({
+            id: aId,
+            role: 'assistant',
+            text:
+              d.reply ||
+              `Leí **${rows.length}** alumno${rows.length === 1 ? '' : 's'}${doubts > 0 ? ` (${doubts} dato${doubts === 1 ? '' : 's'} para revisar)` : ''}. Tocá el botón para revisar y confirmar.`,
+            actions: [],
+            reviewPayload: {
+              aiOrigin: 'photo',
+              aiRows: rows,
+              aiWarnings: Array.isArray(d.advertencias) ? d.advertencias : []
+            },
+            ts: new Date().toISOString()
+          });
         }
+      } else {
+        const actions = Array.isArray(d.actions) ? d.actions : [];
+        messages.push({
+          id: aId,
+          role: 'assistant',
+          text: d.reply || 'Analicé la imagen.',
+          actions,
+          ts: new Date().toISOString()
+        });
+      }
+
+      saveHistorySafe(messages);
+      playSuccess();
+    } catch (err) {
+      playError();
+      messages.push({
+        id: 'a-img-err-' + Date.now(),
+        role: 'assistant',
+        text: `⚠️ ${err?.message || 'No se pudo analizar la foto.'}`,
+        actions: [],
+        ts: new Date().toISOString()
+      });
+      saveHistorySafe(messages);
+    } finally {
+      busy = false;
+      busyLabel = '';
+      if (!destroyed) render();
+    }
+  }
+
+  async function handleAttachExcel(file) {
+    if (!file) return;
+    playTap();
+    ctx.closeModal();
+    busy = true;
+    busyLabel = 'Leyendo planilla...';
+    render();
+    try {
+      const parsed = await parseSpreadsheetFile(file);
+      const studentsCtx = await loadStudentsContext();
+      const firstSheetRows = parsed?.sheets?.[0]?.rows || [];
+      const rowEstimate = Math.max(0, firstSheetRows.length - 1);
+
+      messages.push({
+        id: 'u-xls-' + Date.now(),
+        role: 'user',
+        text: `📄 Planilla adjunta: ${file.name}`,
+        actions: [],
+        ts: new Date().toISOString()
+      });
+
+      const aId = 'a-xls-' + Date.now();
+      sessionWorkbooks.set(aId, parsed);
+      const aMsg = {
+        id: aId,
+        role: 'assistant',
+        text: `Planilla **${file.name}** leída (~${rowEstimate} filas). Revisá columnas, duplicados y confirmá para importar.`,
+        actions: [],
+        workbookMeta: { fileName: file.name, rowCount: rowEstimate },
+        ts: new Date().toISOString()
+      };
+      messages.push(aMsg);
+      saveHistorySafe(messages);
+      busy = false;
+      busyLabel = '';
+      render();
+
+      openStudentImportModal(ctx, {
+        ...studentsCtx,
+        preloadedWorkbook: parsed,
+        preloadedSourceName: file.name,
+        onImported: (summary) => {
+          const count = Number(summary?.importedCount || 0);
+          aMsg.executed = true;
+          aMsg.execSummary = `Importados ${count} alumno${count === 1 ? '' : 's'}`;
+          messages.push({
+            id: 'imp-xls-' + Date.now(),
+            role: 'assistant',
+            text: `✅ Se importaron **${count}** alumno${count === 1 ? '' : 's'} desde **${file.name}**.`,
+            actions: [],
+            ts: new Date().toISOString()
+          });
+          setModuleCache('students', null);
+          saveHistorySafe(messages);
+          if (!destroyed) render();
+        }
+      });
+    } catch (err) {
+      busy = false;
+      busyLabel = '';
+      playError();
+      messages.push({
+        id: 'a-xls-err-' + Date.now(),
+        role: 'assistant',
+        text: `⚠️ ${err?.message || 'No se pudo leer la planilla.'}`,
+        actions: [],
+        ts: new Date().toISOString()
+      });
+      saveHistorySafe(messages);
+      if (!destroyed) render();
+    }
+  }
+
+  function openAttachMenuModal() {
+    const html = `
+      <div class="form-stack">
+        <div class="alert-box alert-blue" style="margin:0;font-size:0.84rem;">
+          ${usted
+            ? 'Envíe una foto (lista de alumnos, ficha o ticket/comprobante de Caja) o suba su planilla Excel.'
+            : 'Mandá una foto (lista de alumnos, ficha o ticket/comprobante de Caja) o subí tu planilla Excel.'}
+        </div>
+        <label class="btn btn-primary btn-lg" style="position:relative;overflow:hidden;cursor:pointer;">
+          📸 Sacar foto (alumnos o ticket)
+          <input id="ia-att-cam" type="file" accept="image/*" capture="environment" style="position:absolute;inset:0;opacity:0;cursor:pointer;">
+        </label>
+        <label class="btn btn-outline btn-lg" style="position:relative;overflow:hidden;cursor:pointer;">
+          🖼️ Elegir foto(s) de galería (máx. 5)
+          <input id="ia-att-gal" type="file" accept="image/*" multiple style="position:absolute;inset:0;opacity:0;cursor:pointer;">
+        </label>
+        <label class="btn btn-outline btn-lg" style="position:relative;overflow:hidden;cursor:pointer;">
+          📄 Subir Excel / CSV de alumnos
+          <input id="ia-att-xls" type="file" accept=".xlsx,.csv,.tsv,.txt" style="position:absolute;inset:0;opacity:0;cursor:pointer;">
+        </label>
+        <button type="button" id="ia-att-paste" class="btn btn-outline btn-sm">
+          📋 Pegar filas desde Excel / Google Sheets
+        </button>
+      </div>
+    `;
+    ctx.openModal('Adjuntar al Chat IA', html, (modalEl) => {
+      modalEl.querySelector('#ia-att-cam')?.addEventListener('change', (e) => handleAttachPhotos(e.target.files));
+      modalEl.querySelector('#ia-att-gal')?.addEventListener('change', (e) => handleAttachPhotos(e.target.files));
+      modalEl.querySelector('#ia-att-xls')?.addEventListener('change', (e) => handleAttachExcel(e.target.files?.[0]));
+      modalEl.querySelector('#ia-att-paste')?.addEventListener('click', async () => {
+        playTap();
+        ctx.closeModal();
+        const studentsCtx = await loadStudentsContext();
+        openStudentImportModal(ctx, {
+          ...studentsCtx,
+          initialTab: 'file',
+          onImported: (summary) => {
+            const count = Number(summary?.importedCount || 0);
+            messages.push({
+              id: 'imp-paste-' + Date.now(),
+              role: 'assistant',
+              text: `✅ Se importaron **${count}** alumno${count === 1 ? '' : 's'} desde la tabla pegada.`,
+              actions: [],
+              ts: new Date().toISOString()
+            });
+            setModuleCache('students', null);
+            saveHistorySafe(messages);
+            if (!destroyed) render();
+          }
+        });
       });
     });
   }
@@ -209,9 +857,26 @@ export async function renderIaView(container, ctx) {
       .map((m, idx) => {
         const isUser = m.role === 'user';
         const actions = Array.isArray(m.actions) ? m.actions : [];
-        const actionsHtml =
-          !isUser && actions.length
-            ? `
+        const hasReview = Boolean(m.reviewPayload);
+        const hasWorkbook = Boolean(m.workbookMeta && sessionWorkbooks.has(m.id));
+        const thumbs = sessionThumbs.get(m.id);
+
+        const thumbsHtml =
+          isUser && Array.isArray(thumbs) && thumbs.length
+            ? `<div class="chat-thumb-row">
+                 ${thumbs.map((t, i) => `<img class="chat-thumb-mini" src="${esc(t.dataUrl)}" alt="Foto ${i + 1}">`).join('')}
+               </div>`
+            : '';
+
+        let cardHtml = '';
+        if (!isUser && actions.length) {
+          const canAdjust =
+            actions[0]?.tool === 'UPDATE_CAJA' ||
+            actions[0]?.tool === 'RECORD_STUDENT_FEE' ||
+            actions[0]?.tool === 'UPSERT_STUDENT';
+          const useReviewBtn = hasReview || (actions.length > 1 && actions.every((a) => a.tool === 'UPSERT_STUDENT'));
+
+          cardHtml = `
             <div class="ai-action-card">
               <div class="ai-action-title">${tr('Acciones propuestas', 'Azioni proposte')} (${actions.length})</div>
               <ul class="ai-action-list">
@@ -220,16 +885,41 @@ export async function renderIaView(container, ctx) {
               ${
                 m.executed
                   ? `<div class="badge badge-green">${tr('Ejecutado', 'Eseguito')}${m.execSummary ? `: ${esc(m.execSummary)}` : ''}</div>`
-                  : `<button type="button" class="btn btn-primary btn-sm" data-exec-idx="${idx}" style="width:100%;">${tr('Confirmar y Ejecutar', 'Conferma ed Esegui')}</button>`
+                  : `<div class="ai-action-btns">
+                       <button type="button" class="btn btn-primary btn-sm" data-exec-idx="${idx}" style="flex:1;">${tr('Confirmar y guardar', 'Conferma e salva')}</button>
+                       ${
+                         useReviewBtn
+                           ? `<button type="button" class="btn btn-outline btn-sm" data-review-idx="${idx}">✏️ Editar</button>`
+                           : canAdjust
+                             ? `<button type="button" class="btn btn-outline btn-sm" data-adjust-idx="${idx}">✏️ Ajustar</button>`
+                             : ''
+                       }
+                     </div>`
               }
             </div>
-          `
-            : '';
+          `;
+        } else if (!isUser && (hasReview || hasWorkbook)) {
+          const count = hasReview ? (m.reviewPayload.aiRows?.length || 0) : (m.workbookMeta?.rowCount || 0);
+          const btnLabel = hasWorkbook
+            ? '✏️ Revisar y confirmar planilla'
+            : `✏️ Revisar y confirmar (${count})`;
+          cardHtml = `
+            <div class="ai-action-card">
+              <div class="ai-action-title">${hasWorkbook ? 'Planilla lista para revisar' : 'Alumnos detectados'}</div>
+              ${
+                m.executed
+                  ? `<div class="badge badge-green">${esc(m.execSummary || 'Importado')}</div>`
+                  : `<button type="button" class="btn btn-primary btn-sm" data-review-idx="${idx}" style="width:100%;">${esc(btnLabel)}</button>`
+              }
+            </div>
+          `;
+        }
 
         return `
           <div class="chat-msg ${isUser ? 'is-user' : 'is-ai'}">
+            ${thumbsHtml}
             <div class="chat-bubble ${isUser ? 'is-user' : 'is-ai'}">${formatChatText(m.text)}</div>
-            ${actionsHtml}
+            ${cardHtml}
           </div>
         `;
       })
@@ -270,6 +960,40 @@ export async function renderIaView(container, ctx) {
          </details>`
       : '';
 
+    const showSuperiorNoticesBox = (isRedChs || isDemo) && profile.role !== 'master';
+    const superiorNoticesBoxHtml = showSuperiorNoticesBox
+      ? `<details class="card" style="padding:10px 12px;margin-bottom:8px;">
+           <summary style="display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;font-size:0.86rem;font-weight:700;">
+             <span>📣 Avisos al Superior (${superiorNotices.length})</span>
+             <button type="button" id="ia-new-notice-btn" class="btn btn-outline btn-sm">+ Nuevo aviso</button>
+           </summary>
+           <div class="form-stack" style="margin-top:10px;">
+             <div class="hint" style="margin:0;">${usted
+               ? `Solo novedades operativas para ${esc(superiorName || 'su superior')}. No incluya datos privados de alumnos ni caja privada.`
+               : `Solo novedades operativas para ${esc(superiorName || 'tu superior')}. No incluyas datos privados de alumnos ni caja privada.`}</div>
+             ${
+               superiorNotices.length
+                 ? superiorNotices
+                     .slice(0, 8)
+                     .map((nt) => {
+                       const stCls = nt.status === 'Resuelto' ? 'badge-green' : nt.status === 'Leído' ? 'badge-blue' : 'badge-amber';
+                       return `
+                         <div class="dojang-edit-card" style="padding:8px 10px;">
+                           <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">
+                             <strong style="font-size:0.84rem;">${nt.priority === 'alta' ? '🔴 ' : ''}${esc(nt.title)}</strong>
+                             <span class="badge ${stCls}">${esc(nt.status)}</span>
+                           </div>
+                           <div class="hint" style="margin:3px 0 0;">${esc(nt.category)} · ${esc(nt.message)}</div>
+                           ${nt.reply ? `<div class="alert-box alert-blue" style="margin:6px 0 0;padding:6px 8px;font-size:0.78rem;"><strong>Respuesta:</strong> ${esc(nt.reply)}</div>` : ''}
+                         </div>`;
+                     })
+                     .join('')
+                 : `<div class="hint">${usted ? 'Aún no ha enviado avisos a su superior.' : 'Todavía no enviaste avisos a tu superior.'}</div>`
+             }
+           </div>
+         </details>`
+      : '';
+
     container.innerHTML = `
       <div class="chat-wrap">
         <div class="card" style="padding:12px 14px;margin-bottom:8px;">
@@ -292,6 +1016,7 @@ export async function renderIaView(container, ctx) {
         </div>
 
         ${feedbackBoxHtml}
+        ${superiorNoticesBoxHtml}
         ${backendNotice ? `<div class="alert-box alert-amber" style="margin-bottom:8px;">${esc(backendNotice)}</div>` : ''}
 
         <div id="ia-thread" class="chat-thread">${renderThreadHtml()}</div>
@@ -305,7 +1030,12 @@ export async function renderIaView(container, ctx) {
         </div>
 
         <form id="ia-form" class="chat-composer">
-          <input id="ia-input" type="text" placeholder="${tr('Ej: ¿Quién debe cuota este mes?', 'Es: Chi ha la quota scaduta?')}" autocomplete="off" ${busy ? 'disabled' : ''}>
+          ${
+            canAttach
+              ? `<button type="button" id="ia-attach-btn" class="btn btn-outline btn-sm attach-btn" aria-label="Adjuntar foto o Excel" title="Adjuntar foto o Excel" ${busy ? 'disabled' : ''}>📎</button>`
+              : ''
+          }
+          <input id="ia-input" type="text" placeholder="${tr(busy ? (busyLabel || 'Procesando...') : 'Escribí, dictá o adjuntá foto/Excel...', 'Es: Chi ha la quota scaduta?')}" autocomplete="off" ${busy ? 'disabled' : ''}>
           <button type="button" id="ia-mic-btn" class="btn ${listening ? 'btn-danger is-listening' : 'btn-outline'} btn-sm mic-btn" aria-label="${tr('Dictar por voz', 'Dettatura vocale')}" aria-pressed="${listening ? 'true' : 'false'}" ${busy ? 'disabled' : ''}>
             <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
           </button>
@@ -319,11 +1049,23 @@ export async function renderIaView(container, ctx) {
     const threadEl = container.querySelector('#ia-thread');
     if (threadEl) threadEl.scrollTop = threadEl.scrollHeight;
 
+    container.querySelector('#ia-attach-btn')?.addEventListener('click', () => {
+      playTap();
+      openAttachMenuModal();
+    });
+
     container.querySelector('#ia-new-fb-btn')?.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       playTap();
       openDirectFeedbackModal();
+    });
+
+    container.querySelector('#ia-new-notice-btn')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      playTap();
+      openDirectNoticeModal();
     });
 
     container.querySelector('#ia-lang-btn')?.addEventListener('click', () => {
@@ -399,6 +1141,8 @@ export async function renderIaView(container, ctx) {
 
     container.querySelector('#ia-clear-btn')?.addEventListener('click', () => {
       playTap();
+      sessionThumbs.clear();
+      sessionWorkbooks.clear();
       messages = [
         {
           id: 'welcome-' + Date.now(),
@@ -409,7 +1153,7 @@ export async function renderIaView(container, ctx) {
         }
       ];
       backendNotice = '';
-      setAiChatHistory(messages);
+      saveHistorySafe(messages);
       render();
     });
 
@@ -422,6 +1166,22 @@ export async function renderIaView(container, ctx) {
           input.value = prompt;
           input.focus();
         }
+      });
+    });
+
+    container.querySelectorAll('[data-review-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        const idx = parseInt(btn.getAttribute('data-review-idx'), 10);
+        openReviewForMessage(idx);
+      });
+    });
+
+    container.querySelectorAll('[data-adjust-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        const idx = parseInt(btn.getAttribute('data-adjust-idx'), 10);
+        openAdjustModal(idx);
       });
     });
 
@@ -445,9 +1205,15 @@ export async function renderIaView(container, ctx) {
             actions: [],
             ts: new Date().toISOString()
           });
-          setAiChatHistory(messages);
+          saveHistorySafe(messages);
           playSuccess();
           ctx.toast(tr('Acción ejecutada.', 'Azione eseguita.'), 'ok');
+          if (targetMsg.actions.some((a) => a.tool === 'UPSERT_STUDENT' || a.tool === 'RECORD_STUDENT_FEE')) {
+            setModuleCache('students', null);
+          }
+          if (targetMsg.actions.some((a) => a.tool === 'UPDATE_CAJA' || a.tool === 'RECORD_STUDENT_FEE')) {
+            setModuleCache('caja', null);
+          }
           if (targetMsg.actions.some((a) => a.tool === 'SUBMIT_FEEDBACK')) {
             await loadFeedback();
           } else {
@@ -456,80 +1222,86 @@ export async function renderIaView(container, ctx) {
         } catch (err) {
           playError();
           btn.disabled = false;
-          btn.textContent = tr('Confirmar y Ejecutar', 'Conferma ed Esegui');
+          btn.textContent = tr('Confirmar y guardar', 'Conferma e salva');
           ctx.toast(err.message || tr('No se pudo ejecutar la acción.', 'Impossibile eseguire l\'azione.'), 'err');
         }
       });
     });
 
-    container.querySelector('#ia-form')?.addEventListener('submit', async (e) => {
+    const iaForm = container.querySelector('#ia-form');
+    iaForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (busy) return;
-      const input = container.querySelector('#ia-input');
-      const text = (input?.value || '').trim();
-      if (!text) return;
+      await withSubmitLock(iaForm, async () => {
+        const input = container.querySelector('#ia-input');
+        const text = (input?.value || '').trim();
+        if (!text) return;
 
-      playTap();
-      messages.push({
-        id: 'u-' + Date.now(),
-        role: 'user',
-        text,
-        actions: [],
-        ts: new Date().toISOString()
-      });
-      setAiChatHistory(messages);
-      busy = true;
-      backendNotice = '';
-      render();
-
-      try {
-        const res = await callApi('PWA_AI_CHAT', { message: text });
-        const reply = res?.data?.reply || 'Listo.';
-        const actions = Array.isArray(res?.data?.actions) ? res.data.actions : [];
+        playTap();
         messages.push({
-          id: 'a-' + Date.now(),
-          role: 'assistant',
-          text: reply,
-          actions,
+          id: 'u-' + Date.now(),
+          role: 'user',
+          text,
+          actions: [],
           ts: new Date().toISOString()
         });
-        setAiChatHistory(messages);
-        playSuccess();
-      } catch (err) {
-        playError();
-        if (err.errorCode === 'UNKNOWN_ACTION') {
-          backendNotice =
-            'Tu WebApp /exec necesita gas_bot v8.15 para activar Chat IA en vivo; en Modo Demo podés probarlo ya.';
-          messages.push({
-            id: 'a-err-' + Date.now(),
-            role: 'assistant',
-            text: 'Todavía falta activar el endpoint `PWA_AI_CHAT` en tu Apps Script (`v8.15`). Mientras tanto podés usar el bot de Telegram o probar este chat en **Modo Demo**.',
-            actions: [],
-            ts: new Date().toISOString()
-          });
-        } else {
-          messages.push({
-            id: 'a-err-' + Date.now(),
-            role: 'assistant',
-            text: `⚠️ ${err.message || 'No se pudo consultar a la IA.'}`,
-            actions: [],
-            ts: new Date().toISOString()
-          });
-        }
-        setAiChatHistory(messages);
-      } finally {
-        busy = false;
+        saveHistorySafe(messages);
+        busy = true;
+        busyLabel = 'Pensando...';
+        backendNotice = '';
         render();
-      }
+
+        try {
+          const res = await callApi('PWA_AI_CHAT', { message: text });
+          const reply = res?.data?.reply || 'Listo.';
+          const actions = Array.isArray(res?.data?.actions) ? res.data.actions : [];
+          messages.push({
+            id: 'a-' + Date.now(),
+            role: 'assistant',
+            text: reply,
+            actions,
+            ts: new Date().toISOString()
+          });
+          saveHistorySafe(messages);
+          playSuccess();
+        } catch (err) {
+          playError();
+          if (err.errorCode === 'UNKNOWN_ACTION') {
+            backendNotice =
+              'Tu WebApp /exec necesita gas_bot v8.15 para activar Chat IA en vivo; en Modo Demo podés probarlo ya.';
+            messages.push({
+              id: 'a-err-' + Date.now(),
+              role: 'assistant',
+              text: 'Todavía falta activar el endpoint `PWA_AI_CHAT` en tu Apps Script (`v8.15`). Mientras tanto podés usar el bot de Telegram o probar este chat en **Modo Demo**.',
+              actions: [],
+              ts: new Date().toISOString()
+            });
+          } else {
+            messages.push({
+              id: 'a-err-' + Date.now(),
+              role: 'assistant',
+              text: `⚠️ ${err.message || 'No se pudo consultar a la IA.'}`,
+              actions: [],
+              ts: new Date().toISOString()
+            });
+          }
+          saveHistorySafe(messages);
+        } finally {
+          busy = false;
+          busyLabel = '';
+          render();
+        }
+      });
     });
   }
 
   render();
   loadFeedback();
+  loadSuperiorNotices();
 
   return {
     refresh: async () => {
-      await loadFeedback();
+      await Promise.all([loadFeedback(), loadSuperiorNotices()]);
       render();
     },
     destroy: () => {

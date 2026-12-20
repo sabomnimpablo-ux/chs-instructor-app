@@ -90,7 +90,7 @@ export async function testLiveConnection(rawUrl) {
   }
 
   if (data && (data.errorCode === 'AUTH_EXPIRED' || data.ok === true)) {
-    const label = /workers\.dev/i.test(endpoint) ? 'Red CHS D1 (Workers) conectada.' : 'Backend gas_bot v8.22 conectado (CORS OK).';
+    const label = /workers\.dev/i.test(endpoint) ? 'Red CHS D1 (Workers) conectada.' : 'Backend gas_bot v8.30 conectado (CORS OK).';
     return { ok: true, message: label };
   }
   return { ok: false, message: mapFriendlyApiError(data) };
@@ -107,6 +107,9 @@ export async function callApi(action, payload = {}, options = {}) {
       const err = new Error('Sin conexión (modo offline simulado)');
       err.isNetworkError = true;
       throw err;
+    }
+    if (typeof options.demoDelayMs === 'number' && options.demoDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, options.demoDelayMs));
     }
     const res = handleMockApi(action, payload, reqId, token);
     if (!res.ok && res.errorCode === 'AUTH_EXPIRED') {
@@ -135,6 +138,11 @@ export async function callApi(action, payload = {}, options = {}) {
     throw err;
   }
 
+  const defaultTimeoutMs = /script\.google\.com/i.test(endpoint) ? 18000 : 12000;
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : defaultTimeoutMs;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
   let response;
   try {
     response = await fetch(endpoint, {
@@ -143,6 +151,7 @@ export async function callApi(action, payload = {}, options = {}) {
         'Content-Type': 'text/plain;charset=utf-8'
       },
       redirect: 'follow',
+      signal: controller ? controller.signal : undefined,
       body: JSON.stringify({
         channel: 'pwa',
         action,
@@ -152,10 +161,19 @@ export async function callApi(action, payload = {}, options = {}) {
       })
     });
   } catch (networkErr) {
+    if (networkErr && networkErr.name === 'AbortError') {
+      const err = new Error('Tiempo de espera agotado (reintento automático)');
+      err.isNetworkError = true;
+      err.isTimeout = true;
+      err.cause = networkErr;
+      throw err;
+    }
     const err = new Error('Error de red al conectar con el servidor');
     err.isNetworkError = true;
     err.cause = networkErr;
     throw err;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 
   if (!response.ok) {
@@ -198,12 +216,18 @@ export async function callRedAdminApi(action, payload = {}, options = {}) {
   const token = options.token ?? redSession?.token ?? '';
   const reqId = options.reqId || generateReqId();
 
+  const defaultTimeoutMs = /script\.google\.com/i.test(endpoint) ? 18000 : 12000;
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : defaultTimeoutMs;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
   let response;
   try {
     response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       redirect: 'follow',
+      signal: controller ? controller.signal : undefined,
       body: JSON.stringify({
         channel: 'pwa',
         action,
@@ -213,10 +237,19 @@ export async function callRedAdminApi(action, payload = {}, options = {}) {
       })
     });
   } catch (networkErr) {
+    if (networkErr && networkErr.name === 'AbortError') {
+      const err = new Error('Tiempo de espera agotado al conectar con Red CHS');
+      err.isNetworkError = true;
+      err.isTimeout = true;
+      err.cause = networkErr;
+      throw err;
+    }
     const err = new Error('Error de red al conectar con Red CHS');
     err.isNetworkError = true;
     err.cause = networkErr;
     throw err;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 
   if (!response.ok) {

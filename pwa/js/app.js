@@ -20,11 +20,16 @@ import {
 import { resetDemoDb } from './mockData.js';
 import {
   flushQueue,
+  getFailedCount,
   getPendingCount,
+  getSyncStatusSnapshot,
   initOfflineSyncListener,
-  subscribeQueueChange
+  subscribeQueueChange,
+  subscribeSyncComplete
 } from './offlineQueue.js';
+import { openSyncPanelModal } from './syncPanel.js';
 import { playCash, playError, playSuccess, playTap, unlockAudio } from './sound.js';
+import { renderInicioView } from './views/inicio.js';
 import { renderAsistenciaView } from './views/asistencia.js';
 import { renderCajaView } from './views/caja.js';
 import { renderInfoView } from './views/info.js';
@@ -32,16 +37,21 @@ import { renderExamenView } from './views/examen.js';
 import { renderStockView } from './views/stock.js';
 import { renderIaView } from './views/ia.js';
 import { renderMendozaView } from './views/mendoza.js';
+import { renderInternacionalView } from './views/internacional.js';
 import { renderVolanteoView } from './views/volanteo.js';
 import { renderMasView } from './views/mas.js';
 import { renderEnlacesView, renderReportesView } from './views/herramientas.js';
 import { openHoyModal } from './views/hoy.js';
 import { openDojangProfileModal } from './dojangProfileModal.js';
 
-const PWA_VERSION = 'v27';
-const BACKEND_VERSION = 'gas_bot v8.22 / Red CHS D1 v1.11.0';
+const PWA_VERSION = 'v46';
+const BACKEND_VERSION = 'gas_bot v8.35 / Red CHS D1 v1.21.0';
 
-let currentTab = 'asistencia';
+let profileRefreshInFlight = null;
+let lastProfileRefreshAt = 0;
+
+let currentTab = 'inicio';
+let previousTab = 'inicio';
 let currentViewController = null;
 let navEpoch = 0;
 
@@ -128,12 +138,21 @@ function openModal(title, bodyHtml, onMount) {
 function updateStatusBar() {
   const cfg = getConfig();
   const offline = isOfflineEffective();
-  const pending = getPendingCount();
+  const snap = getSyncStatusSnapshot();
+  const pending = snap.pendingCount;
+  const failed = snap.failedCount;
+  const totalBadge = pending + failed;
 
-  statusPill.classList.remove('is-demo', 'is-offline');
-  if (offline) {
+  statusPill.classList.remove('is-demo', 'is-offline', 'is-syncing', 'is-error');
+  if (failed > 0) {
+    statusPill.classList.add('is-error');
+    statusText.textContent = tr('Revisar', 'Controlla');
+  } else if (offline) {
     statusPill.classList.add('is-offline');
     statusText.textContent = cfg.simulateOffline ? tr('Offline (Sim)', 'Offline (Sim)') : tr('Sin señal', 'Offline');
+  } else if (snap.flushing || pending > 0) {
+    statusPill.classList.add('is-syncing');
+    statusText.textContent = tr('Subiendo', 'Invio...');
   } else if (cfg.mode === 'demo') {
     statusPill.classList.add('is-demo');
     statusText.textContent = 'Demo';
@@ -141,8 +160,8 @@ function updateStatusBar() {
     statusText.textContent = tr('En Vivo', 'Live');
   }
 
-  if (pending > 0) {
-    queueBadge.textContent = String(pending);
+  if (totalBadge > 0) {
+    queueBadge.textContent = String(totalBadge);
     queueBadge.classList.remove('hidden');
   } else {
     queueBadge.classList.add('hidden');
@@ -161,12 +180,17 @@ async function switchTab(tab) {
   const epoch = ++navEpoch;
   currentViewController?.destroy?.();
   currentViewController = null;
+  if (tab !== currentTab) previousTab = currentTab;
   currentTab = tab;
   const tabTitle = getTabTitle(tab);
   topbarTitle.textContent = tabTitle;
 
-  const masChildren = new Set(['mas', 'volanteo', 'examen', 'stock', 'mendoza', 'enlaces', 'reportes']);
-  const navHighlight = masChildren.has(tab) ? 'mas' : tab;
+  const masChildren = new Set(['mas', 'volanteo', 'examen', 'stock', 'mendoza', 'internacional', 'enlaces', 'reportes']);
+  const navHighlight = tab === 'info'
+    ? (previousTab === 'mas' ? 'mas' : 'inicio')
+    : masChildren.has(tab)
+      ? 'mas'
+      : tab;
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-tab') === navHighlight);
   });
@@ -181,6 +205,14 @@ async function switchTab(tab) {
     toast,
     switchToDemoMode,
     openSettings: openSettingsModal,
+    openSyncPanel: () =>
+      openSyncPanelModal({
+        openModal,
+        closeModal,
+        toast,
+        refreshCurrentView: () => currentViewController?.refresh?.()
+      }),
+    refreshCurrentView: () => currentViewController?.refresh?.(),
     openHoy: () =>
       openHoyModal({
         openModal,
@@ -198,25 +230,32 @@ async function switchTab(tab) {
   let targetEl = viewContainer;
   const profileNow = getProfile();
   const sub = profileNow.subscription;
+  const subStatus = sub?.status || '';
   const needsSubBanner =
     isFeatureEnabled('showSubscription') &&
     sub &&
-    (sub.status === 'suspended' || sub.status === 'grace' || (sub.status === 'trial' && sub.daysLeft !== null && sub.daysLeft <= 5));
+    (['suspended', 'grace', 'past_due', 'trial_card_required'].includes(subStatus) ||
+      (subStatus === 'trial' && sub.daysLeft !== null && sub.daysLeft !== undefined && sub.daysLeft <= 2));
 
-  const subBannerHtml = needsSubBanner
-    ? `<div class="alert-box ${sub.status === 'suspended' ? 'alert-red' : 'alert-amber'}" style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-         <span>${
-           sub.status === 'suspended'
-             ? 'Suscripción vencida (solo lectura).'
-             : sub.status === 'grace'
-               ? 'Suscripción en período de gracia.'
-               : `Prueba gratis: quedan ${sub.daysLeft} días.`
-         }</span>
-         <button type="button" id="top-sub-btn" class="btn btn-outline btn-sm">Mi Suscripción</button>
-       </div>`
-    : '';
+  const subBannerHtml = needsSubBanner ? buildSubscriptionBannerHtml(sub) : '';
 
-  if (tab === 'volanteo' || tab === 'examen' || tab === 'stock' || tab === 'mendoza' || tab === 'enlaces' || tab === 'reportes') {
+  if (tab === 'info') {
+    const backTarget = previousTab === 'mas' ? 'mas' : 'inicio';
+    const backLabel = backTarget === 'mas' ? tr('← Más', '← Altro') : tr('← Inicio', '← Home');
+    viewContainer.innerHTML = `
+      ${subBannerHtml}
+      <div class="subview-backbar">
+        <button type="button" id="subview-back-btn" class="btn btn-outline btn-sm">${backLabel}</button>
+        <span class="hint" style="font-weight:700;">${tabTitle}</span>
+      </div>
+      <div id="subview-body"></div>
+    `;
+    viewContainer.querySelector('#subview-back-btn')?.addEventListener('click', () => {
+      playTap();
+      switchTab(backTarget);
+    });
+    targetEl = viewContainer.querySelector('#subview-body');
+  } else if (tab === 'volanteo' || tab === 'examen' || tab === 'stock' || tab === 'mendoza' || tab === 'internacional' || tab === 'enlaces' || tab === 'reportes') {
     viewContainer.innerHTML = `
       ${subBannerHtml}
       <div class="subview-backbar">
@@ -241,28 +280,54 @@ async function switchTab(tab) {
   });
 
   let controller = null;
-  if (tab === 'asistencia') {
-    controller = await renderAsistenciaView(targetEl, ctx);
-  } else if (tab === 'caja') {
-    controller = await renderCajaView(targetEl, ctx);
-  } else if (tab === 'info') {
-    controller = await renderInfoView(targetEl, ctx);
-  } else if (tab === 'ia') {
-    controller = await renderIaView(targetEl, ctx);
-  } else if (tab === 'mas') {
-    controller = await renderMasView(targetEl, ctx);
-  } else if (tab === 'volanteo') {
-    controller = await renderVolanteoView(targetEl, ctx);
-  } else if (tab === 'mendoza') {
-    controller = await renderMendozaView(targetEl, ctx);
-  } else if (tab === 'examen') {
-    controller = await renderExamenView(targetEl, ctx);
-  } else if (tab === 'enlaces') {
-    controller = await renderEnlacesView(targetEl, ctx);
-  } else if (tab === 'reportes') {
-    controller = await renderReportesView(targetEl, ctx);
-  } else {
-    controller = await renderStockView(targetEl, ctx);
+  try {
+    if (tab === 'inicio') {
+      controller = await renderInicioView(targetEl, ctx);
+    } else if (tab === 'asistencia') {
+      controller = await renderAsistenciaView(targetEl, ctx);
+    } else if (tab === 'caja') {
+      controller = await renderCajaView(targetEl, ctx);
+    } else if (tab === 'info') {
+      controller = await renderInfoView(targetEl, ctx);
+    } else if (tab === 'ia') {
+      controller = await renderIaView(targetEl, ctx);
+    } else if (tab === 'mas') {
+      controller = await renderMasView(targetEl, ctx);
+    } else if (tab === 'volanteo') {
+      controller = await renderVolanteoView(targetEl, ctx);
+    } else if (tab === 'mendoza') {
+      controller = await renderMendozaView(targetEl, ctx);
+    } else if (tab === 'internacional') {
+      if (!isFeatureEnabled('internacional')) {
+        return switchTab('mas');
+      }
+      controller = await renderInternacionalView(targetEl, ctx);
+    } else if (tab === 'examen') {
+      controller = await renderExamenView(targetEl, ctx);
+    } else if (tab === 'enlaces') {
+      controller = await renderEnlacesView(targetEl, ctx);
+    } else if (tab === 'reportes') {
+      controller = await renderReportesView(targetEl, ctx);
+    } else {
+      controller = await renderStockView(targetEl, ctx);
+    }
+  } catch (err) {
+    console.error('Error rendering view:', tab, err);
+    if (epoch === navEpoch && targetEl) {
+      targetEl.innerHTML = `
+        <div class="card">
+          <div class="alert-box alert-red">
+            ${tr('No se pudo cargar esta pantalla. Intentá actualizar la app o volver a intentar.', 'Impossibile caricare questa schermata. Prova ad aggiornare l\'app o riprova.')}
+          </div>
+          <button type="button" id="view-retry-btn" class="btn btn-outline" style="width:100%;margin-top:8px;">${tr('Reintentar', 'Riprova')}</button>
+        </div>
+      `;
+      targetEl.querySelector('#view-retry-btn')?.addEventListener('click', () => {
+        playTap();
+        switchTab(tab);
+      });
+    }
+    return;
   }
 
   if (epoch !== navEpoch) {
@@ -444,46 +509,260 @@ function syncInstallUi() {
   }
 }
 
+function syncSidebarProfileMeta() {
+  const profile = getProfile();
+  const sideTitle = document.querySelector('.sidebar-brand strong');
+  const sideSub = document.querySelector('.sidebar-brand small');
+  if (sideTitle) sideTitle.textContent = profile.displayName || 'CHS Instructor';
+  if (sideSub) sideSub.textContent = `${profile.danRank ? `${profile.danRank}° Dan · ` : ''}ITFU · ${profile.currency || 'EUR'}`;
+}
+
+async function refreshRemoteProfile({ force = false, rerender = true } = {}) {
+  const cfg = getConfig();
+  if (cfg.mode !== 'live' || !isCloudflareBackendUrl(cfg.apiUrl) || isOfflineEffective()) return false;
+  const sess = getSession();
+  if (!sess?.token) return false;
+  const now = Date.now();
+  if (!force && now - lastProfileRefreshAt < 5 * 60 * 1000) return false;
+  if (profileRefreshInFlight) return profileRefreshInFlight;
+
+  profileRefreshInFlight = (async () => {
+    try {
+      const res = await callApi('PWA_GET_PROFILE', {}, { timeoutMs: 8000 });
+      const nextProfile = res?.data?.profile;
+      if (!nextProfile || typeof nextProfile !== 'object') return false;
+      lastProfileRefreshAt = Date.now();
+      const curSess = getSession();
+      if (!curSess?.token) return false;
+      const changed = JSON.stringify(curSess.profile || null) !== JSON.stringify(nextProfile);
+      setSession({ ...curSess, profile: nextProfile });
+      if (changed) {
+        applyShellTranslations();
+        syncSidebarProfileMeta();
+        if (rerender && !appShell.classList.contains('hidden')) {
+          await switchTab(currentTab);
+        }
+      }
+      return changed;
+    } catch (_) {
+      return false;
+    } finally {
+      profileRefreshInFlight = null;
+    }
+  })();
+
+  return profileRefreshInFlight;
+}
+
 function showApp() {
   loginScreen.classList.add('hidden');
   appShell.classList.remove('hidden');
   applyShellTranslations();
   applyTheme();
   syncInstallUi();
-  const profile = getProfile();
-  const sideTitle = document.querySelector('.sidebar-brand strong');
-  const sideSub = document.querySelector('.sidebar-brand small');
-  if (sideTitle) sideTitle.textContent = profile.displayName || 'CHS Instructor';
-  if (sideSub) sideSub.textContent = `${profile.danRank ? `${profile.danRank}° Dan · ` : ''}ITFU · ${profile.currency || 'EUR'}`;
+  syncSidebarProfileMeta();
   updateStatusBar();
   updateSoundButton();
   switchTab(currentTab);
+  refreshRemoteProfile({ force: true, rerender: true }).catch(() => {});
+  if (!isOfflineEffective() && getPendingCount() > 0) {
+    flushQueue().catch(() => {});
+  }
+}
+
+function escSub(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildSubscriptionBannerHtml(sub) {
+  const u = isUsted();
+  const st = sub?.status || '';
+  const daysLeft = Number(sub?.daysLeft ?? 0);
+  const graceLeft = Number(sub?.graceDaysLeft ?? 0);
+  let text = '';
+  let cls = 'alert-amber';
+  let btn = tr('Mi Suscripción', 'Il Mio Abbonamento');
+  if (st === 'trial_card_required') {
+    cls = 'alert-red';
+    text = u
+      ? 'Finalizó su semana de prueba. Active sus 30 días gratis con tarjeta para seguir guardando cambios.'
+      : 'Terminó tu semana de prueba. Activá tus 30 días gratis con tarjeta para seguir guardando cambios.';
+    btn = tr('Activar 30d gratis', 'Attiva 30gg gratis');
+  } else if (st === 'suspended') {
+    cls = 'alert-red';
+    text = u
+      ? 'Suscripción vencida (solo lectura). Sus datos están intactos.'
+      : tr('Suscripción vencida (solo lectura). Tus datos están intactos.', 'Abbonamento scaduto (sola lettura).');
+  } else if (st === 'past_due') {
+    text = u
+      ? `No se pudo cobrar la cuota: le quedan ${graceLeft} días para actualizar la tarjeta.`
+      : `No se pudo cobrar la cuota: te quedan ${graceLeft} días para actualizar la tarjeta.`;
+  } else if (st === 'grace') {
+    text = `Suscripción en período de gracia (${graceLeft} días).`;
+  } else if (st === 'trial') {
+    const when = daysLeft <= 0 ? (u ? 'hoy es su último día gratis' : 'hoy es tu último día gratis') : `${u ? 'le quedan' : 'te quedan'} ${daysLeft} días`;
+    text = u ? `Prueba gratis: ${when}. Active su mes gratis con tarjeta.` : `Prueba gratis: ${when}. Activá tu mes gratis con tarjeta.`;
+    btn = tr('Activar 30d gratis', 'Attiva 30gg gratis');
+  }
+  return `<div class="alert-box ${cls}" style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+       <span>${escSub(text)}</span>
+       <button type="button" id="top-sub-btn" class="btn btn-outline btn-sm" style="flex-shrink:0;">${escSub(btn)}</button>
+     </div>`;
+}
+
+async function startBillingRedirect(action, btn) {
+  const oldTxt = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = tr('Abriendo pago seguro…', 'Apertura pagamento sicuro…');
+  }
+  try {
+    const res = await callApi(action, { returnUrl: `${window.location.origin}${window.location.pathname}` }, { timeoutMs: 20000 });
+    const url = res?.data?.url;
+    if (!url) throw new Error(tr('No se recibió el enlace de pago.', 'Link di pagamento non ricevuto.'));
+    playTap();
+    window.location.assign(url);
+  } catch (err) {
+    playError();
+    toast(err.message || tr('No se pudo abrir el pago.', 'Impossibile aprire il pagamento.'), 'err');
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = oldTxt;
+    }
+  }
 }
 
 function openSubscriptionModal() {
   const profile = getProfile();
-  const sub = profile.subscription || { status: 'trial', label: tr('Prueba gratis', 'Prova gratuita'), paidUntil: '', daysLeft: 30 };
+  const u = isUsted();
+  const sub = profile.subscription || { status: 'trial', label: tr('Prueba gratis', 'Prova gratuita'), paidUntil: '', daysLeft: null };
   const sup = sub.superiorBilling || {};
+  const st = sub.status || 'trial';
+  const priceLabel = sub.priceLabel || '11,17 €/mes';
+  const stripeOn = sub.stripeEnabled === true;
+  const hasStripeSub = sub.hasStripeSubscription === true;
+  const trialEligible = sub.trialEligible !== false;
   const badgeCls =
-    sub.status === 'suspended' ? 'badge-red' : sub.status === 'grace' ? 'badge-amber' : sub.status === 'active' ? 'badge-green' : 'badge-blue';
+    st === 'suspended' || st === 'trial_card_required'
+      ? 'badge-red'
+      : st === 'grace' || st === 'past_due'
+        ? 'badge-amber'
+        : st === 'active'
+          ? 'badge-green'
+          : 'badge-blue';
   const waMsg = `¡Hola${sup.name ? ` ${sup.name}` : ''}! Te envío el comprobante para renovar la suscripción de mi App CHS (${profile.loginHandle || profile.userId} · ${profile.displayName}).`;
   const digits = String(sup.phone || '').replace(/\D+/g, '');
   const waUrl = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(waMsg)}` : `https://wa.me/?text=${encodeURIComponent(waMsg)}`;
 
+  const showTimeline = trialEligible && !hasStripeSub && (st === 'trial' || st === 'trial_card_required');
+  const timelineHtml = showTimeline
+    ? `<div class="kv-grid" style="grid-template-columns:1fr;gap:6px;">
+         <div class="kv-item"><small>${tr('Días 1 a 7', 'Giorni 1-7')}</small><strong>${u ? 'Gratis, solo con sus datos' : 'Gratis, solo con tus datos'}${st === 'trial' ? ' ✓' : ''}</strong></div>
+         <div class="kv-item"><small>${tr('Siguientes 30 días', 'Successivi 30 giorni')}</small><strong>${tr('Gratis activando tarjeta', 'Gratis attivando la carta')}</strong></div>
+         <div class="kv-item"><small>${tr('Desde el día 31', 'Dal giorno 31')}</small><strong>${escSub(priceLabel)} · ${u ? 'cancelable cuando desee' : 'cancelable cuando quieras'}</strong></div>
+       </div>`
+    : '';
+
+  let ctaHtml = '';
+  if (stripeOn) {
+    if (hasStripeSub) {
+      ctaHtml = `<button type="button" id="sub-portal-btn" class="btn btn-primary" style="width:100%;">${tr('Gestionar tarjeta y facturas', 'Gestisci carta e fatture')}</button>
+        ${sub.cancelAtPeriodEnd ? `<div class="hint" style="text-align:center;">${tr('Cancelación programada: la App sigue activa hasta', 'Annullamento programmato: attiva fino al')} ${escSub(sub.paidUntil || '')}.</div>` : ''}`;
+    } else {
+      const mainTxt = trialEligible
+        ? tr('Activar mis 30 días gratis con tarjeta', 'Attiva i miei 30 giorni gratis con carta')
+        : `${tr('Pagar con tarjeta', 'Paga con carta')} (${priceLabel})`;
+      const subTxt = trialEligible
+        ? `${priceLabel} ${tr('recién desde el día 31 · sin cargos hoy', 'solo dal giorno 31 · nessun addebito oggi')}`
+        : tr('Cobro mensual automático · cancelable', 'Addebito mensile automatico · annullabile');
+      ctaHtml = `<button type="button" id="sub-checkout-btn" class="btn btn-primary" style="width:100%;">${escSub(mainTxt)}</button>
+        <div class="hint" style="text-align:center;margin-top:-4px;">${escSub(subTxt)}</div>
+        ${sub.hasStripeCustomer ? `<button type="button" id="sub-portal-btn" class="btn btn-outline btn-sm" style="width:100%;">${tr('Ver facturas anteriores', 'Vedi fatture precedenti')}</button>` : ''}`;
+    }
+  } else {
+    ctaHtml = `<div class="alert-box alert-blue">${u ? 'El pago con tarjeta se habilitará muy pronto. Mientras tanto puede regularizar por transferencia.' : 'El pago con tarjeta se habilita muy pronto. Mientras tanto podés regularizar por transferencia.'}</div>`;
+  }
+
+  const manualInstr = sup.instructions
+    ? escSub(sup.instructions).replace(/\n/g, '<br>')
+    : tr('Consultá el Alias / link de pago directamente con tu Sabonim director de línea.', 'Richiedi i dati di pagamento al tuo Sabonim direttore di linea.');
+
   const html = `
     <div class="form-stack">
+      <div class="card" style="margin:0;padding:12px 14px;border-left:4px solid var(--accent, #ED3237);">
+        <small class="hint" style="font-weight:700;text-transform:uppercase;letter-spacing:0.04em;">${tr('Plan', 'Piano')}</small>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong style="font-size:1.05rem;">Red CHS</strong>
+          <strong style="font-size:1.05rem;">${escSub(priceLabel)}</strong>
+        </div>
+      </div>
       <div class="kv-grid">
-        <div class="kv-item"><small>${tr('Estado', 'Stato')}</small><span class="badge ${badgeCls}">${sub.label || tr('Prueba', 'Prova')}</span></div>
-        <div class="kv-item"><small>${tr('Válido hasta', 'Valido fino al')}</small><strong>${sub.paidUntil || tr('30 días prueba', '30 giorni prova')}</strong></div>
+        <div class="kv-item"><small>${tr('Estado', 'Stato')}</small><span class="badge ${badgeCls}">${escSub(sub.label || tr('Prueba', 'Prova'))}</span></div>
+        <div class="kv-item"><small>${tr('Válido hasta', 'Valido fino al')}</small><strong>${escSub(sub.paidUntil || '—')}</strong></div>
       </div>
-      <div class="alert-box alert-blue">
-        <strong>${tr('Cómo renovar tu suscripción:', 'Come rinnovare l\'abbonamento:')}</strong><br>
-        ${sup.instructions ? sup.instructions.replace(/</g, '&lt;').replace(/>/g, '&gt;') : tr('Consultá el Alias / link de pago directamente con tu Sabonim director de línea.', 'Richiedi i dati di pagamento al tuo Sabonim direttore di linea.')}
-      </div>
-      <a href="${waUrl}" target="_blank" rel="noopener" class="btn btn-success" style="width:100%;">${tr('Avisar pago por WhatsApp', 'Invia ricevuta su WhatsApp')}</a>
+      ${timelineHtml}
+      ${ctaHtml}
+      <details ${stripeOn ? '' : 'open'} style="border:1px solid var(--border, #E2E8F0);border-radius:12px;padding:10px 12px;">
+        <summary style="cursor:pointer;font-weight:700;">${tr('Pago manual por transferencia / WhatsApp', 'Pagamento manuale con bonifico / WhatsApp')}</summary>
+        <div class="form-stack" style="margin-top:10px;">
+          <div class="alert-box alert-blue">${manualInstr}</div>
+          <a href="${waUrl}" target="_blank" rel="noopener" class="btn btn-success" style="width:100%;">${tr('Avisar pago por WhatsApp', 'Invia ricevuta su WhatsApp')}</a>
+        </div>
+      </details>
     </div>
   `;
-  openModal(tr('Mi Suscripción CHS', 'Il Mio Abbonamento CHS'), html);
+  openModal(tr('Mi Suscripción CHS', 'Il Mio Abbonamento CHS'), html, (sheet) => {
+    sheet.querySelector('#sub-checkout-btn')?.addEventListener('click', (e) => startBillingRedirect('PWA_BILLING_CREATE_CHECKOUT', e.currentTarget));
+    sheet.querySelector('#sub-portal-btn')?.addEventListener('click', (e) => startBillingRedirect('PWA_BILLING_CREATE_PORTAL', e.currentTarget));
+  });
+}
+
+/** Procesa el regreso desde Stripe (?billing=success|cancel|portal_return) y limpia la URL. */
+async function handleBillingReturn() {
+  let params;
+  try {
+    params = new URLSearchParams(window.location.search || '');
+  } catch (_) {
+    return;
+  }
+  const billing = params.get('billing');
+  if (!billing) return;
+  const sessionId = params.get('session_id') || '';
+  try {
+    window.history.replaceState({}, document.title, window.location.pathname);
+  } catch (_) {}
+  if (billing === 'cancel') {
+    toast(tr('Pago cancelado. Podés activarlo cuando quieras desde Mi Suscripción.', 'Pagamento annullato.'), 'warn');
+    return;
+  }
+  try {
+    const res = await callApi('PWA_BILLING_SYNC_SESSION', billing === 'success' && sessionId ? { sessionId } : {}, { timeoutMs: 20000 });
+    let profile = res?.data?.profile;
+    if (!profile) {
+      const pr = await callApi('PWA_GET_PROFILE', {});
+      profile = pr?.data?.profile;
+    }
+    const curSess = getSession();
+    if (curSess && profile) setSession({ ...curSess, profile });
+    if (billing === 'success') {
+      playSuccess();
+      toast(
+        isUsted()
+          ? '¡Listo! Su tarjeta quedó registrada y su suscripción está activa.'
+          : '¡Listo! Tu tarjeta quedó registrada y tu suscripción está activa.',
+        'ok'
+      );
+    } else {
+      toast(tr('Datos de suscripción actualizados.', 'Dati abbonamento aggiornati.'), 'ok');
+    }
+    switchTab(currentTab);
+  } catch (err) {
+    toast(err.message || tr('No se pudo confirmar el pago todavía. Revisá Mi Suscripción en unos minutos.', 'Impossibile confermare il pagamento.'), 'warn');
+  }
 }
 
 function openSettingsModal() {
@@ -493,6 +772,10 @@ function openSettingsModal() {
 
   const html = `
     <div class="form-stack">
+      <div class="mode-switch" style="margin-bottom:0;" role="group" aria-label="${tr('Tema visual', 'Tema visivo')}">
+        <button type="button" id="cfg-quick-light" class="mode-btn ${cfg.theme !== 'dark' ? 'active' : ''}">${tr('Claro · Dojang', 'Chiaro · Dojang')}</button>
+        <button type="button" id="cfg-quick-dark" class="mode-btn ${cfg.theme === 'dark' ? 'active' : ''}">${tr('Oscuro · Noche', 'Scuro · Notte')}</button>
+      </div>
       <div class="grid-2">
         <div class="field">
           <label for="cfg-mode">${tr('Modo', 'Modalità')}</label>
@@ -504,8 +787,8 @@ function openSettingsModal() {
         <div class="field">
           <label for="cfg-theme">${tr('Estética / Tema', 'Tema')}</label>
           <select id="cfg-theme">
-            <option value="light" ${cfg.theme !== 'dark' ? 'selected' : ''}>${tr('Claro minimalista', 'Chiaro minimalista')}</option>
-            <option value="dark" ${cfg.theme === 'dark' ? 'selected' : ''}>${tr('Oscuro minimalista', 'Scuro minimalista')}</option>
+            <option value="light" ${cfg.theme !== 'dark' ? 'selected' : ''}>${tr('Claro Editorial', 'Chiaro Editoriale')}</option>
+            <option value="dark" ${cfg.theme === 'dark' ? 'selected' : ''}>${tr('Oscuro Editorial', 'Scuro Editoriale')}</option>
           </select>
         </div>
       </div>
@@ -550,6 +833,7 @@ function openSettingsModal() {
         <strong>${queue.length ? queue.map((q) => q.label).join(', ') : tr('Ninguna pendiente', 'Nessuna in attesa')}</strong>
       </div>
 
+      <button type="button" id="cfg-open-sync" class="btn btn-outline">${tr('Cola de sincronización y Respaldo local', 'Coda sincronizzazione e Backup locale')} (${queue.length + getFailedCount()})</button>
       <button type="button" id="cfg-sync-btn" class="btn btn-outline">${tr('Sincronizar Cola Ahora', 'Sincronizza Coda Ora')} (${queue.length})</button>
       <button type="button" id="cfg-copy-link" class="btn btn-outline">${tr('Copiar enlace rápido móvil (#url=)', 'Copia link rapido mobile (#url=)')}</button>
       ${
@@ -588,6 +872,18 @@ function openSettingsModal() {
   `;
 
   openModal(tr('Ajustes de la App', 'Impostazioni App'), html, (modalEl) => {
+    const syncQuickTheme = (themeVal) => {
+      setConfig({ theme: themeVal });
+      applyTheme();
+      const sel = modalEl.querySelector('#cfg-theme');
+      if (sel) sel.value = themeVal;
+      modalEl.querySelector('#cfg-quick-light')?.classList.toggle('active', themeVal !== 'dark');
+      modalEl.querySelector('#cfg-quick-dark')?.classList.toggle('active', themeVal === 'dark');
+      playTap();
+    };
+    modalEl.querySelector('#cfg-quick-light')?.addEventListener('click', () => syncQuickTheme('light'));
+    modalEl.querySelector('#cfg-quick-dark')?.addEventListener('click', () => syncQuickTheme('dark'));
+
     modalEl.querySelector('#cfg-test-url')?.addEventListener('click', async () => {
       playTap();
       const candidate = modalEl.querySelector('#cfg-url').value.trim();
@@ -635,6 +931,16 @@ function openSettingsModal() {
         }
       }
     };
+
+    modalEl.querySelector('#cfg-open-sync')?.addEventListener('click', () => {
+      playTap();
+      openSyncPanelModal({
+        openModal,
+        closeModal,
+        toast,
+        refreshCurrentView: () => currentViewController?.refresh?.()
+      });
+    });
 
     modalEl.querySelector('#cfg-sync-btn').onclick = async () => {
       if (isOfflineEffective()) {
@@ -874,6 +1180,7 @@ function registerEvents() {
 
   document.getElementById('refresh-btn').addEventListener('click', async () => {
     playTap();
+    await refreshRemoteProfile({ force: true, rerender: false });
     if (currentViewController?.refresh) {
       await currentViewController.refresh();
       playSuccess();
@@ -912,21 +1219,30 @@ function registerEvents() {
     syncInstallUi();
   });
 
-  statusPill.addEventListener('click', async () => {
+  statusPill.addEventListener('click', () => {
     playTap();
-    const pending = getPendingCount();
-    if (pending > 0 && !isOfflineEffective()) {
-      const res = await flushQueue();
-      updateStatusBar();
-      playCash();
-      toast(tr(`Sincronizadas ${res.processed} operaciones.`, `Sincronizzate ${res.processed} operazioni.`), 'ok');
-      if (currentViewController?.refresh) currentViewController.refresh();
-    } else {
-      openSettingsModal();
-    }
+    openSyncPanelModal({
+      openModal,
+      closeModal,
+      toast,
+      refreshCurrentView: () => currentViewController?.refresh?.()
+    });
   });
 
   subscribeQueueChange(() => updateStatusBar());
+  subscribeSyncComplete((info) => {
+    updateStatusBar();
+    if (info.movedToFailed > 0) {
+      playError();
+      toast(
+        tr(
+          'Hubo un aviso al sincronizar. Tocá "Revisar" arriba.',
+          'Avviso di sincronizzazione. Tocca "Controlla" in alto.'
+        ),
+        'warn'
+      );
+    }
+  });
   initOfflineSyncListener((res) => {
     updateStatusBar();
     playSuccess();
@@ -941,6 +1257,14 @@ function registerEvents() {
     const nextCfg = getConfig();
     if (nextCfg.apiUrl !== prevUrl || nextCfg.userId !== prevUser) {
       showLogin();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      const sess = getSession();
+      if (sess?.token && new Date(sess.expiresAt).getTime() > Date.now()) {
+        refreshRemoteProfile({ force: false, rerender: true }).catch(() => {});
+      }
     }
   });
   window.addEventListener('online', updateStatusBar);
@@ -1001,6 +1325,7 @@ function bootstrap() {
   const valid = session && session.token && new Date(session.expiresAt).getTime() > Date.now();
   if (valid) {
     showApp();
+    handleBillingReturn().catch(() => {});
   } else {
     clearSession();
     showLogin();

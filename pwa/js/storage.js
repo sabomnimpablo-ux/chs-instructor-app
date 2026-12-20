@@ -101,7 +101,72 @@ export function getOfflineQueue() {
 }
 
 export function setOfflineQueue(items) {
-  writeJson(`offline_queue_${getCacheScope()}`, items);
+  writeJson(`offline_queue_${getCacheScope()}`, Array.isArray(items) ? items : []);
+}
+
+export function getFailedQueue() {
+  return readJson(`failed_queue_${getCacheScope()}`, []);
+}
+
+export function setFailedQueue(items) {
+  writeJson(`failed_queue_${getCacheScope()}`, Array.isArray(items) ? items : []);
+}
+
+export function getSyncHistory() {
+  return readJson(`sync_history_${getCacheScope()}`, []);
+}
+
+export function setSyncHistory(items) {
+  const list = Array.isArray(items) ? items.slice(0, 25) : [];
+  writeJson(`sync_history_${getCacheScope()}`, list);
+  return list;
+}
+
+export function appendSyncHistory(entry) {
+  const prev = getSyncHistory();
+  const next = [
+    {
+      reqId: entry?.reqId || '',
+      action: entry?.action || '',
+      label: entry?.label || entry?.action || '',
+      module: entry?.module || 'general',
+      status: entry?.status || 'ok',
+      syncedAt: entry?.syncedAt || new Date().toISOString(),
+      detail: entry?.detail || ''
+    },
+    ...prev
+  ].slice(0, 25);
+  writeJson(`sync_history_${getCacheScope()}`, next);
+  return next;
+}
+
+export function isModuleCacheFresh(moduleName, maxAgeMs = 30000) {
+  const cached = getModuleCache(moduleName);
+  if (!cached || !cached.savedAt) return false;
+  const ts = new Date(cached.savedAt).getTime();
+  if (!Number.isFinite(ts)) return false;
+  return Date.now() - ts < maxAgeMs;
+}
+
+export function exportLocalBackupSnapshot() {
+  const cfg = getConfig();
+  const scope = getCacheScope();
+  const moduleNames = ['attendance', 'caja', 'students', 'examen', 'stock', 'mendoza', 'internacional', 'hoy'];
+  const caches = {};
+  for (const name of moduleNames) {
+    caches[name] = getModuleCache(name);
+  }
+  return {
+    exportedAt: new Date().toISOString(),
+    scope,
+    mode: cfg.mode || 'live',
+    pendingQueue: getOfflineQueue(),
+    failedQueue: getFailedQueue(),
+    syncHistory: getSyncHistory(),
+    caches,
+    volanteoRoutes: getVolanteoRoutes(),
+    volanteoDraft: getVolanteoDraft()
+  };
 }
 
 export function getDemoDbRaw() {
@@ -151,4 +216,17 @@ export function setAiChatHistory(messages) {
   const trimmed = Array.isArray(messages) ? messages.slice(-30) : [];
   writeJson(`ai_chat_history_${getCacheScope()}`, trimmed);
   return trimmed;
+}
+
+export function getAsdBankLocal() {
+  return readJson(`asd_bank_local_${getCacheScope()}`, null);
+}
+
+export function setAsdBankLocal(data) {
+  if (!data || typeof data !== 'object') {
+    removeKey(`asd_bank_local_${getCacheScope()}`);
+    return null;
+  }
+  writeJson(`asd_bank_local_${getCacheScope()}`, data);
+  return data;
 }

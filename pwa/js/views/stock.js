@@ -2,7 +2,7 @@ import { callApi } from '../api.js';
 import { fmtArs, openBulkCatalogPctModal, openLocalCatalogItemModal, openSaveCatalogItemModal } from '../catalogAdmin.js';
 import { tr } from '../i18n.js';
 import { formatMoney, getCurrencySymbol, getProfile, isFeatureEnabled, isUsted } from '../profile.js';
-import { executeOrQueue } from '../offlineQueue.js';
+import { enqueueAndSync, executeOrQueue, subscribeSyncComplete, withSubmitLock } from '../offlineQueue.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap, playToggle, playSuccess, playError } from '../sound.js';
 import { buildPublicWebAppUrl, waHref } from '../whatsapp.js';
@@ -120,8 +120,44 @@ export async function renderStockView(container, ctx) {
     const pedidos = data?.pedidos || [];
     const catalogItems = catalogData?.items || [];
     const isLocalEur = hasLocalEurCatalog || catalogData?.mode === 'local_eur';
+    const hasAsdPriceFlag = isAsd && typeof data?.materialShowPrices === 'boolean';
+    const asdShowPrices = Boolean(data?.materialShowPrices);
+    const asdCatalogUrl = isAsd ? buildPublicWebAppUrl('materiale') : '';
+    const asdCatalogCard = isAsd
+      ? `
+        <div class="card dobok-accent" style="padding:12px 14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="min-width:0;">
+              <strong style="font-size:0.9rem;display:block;">${tr('Precios en el catálogo web', 'Prezzi nel catalogo web')}</strong>
+              <span class="hint" style="margin:0;">${
+                hasAsdPriceFlag
+                  ? asdShowPrices
+                    ? tr('Los alumnos ven los precios en € en ?page=materiale.', 'Gli allievi vedono i prezzi in € su ?page=materiale.')
+                    : tr('Ocultos: se muestra "In palestra" en ?page=materiale.', 'Nascosti: appare "In palestra" su ?page=materiale.')
+                  : tr('Activá o escondé los precios en ?page=materiale.', 'Mostra o nascondi i prezzi su ?page=materiale.')
+              }</span>
+            </div>
+            <button type="button" id="asd-toggle-prices-btn" class="btn ${hasAsdPriceFlag && asdShowPrices ? 'btn-success' : 'btn-outline'} btn-sm" style="white-space:nowrap;">
+              ${
+                hasAsdPriceFlag
+                  ? asdShowPrices
+                    ? tr('Precios: VISIBLES', 'Prezzi: VISIBILI')
+                    : tr('Precios: OCULTOS', 'Prezzi: NASCOSTI')
+                  : tr('Alternar precios', 'Cambia prezzi')
+              }
+            </button>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
+            ${asdCatalogUrl ? `<a href="${esc(asdCatalogUrl)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">${tr('Abrir', 'Apri')}</a>` : ''}
+            <button type="button" id="asd-cat-copy-link" class="btn btn-outline btn-sm" style="flex:1;">${tr('Copiar enlace', 'Copia link')}</button>
+            <button type="button" id="asd-cat-wa-link" class="btn btn-success btn-sm" style="flex:1;">${tr('Enviar por WA', 'Invia su WA')}</button>
+          </div>
+        </div>
+      `
+      : '';
 
     container.innerHTML = `
+      ${asdCatalogCard}
       <div class="card">
         <div class="mode-switch" style="margin-bottom:${subtab !== 'pedidos' ? '10px' : '0'};">
           ${
@@ -177,8 +213,9 @@ export async function renderStockView(container, ctx) {
   }
 
   function renderCatalogControls(_, isLocalEur = false) {
-    const tier = catalogData?.effectiveTier || getProfile().catalogTier || 1;
-    const hasEstimated = (catalogData?.items || []).some((i) => i.miPrecioEstimado);
+    const prof = getProfile();
+    const isMasterUser = prof.role === 'master';
+    const tier = catalogData?.effectiveTier || prof.catalogTier || (isMasterUser ? 5 : 1);
     const canAdmin = Boolean(catalogData?.canManageCatalog);
     return `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
@@ -186,19 +223,24 @@ export async function renderStockView(container, ctx) {
           ${
             isLocalEur
               ? '<span class="badge badge-gold">Catálogo EUR · Editable</span>'
-              : `<span class="badge badge-gold">Escalón ${tier}${hasEstimated ? ' (est.)' : ''}</span>`
+              : isMasterUser
+                ? '<span class="badge badge-gold">Escalón 5 · Sahyonim (sin traslado)</span>'
+                : `<span class="badge badge-gold">Escalón ${tier}</span>`
           }
           ${!isLocalEur && catalogData?.vigencia ? `<span class="hint" style="font-size:0.76rem;">Lista ${esc(catalogData.vigencia)}</span>` : ''}
         </div>
         ${
           isLocalEur
             ? `<button type="button" id="cat-local-new-btn" class="btn btn-primary btn-sm">+ Artículo / Protección</button>`
-            : canAdmin
-              ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
-                   <button type="button" id="cat-bulk-btn" class="btn btn-outline btn-sm">% Inflación</button>
-                   <button type="button" id="cat-new-item-btn" class="btn btn-primary btn-sm">+ Artículo</button>
-                 </div>`
-              : ''
+            : `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+                 ${isMasterUser ? `<button type="button" id="cat-open-receipts-btn" class="btn btn-outline btn-sm">Recepción / Sahyonim</button>` : ''}
+                 ${
+                   canAdmin
+                     ? `<button type="button" id="cat-bulk-btn" class="btn btn-outline btn-sm">% Inflación</button>
+                        <button type="button" id="cat-new-item-btn" class="btn btn-primary btn-sm">+ Artículo</button>`
+                     : ''
+                 }
+               </div>`
         }
       </div>
       <div class="field" style="margin-bottom:8px;">
@@ -216,17 +258,18 @@ export async function renderStockView(container, ctx) {
     if (!catalogData) {
       return `
         <div class="card">
-          <h3 class="card-title" style="margin-bottom:6px;">Catálogo de Material (sin fotos)</h3>
+          <h3 class="card-title" style="margin-bottom:6px;">Catálogo de Material</h3>
           <p class="hint" style="margin:0;">No pudimos cargar el catálogo en este momento. Verificá tu conexión o actualizá desde Arriba.</p>
         </div>
       `;
     }
 
     const isLocalEur = hasLocalEurCatalog || catalogData?.mode === 'local_eur';
+    const isMasterUser = getProfile().role === 'master';
     const publicCatalogUrl = buildPublicWebAppUrl('catalogo');
     const showPublicPrices = catalogData.showPublicPrices !== false;
     const items = catalogData.items || [];
-    const tier = catalogData.effectiveTier || 1;
+    const tier = catalogData.effectiveTier || (isMasterUser ? 5 : 1);
     const canAdmin = Boolean(catalogData.canManageCatalog);
     const fmtCatMoney = (val) => (isLocalEur ? formatMoney(val) : fmtArs(val));
 
@@ -247,8 +290,8 @@ export async function renderStockView(container, ctx) {
         <div class="card dobok-accent" style="padding:12px 14px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
             <div>
-              <strong style="font-size:0.92rem;">Enlace Catálogo Alumnos (sin fotos)</strong>
-              <div class="hint" style="margin:0;">${isLocalEur ? 'Tus alumnos ven los Doboks y protecciones en € con calculador de talles.' : 'Tus alumnos ven solo artículos públicos y precios de lista.'}</div>
+              <strong style="font-size:0.92rem;">Enlace Catálogo Alumnos</strong>
+              <div class="hint" style="margin:0;">${isLocalEur ? 'Tus alumnos ven el Dobok Fujimae con guía de talles y tus protecciones en €.' : 'Tus alumnos ven solo artículos públicos y precios de lista.'}</div>
             </div>
           </div>
           <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;margin:6px 0 10px;cursor:pointer;">
@@ -275,7 +318,9 @@ export async function renderStockView(container, ctx) {
                   ${
                     isLocalEur
                       ? `Total estimado: <strong style="color:#FDE68A;">${esc(fmtCatMoney(cartPub))}</strong>`
-                      : `Tu costo (Esc. ${tier}): <strong style="color:#FDE68A;">${esc(fmtArs(cartCost))}</strong>${cartPub > 0 ? ` · Público: ${esc(fmtArs(cartPub))}` : ''}`
+                      : isMasterUser
+                        ? `Costo Esc. 5 (sin traslado): <strong style="color:#FDE68A;">${esc(fmtArs(cartCost))}</strong>${cartPub > 0 ? ` · Público: ${esc(fmtArs(cartPub))}` : ''}`
+                        : `Tu costo (Esc. ${tier}): <strong style="color:#FDE68A;">${esc(fmtArs(cartCost))}</strong>${cartPub > 0 ? ` · Público: ${esc(fmtArs(cartPub))}` : ''}`
                   }
                 </div>
               </div>
@@ -340,8 +385,15 @@ export async function renderStockView(container, ctx) {
                            <strong>${esc(pubTxt)}</strong>
                          </div>
                          <div class="kv-item">
-                           <small>Tu Esc. ${tier}${item.miPrecioEstimado ? ' (est.)' : ''}</small>
+                           <small>${isMasterUser ? 'Esc. 5 (Sahyonim)' : `Tu Esc. ${tier}`}</small>
                            <strong>${esc(myCostTxt)}${item.margenARS > 0 ? ` · +${esc(fmtArs(item.margenARS))}` : ''}</strong>
+                           ${
+                             isMasterUser
+                               ? `<div class="hint" style="font-size:0.72rem;margin-top:2px;">${item.trasladoARS > 0 ? `Sin traslado · Traslado red: +${esc(fmtArs(item.trasladoARS))}` : 'Sin traslado'}</div>`
+                               : item.miTrasladoARS > 0
+                                 ? `<div class="hint" style="font-size:0.72rem;margin-top:2px;">Base ${esc(fmtArs(item.miPrecioBaseARS))} + Traslado ${esc(fmtArs(item.miTrasladoARS))}</div>`
+                                 : ''
+                           }
                          </div>
                        </div>`
                 }
@@ -596,6 +648,14 @@ export async function renderStockView(container, ctx) {
       openCatalogCheckoutModal();
     });
 
+    container.querySelector('#cat-open-receipts-btn')?.addEventListener('click', () => {
+      playTap();
+      try {
+        sessionStorage.setItem('chs_open_mza_modal', 'receipts');
+      } catch (_) {}
+      ctx.navigateTo?.('mendoza');
+    });
+
     container.querySelector('#cat-bulk-btn')?.addEventListener('click', () => {
       playTap();
       openBulkCatalogPctModal({
@@ -693,6 +753,64 @@ export async function renderStockView(container, ctx) {
       });
     });
 
+    container.querySelector('#asd-cat-copy-link')?.addEventListener('click', async () => {
+      playTap();
+      const url = buildPublicWebAppUrl('materiale');
+      if (!url) {
+        ctx.toast(tr('Configurá tu URL en Ajustes (Modo En Vivo) para copiar el enlace.', 'Configura il tuo URL in Impostazioni (Live) per copiare il link.'), 'warn');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(url);
+        playSuccess();
+        ctx.toast(tr('Enlace de catálogo copiado.', 'Link catalogo copiato.'), 'ok');
+      } catch (_) {
+        ctx.toast(tr('No se pudo copiar automáticamente.', 'Impossibile copiare automaticamente.'), 'warn');
+      }
+    });
+
+    container.querySelector('#asd-cat-wa-link')?.addEventListener('click', () => {
+      playTap();
+      const url = buildPublicWebAppUrl('materiale');
+      if (!url) {
+        ctx.toast(tr('Configurá tu URL en Ajustes (Modo En Vivo) para compartir el enlace.', 'Configura il tuo URL in Impostazioni (Live) per condividere il link.'), 'warn');
+        return;
+      }
+      const msg = `Ciao! Qui puoi vedere il catalogo Dobok e protezioni del Dojang CHUL HAK SAN:\n🔗 ${url}`;
+      window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+    });
+
+    container.querySelector('#asd-toggle-prices-btn')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      await withSubmitLock(btn, async () => {
+        playTap();
+        const prevVal = typeof data?.materialShowPrices === 'boolean' ? data.materialShowPrices : null;
+        const payload = prevVal === null ? {} : { showPrices: !prevVal };
+        try {
+          const res = await callApi('PWA_TOGGLE_MATERIAL_PRICES', payload);
+          const nextVal = Boolean(res?.data?.materialShowPrices);
+          data = { ...(data || { items: [], pedidos: [] }), materialShowPrices: nextVal };
+          setModuleCache('stock', data);
+          playToggle(nextVal);
+          ctx.toast(
+            nextVal
+              ? tr('Precios del catálogo ACTIVADOS.', 'Prezzi del catalogo ATTIVATI.')
+              : tr('Precios del catálogo OCULTOS.', 'Prezzi del catalogo NASCOSTI.'),
+            'ok'
+          );
+          render();
+        } catch (err) {
+          playError();
+          ctx.toast(
+            err.errorCode === 'UNKNOWN_ACTION'
+              ? tr('Falta desplegar PWA_TOGGLE_MATERIAL_PRICES en gas_bot.', 'Aggiorna gas_bot per cambiare i prezzi dall\'App.')
+              : err.message || tr('No se pudo actualizar el estado de precios.', 'Impossibile aggiornare i prezzi.'),
+            'err'
+          );
+        }
+      });
+    });
+
     container.querySelector('#stock-archived-chk')?.addEventListener('change', async (e) => {
       playTap();
       includeArchived = e.target.checked;
@@ -711,33 +829,26 @@ export async function renderStockView(container, ctx) {
 
     container.querySelectorAll('[data-step]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const row = Number(btn.getAttribute('data-row'));
-        const field = btn.getAttribute('data-step');
-        const delta = Number(btn.getAttribute('data-delta'));
-        const item = (data?.items || []).find((i) => Number(i.row) === row);
-        if (!item) return;
+        await withSubmitLock(btn, async () => {
+          const row = Number(btn.getAttribute('data-row'));
+          const field = btn.getAttribute('data-step');
+          const delta = Number(btn.getAttribute('data-delta'));
+          const item = (data?.items || []).find((i) => Number(i.row) === row);
+          if (!item) return;
 
-        const nextVal = Math.max(0, Number(item[field] || 0) + delta);
-        const payload = {
-          mode: 'UPDATE',
-          row,
-          [field]: nextVal
-        };
+          const nextVal = Math.max(0, Number(item[field] || 0) + delta);
+          item[field] = nextVal;
+          setModuleCache('stock', data);
 
-        try {
-          const res = await executeOrQueue('PWA_STOCK_UPDATE', payload, `Stock ${item.articulo}`);
+          enqueueAndSync(
+            'PWA_STOCK_UPDATE',
+            { mode: 'UPDATE', row, [field]: nextVal },
+            `Stock ${item.articulo}: ${nextVal}`,
+            { module: 'stock', coalesceKey: `stock:${row}:${field}` }
+          );
           playToggle(delta > 0);
-          if (res.queued) {
-            item[field] = nextVal;
-            render();
-            ctx.toast(tr('Sin señal: stock en cola offline.', 'Offline: stock salvato in coda.'), 'warn');
-          } else {
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+          render();
+        });
       });
     });
 
@@ -750,25 +861,28 @@ export async function renderStockView(container, ctx) {
 
     container.querySelectorAll('[data-ped-elevate]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        playTap();
-        const pedidoId = btn.getAttribute('data-ped-elevate');
-        const undo = btn.getAttribute('data-undo') === '1';
-        try {
-          await executeOrQueue(
-            'PWA_MATERIAL_SUBMIT_SUPERIOR',
-            { pedidoId, undo },
-            undo ? `Quitar elevación ${pedidoId}` : `Elevar pedido ${pedidoId}`
-          );
-          playSuccess();
-          ctx.toast(
-            undo ? 'Pedido retirado del consolidado de Dirección.' : 'Pedido elevado a Dirección (sin datos del alumno).',
-            'ok'
-          );
-          await loadRemote();
-        } catch (err) {
-          playError();
-          ctx.toast(err.message || 'No se pudo elevar el pedido.', 'err');
-        }
+        await withSubmitLock(btn, async () => {
+          playTap();
+          const pedidoId = btn.getAttribute('data-ped-elevate');
+          const undo = btn.getAttribute('data-undo') === '1';
+          try {
+            await executeOrQueue(
+              'PWA_MATERIAL_SUBMIT_SUPERIOR',
+              { pedidoId, undo },
+              undo ? `Quitar elevación ${pedidoId}` : `Elevar pedido ${pedidoId}`,
+              { module: 'stock' }
+            );
+            playSuccess();
+            ctx.toast(
+              undo ? 'Pedido retirado del consolidado de Dirección.' : 'Pedido elevado a Dirección (sin datos del alumno).',
+              'ok'
+            );
+            await loadRemote();
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo elevar el pedido.', 'err');
+          }
+        });
       });
     });
   }
@@ -834,33 +948,36 @@ export async function renderStockView(container, ctx) {
     `;
 
     ctx.openModal('Confirmar Pedido de Catálogo', html, (modalEl) => {
-      modalEl.querySelector('#cat-checkout-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#cat-checkout-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const payload = {
-          allievo: modalEl.querySelector('#cc-allievo').value.trim() || 'Pedido Propio / Reposición',
-          sede: modalEl.querySelector('#cc-sede').value,
-          telefono: modalEl.querySelector('#cc-tel').value.trim(),
-          notas: modalEl.querySelector('#cc-notas').value.trim(),
-          submitToSuperior: !isLocalEur && Boolean(modalEl.querySelector('#cc-elevate')?.checked),
-          items: entries.map((x) => ({ catalogId: x.catalogId, variante: x.variante, qty: x.qty }))
-        };
-        try {
-          const res = await executeOrQueue('PWA_CATALOG_CREATE_ORDER', payload, 'Pedido Catálogo');
-          cart.clear();
-          ctx.closeModal();
-          playSuccess();
-          subtab = 'pedidos';
-          if (res.queued) {
-            ctx.toast('Sin señal: pedido guardado en cola offline.', 'warn');
-            render();
-          } else {
-            ctx.toast('Pedido registrado en Pedidos.', 'ok');
-            await loadRemote();
+        await withSubmitLock(formEl, async () => {
+          const payload = {
+            allievo: modalEl.querySelector('#cc-allievo').value.trim() || 'Pedido Propio / Reposición',
+            sede: modalEl.querySelector('#cc-sede').value,
+            telefono: modalEl.querySelector('#cc-tel').value.trim(),
+            notas: modalEl.querySelector('#cc-notas').value.trim(),
+            submitToSuperior: !isLocalEur && Boolean(modalEl.querySelector('#cc-elevate')?.checked),
+            items: entries.map((x) => ({ catalogId: x.catalogId, variante: x.variante, qty: x.qty }))
+          };
+          try {
+            const res = await executeOrQueue('PWA_CATALOG_CREATE_ORDER', payload, 'Pedido Catálogo', { module: 'stock' });
+            cart.clear();
+            ctx.closeModal();
+            playSuccess();
+            subtab = 'pedidos';
+            if (res.queued) {
+              ctx.toast('Sin señal: pedido guardado en cola offline.', 'warn');
+              render();
+            } else {
+              ctx.toast('Pedido registrado en Pedidos.', 'ok');
+              await loadRemote();
+            }
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo registrar el pedido.', 'err');
           }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message || 'No se pudo registrar el pedido.', 'err');
-        }
+        });
       });
     });
   }
@@ -891,28 +1008,32 @@ export async function renderStockView(container, ctx) {
       </form>
     `;
     ctx.openModal(tr('Nuevo Pedido de Material', 'Nuovo Ordine Materiale'), html, (modalEl) => {
-      modalEl.querySelector('#stock-order-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#stock-order-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        try {
-          await executeOrQueue(
-            'PWA_MATERIAL_UPDATE_STATUS',
-            {
-              mode: 'CREATE',
-              allievo: modalEl.querySelector('#ord-allievo').value.trim(),
-              resumen: modalEl.querySelector('#ord-resumen').value.trim(),
-              sede: modalEl.querySelector('#ord-sede').value.trim(),
-              quotaIndicativa: Number(modalEl.querySelector('#ord-quota').value || 0)
-            },
-            tr('Nuevo pedido material', 'Nuovo ordine materiale')
-          );
-          ctx.closeModal();
-          playSuccess();
-          ctx.toast(tr('Pedido registrado.', 'Ordine registrato.'), 'ok');
-          await loadRemote();
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+        await withSubmitLock(formEl, async () => {
+          try {
+            await executeOrQueue(
+              'PWA_MATERIAL_UPDATE_STATUS',
+              {
+                mode: 'CREATE',
+                allievo: modalEl.querySelector('#ord-allievo').value.trim(),
+                resumen: modalEl.querySelector('#ord-resumen').value.trim(),
+                sede: modalEl.querySelector('#ord-sede').value.trim(),
+                quotaIndicativa: Number(modalEl.querySelector('#ord-quota').value || 0)
+              },
+              tr('Nuevo pedido material', 'Nuovo ordine materiale'),
+              { module: 'stock' }
+            );
+            ctx.closeModal();
+            playSuccess();
+            ctx.toast(tr('Pedido registrado.', 'Ordine registrato.'), 'ok');
+            await loadRemote();
+          } catch (err) {
+            playError();
+            ctx.toast(err.message, 'err');
+          }
+        });
       });
     });
   }
@@ -958,30 +1079,33 @@ export async function renderStockView(container, ctx) {
       </form>
     `;
     ctx.openModal(tr('Nuevo Artículo en Stock', 'Nuovo Articolo in Magazzino'), html, (modalEl) => {
-      modalEl.querySelector('#stock-new-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#stock-new-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const payload = {
-          mode: 'CREATE',
-          articulo: modalEl.querySelector('#stk-art').value.trim(),
-          categoria: modalEl.querySelector('#stk-cat').value,
-          precio: Number(modalEl.querySelector('#stk-precio').value || 0),
-          disponible: Number(modalEl.querySelector('#stk-disp').value || 0),
-          inArrivo: Number(modalEl.querySelector('#stk-arr').value || 0),
-          asignadoNota: modalEl.querySelector('#stk-nota').value.trim()
-        };
-        try {
-          const res = await executeOrQueue('PWA_STOCK_UPDATE', payload, `Stock ${payload.articulo}`);
-          ctx.closeModal();
-          playSuccess();
-          if (res.queued) ctx.toast(tr('Sin señal: artículo en cola offline.', 'Offline: articolo in coda.'), 'warn');
-          else {
-            ctx.toast(tr('Artículo agregado.', 'Articolo aggiunto.'), 'ok');
-            await loadRemote();
+        await withSubmitLock(formEl, async () => {
+          const payload = {
+            mode: 'CREATE',
+            articulo: modalEl.querySelector('#stk-art').value.trim(),
+            categoria: modalEl.querySelector('#stk-cat').value,
+            precio: Number(modalEl.querySelector('#stk-precio').value || 0),
+            disponible: Number(modalEl.querySelector('#stk-disp').value || 0),
+            inArrivo: Number(modalEl.querySelector('#stk-arr').value || 0),
+            asignadoNota: modalEl.querySelector('#stk-nota').value.trim()
+          };
+          try {
+            const res = await executeOrQueue('PWA_STOCK_UPDATE', payload, `Stock ${payload.articulo}`, { module: 'stock' });
+            ctx.closeModal();
+            playSuccess();
+            if (res.queued) ctx.toast(tr('Sin señal: artículo en cola offline.', 'Offline: articolo in coda.'), 'warn');
+            else {
+              ctx.toast(tr('Artículo agregado.', 'Articolo aggiunto.'), 'ok');
+              await loadRemote();
+            }
+          } catch (err) {
+            playError();
+            ctx.toast(err.message, 'err');
           }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+        });
       });
     });
   }
@@ -1009,27 +1133,31 @@ export async function renderStockView(container, ctx) {
       </form>
     `;
     ctx.openModal(`${tr('Pedido', 'Ordine')} ${pedidoId}`, html, (modalEl) => {
-      modalEl.querySelector('#ped-status-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#ped-status-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const stato = modalEl.querySelector('#ped-stato').value;
-        const noteInterne = modalEl.querySelector('#ped-nota').value.trim();
-        try {
-          const res = await executeOrQueue(
-            'PWA_MATERIAL_UPDATE_STATUS',
-            { pedidoId, stato, noteInterne },
-            `Pedido ${pedidoId}`
-          );
-          ctx.closeModal();
-          playSuccess();
-          if (res.queued) ctx.toast(tr('Sin señal: cambio en cola offline.', 'Offline: modifica in coda.'), 'warn');
-          else {
-            ctx.toast(tr('Pedido actualizado.', 'Ordine aggiornato.'), 'ok');
-            await loadRemote();
+        await withSubmitLock(formEl, async () => {
+          const stato = modalEl.querySelector('#ped-stato').value;
+          const noteInterne = modalEl.querySelector('#ped-nota').value.trim();
+          try {
+            const res = await executeOrQueue(
+              'PWA_MATERIAL_UPDATE_STATUS',
+              { pedidoId, stato, noteInterne },
+              `Pedido ${pedidoId}`,
+              { module: 'stock' }
+            );
+            ctx.closeModal();
+            playSuccess();
+            if (res.queued) ctx.toast(tr('Sin señal: cambio en cola offline.', 'Offline: modifica in coda.'), 'warn');
+            else {
+              ctx.toast(tr('Pedido actualizado.', 'Ordine aggiornato.'), 'ok');
+              await loadRemote();
+            }
+          } catch (err) {
+            playError();
+            ctx.toast(err.message, 'err');
           }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+        });
       });
     });
   }
@@ -1037,7 +1165,7 @@ export async function renderStockView(container, ctx) {
   async function loadRemote() {
     if (!isAlive()) return;
     const prof = getProfile();
-    const wantAllTiers = hasCatalogAr && (prof.role === 'director_line' || prof.role === 'master');
+    const wantAllTiers = hasCatalogAr && (prof.role === 'master' || prof.userId === 'pablo');
 
     const stockPromise = callApi('PWA_GET_STOCK', { includeArchived });
     const catalogPromise = hasCatalog
@@ -1073,12 +1201,19 @@ export async function renderStockView(container, ctx) {
     }
   }
 
+  const unsubSync = subscribeSyncComplete((info) => {
+    if (isAlive() && info.modules.includes('stock')) {
+      loadRemote();
+    }
+  });
+
   render();
   await loadRemote();
   return {
     refresh: loadRemote,
     destroy: () => {
       destroyed = true;
+      unsubSync();
     }
   };
 }

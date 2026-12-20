@@ -1,12 +1,13 @@
 import { callApi } from '../api.js';
 import { tr } from '../i18n.js';
 import { formatMoney, getProfile, isArsProfile, isFeatureEnabled } from '../profile.js';
-import { executeOrQueue } from '../offlineQueue.js';
-import { getConfig, getModuleCache, setModuleCache } from '../storage.js';
+import { enqueueAndSync, hasPendingForModule, subscribeSyncComplete, withSubmitLock } from '../offlineQueue.js';
+import { getConfig, getModuleCache, isModuleCacheFresh, setModuleCache } from '../storage.js';
 import { LIBRETA_ITFU_OPTIONS, PASSAPORTO_OPTIONS, SEDES } from '../mockData.js';
 import { playTap, playSuccess, playError } from '../sound.js';
 import { renderBeltBadge } from '../belts.js';
-import { openStudentImportModal } from '../studentImportModal.js';
+import { openQuickStudentModal } from '../quickStudentModal.js';
+import { detectDuplicatePairs, dismissDupPair, findSimilarStudents, mergeStudentObjects } from '../studentDuplicates.js';
 import { buildChsMessage, openWhatsAppModal, waHref } from '../whatsapp.js';
 
 function esc(v) {
@@ -91,7 +92,6 @@ export async function renderInfoView(container, ctx) {
     }
 
     const isAsd = isFeatureEnabled('asdCompliance');
-    const canImport = isFeatureEnabled('bulkImportStudents') || getConfig().mode === 'demo';
     const trialsCount = (data.pendingTrials || []).length;
     const sedesList = getAvailableSedes(data);
     const chips = [
@@ -104,19 +104,13 @@ export async function renderInfoView(container, ctx) {
     const q = search.trim().toLowerCase();
     const searchPlaceholder = isAsd ? tr('Buscar alumno o ID (AR-...)', 'Cerca allievo o ID (AR-...)') : 'Buscar alumno o ID';
 
-    const topActionHtml = canImport
-      ? `<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
+    const topActionHtml = `<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
            <input id="info-search" type="search" placeholder="${esc(searchPlaceholder)}" value="${esc(search)}"
              style="width:100%;min-height:44px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.95rem;">
            <div style="display:flex;gap:8px;">
              <button type="button" id="info-new-btn" class="btn btn-primary btn-sm" style="flex:1;">+ ${tr('Nuevo', 'Nuovo')}</button>
-             <button type="button" id="info-import-btn" class="btn btn-outline btn-sm" style="flex:1;">📥 Importar Excel/CSV</button>
+             <button type="button" id="info-quick-btn" class="btn btn-outline btn-sm" style="flex:1;">⚡ ${tr('Carga rápida', 'Rapido')}</button>
            </div>
-         </div>`
-      : `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
-           <input id="info-search" type="search" placeholder="${esc(searchPlaceholder)}" value="${esc(search)}"
-             style="flex:1;min-height:44px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.95rem;">
-           <button type="button" id="info-new-btn" class="btn btn-primary btn-sm">+ ${tr('Nuevo', 'Nuovo')}</button>
          </div>`;
 
     container.innerHTML = `
@@ -137,10 +131,40 @@ export async function renderInfoView(container, ctx) {
         </label>
       </div>
 
+      ${filter === 'pruebas' ? '' : renderDuplicatesBanner()}
       ${filter === 'pruebas' ? renderTrialsList(q) : renderStudentsList(q)}
     `;
 
     bindEvents();
+  }
+
+  function renderDuplicatesBanner() {
+    const pairs = detectDuplicatePairs(data?.students || []);
+    if (!pairs.length) return '';
+    return `
+      <div class="card" style="border-left:4px solid var(--amber-solid);background:var(--amber-soft);">
+        <div class="card-header" style="margin-bottom:6px;">
+          <strong style="color:var(--amber);">⚠️ ${tr('Posibles alumnos duplicados', 'Possibili duplicati')} (${pairs.length})</strong>
+        </div>
+        <p class="hint" style="margin:0 0 8px;">${tr('Detectamos fichas con nombre igual/parecido, DNI o teléfono.', 'Rilevate schede con nome, documento o telefono simili.')}</p>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${pairs
+            .slice(0, 4)
+            .map(
+              (p) => `
+              <div style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface);">
+                <div style="font-size:0.86rem;font-weight:700;">${esc(p.keep.cognomeNome)} <span class="hint">(${esc(p.keep.id)})</span> ↔ ${esc(p.incoming.cognomeNome)} <span class="hint">(${esc(p.incoming.id)})</span></div>
+                <div class="hint" style="margin:2px 0 8px;">${p.reasons.map((r) => esc(r)).join(' · ')}</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-primary btn-sm" data-dup-merge="${esc(p.keep.id)}|${esc(p.incoming.id)}">${tr('Combinar y actualizar', 'Unisci e aggiorna')}</button>
+                  <button type="button" class="btn btn-outline btn-sm" data-dup-dismiss="${esc(p.keep.id)}|${esc(p.incoming.id)}">${tr('Son personas distintas', 'Persone diverse')}</button>
+                </div>
+              </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
   }
 
   function renderTrialsList(q) {
@@ -270,13 +294,19 @@ export async function renderInfoView(container, ctx) {
       openUpsertModal(null);
     });
 
-    container.querySelector('#info-import-btn')?.addEventListener('click', () => {
+    container.querySelector('#info-quick-btn')?.addEventListener('click', () => {
       playTap();
-      openStudentImportModal(ctx, {
+      openQuickStudentModal(ctx, {
         sedes: getAvailableSedes(data),
         groups: Array.isArray(data?.groups) ? data.groups : [],
         existingStudents: Array.isArray(data?.students) ? data.students : [],
-        onImported: loadRemote
+        onStudentSaved: (optimistic) => {
+          if (data?.students && optimistic) {
+            data.students.unshift(optimistic);
+            setModuleCache('students', data);
+            render();
+          }
+        }
       });
     });
 
@@ -305,6 +335,73 @@ export async function renderInfoView(container, ctx) {
       btn.addEventListener('click', () => {
         playTap();
         openTrialStatusModal(btn.getAttribute('data-prova-status'));
+      });
+    });
+
+    container.querySelectorAll('[data-dup-dismiss]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        const [idA, idB] = String(btn.getAttribute('data-dup-dismiss') || '').split('|');
+        dismissDupPair(idA, idB);
+        render();
+      });
+    });
+
+    container.querySelectorAll('[data-dup-merge]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        playTap();
+        const [keepId, mergeId] = String(btn.getAttribute('data-dup-merge') || '').split('|');
+        openMergeModal(keepId, mergeId);
+      });
+    });
+  }
+
+  function openMergeModal(keepId, mergeId) {
+    const keep = (data?.students || []).find((s) => s.id === keepId);
+    const source = (data?.students || []).find((s) => s.id === mergeId);
+    if (!keep || !source) return;
+    const isAsd = isFeatureEnabled('asdCompliance');
+    const docLabel = isAsd ? 'CF' : (getProfile().currency === 'EUR' ? 'DNI/NIE' : 'DNI');
+    const docVal = isAsd ? (source.codiceFiscale || source.dni || '—') : (source.dni || '—');
+    const dirVal = isAsd ? (source.indirizzo || source.direccion || '—') : (source.direccion || '—');
+
+    const html = `
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div class="card" style="padding:10px;background:var(--surface-2);">
+          <div class="hint"><strong>${tr('Se conserva ficha e historial', 'Si conserva scheda e storico')}:</strong> ${esc(keep.cognomeNome)} (${esc(keep.id)})</div>
+          <div class="hint" style="margin-top:4px;">${esc(keep.grado || '—')} · ${esc(keep.sede || '—')} · ${tr('Cuota', 'Quota')}: ${esc(keep.cuotaEstado || keep.statoQuota || '—')}</div>
+        </div>
+        <div class="card" style="padding:10px;background:var(--amber-soft);border-color:var(--amber-solid);">
+          <div class="hint"><strong>${tr('Se toman datos nuevos de', 'Si aggiornano i dati da')}:</strong> ${esc(source.cognomeNome)} (${esc(source.id)})</div>
+          <div class="hint" style="margin-top:4px;">Tel: ${esc(source.cellulare || '—')} · ${docLabel}: ${esc(docVal)} · ${tr('Dir', 'Ind')}: ${esc(dirVal)}</div>
+        </div>
+        <p class="hint" style="margin:0;">${tr('Se conservarán asistencias, pagos, pedidos y exámenes de', 'Verranno mantenuti presenze, pagamenti, ordini ed esami di')} <strong>${esc(keep.id)}</strong>.</p>
+        <button type="button" id="confirm-merge-btn" class="btn btn-primary btn-lg">${tr('Confirmar combinación', 'Conferma unione')}</button>
+      </div>
+    `;
+    ctx.openModal(tr('Combinar fichas', 'Unisci schede'), html, (modalEl) => {
+      modalEl.querySelector('#confirm-merge-btn')?.addEventListener('click', async () => {
+        const btn = modalEl.querySelector('#confirm-merge-btn');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await callApi('PWA_MERGE_STUDENTS', { keepId, mergeId });
+          const idx = data.students.findIndex((s) => s.id === keepId);
+          if (idx >= 0) {
+            const mergedLocal = mergeStudentObjects(data.students[idx], source);
+            const serverStudent = res?.data?.student && typeof res.data.student === 'object' ? res.data.student : null;
+            data.students[idx] = serverStudent ? { ...mergedLocal, ...serverStudent } : mergedLocal;
+          }
+          data.students = data.students.filter((s) => s.id !== mergeId);
+          setModuleCache('students', data);
+          playSuccess();
+          ctx.closeModal();
+          ctx.toast(tr('Fichas combinadas correctamente', 'Schede unite correttamente'), 'ok');
+          render();
+        } catch (err) {
+          playError();
+          if (btn) btn.disabled = false;
+          ctx.toast(err?.message || tr('No se pudo combinar', 'Errore'), 'err');
+        }
       });
     });
   }
@@ -604,69 +701,122 @@ export async function renderInfoView(container, ctx) {
           <label for="st-fam">${tr('Notas / Familia', 'Note / Famiglia')}</label>
           <input id="st-fam" type="text" value="${esc(existing?.noteFamiglia || '')}">
         </div>
+        <div id="st-dup-warn" class="alert" style="display:none;margin-bottom:10px;padding:8px 10px;border-radius:10px;background:var(--amber-soft);border:1px solid var(--amber-solid);color:var(--amber);font-size:0.84rem;"></div>
         <button type="submit" class="btn btn-primary btn-lg">${isEdit ? tr('Guardar Cambios', 'Salva Modifiche') : tr('Crear Alumno', 'Crea Allievo')}</button>
       </form>
     `;
 
     ctx.openModal(isEdit ? `${tr('Editar', 'Modifica')} ${existing.id}` : tr('Nuevo Alumno', 'Nuovo Allievo'), html, (modalEl) => {
-      modalEl.querySelector('#student-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#student-form');
+      let dupWarnKey = '';
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const baseFields = {
-          cognomeNome: modalEl.querySelector('#st-name').value.trim(),
-          sede: modalEl.querySelector('#st-sede').value,
-          stato: modalEl.querySelector('#st-stato').value,
-          turno: modalEl.querySelector('#st-turno').value.trim(),
-          dataDiNascita: modalEl.querySelector('#st-dob').value.trim(),
-          grado: modalEl.querySelector('#st-grado').value.trim(),
-          cellulare: modalEl.querySelector('#st-tel').value.trim(),
-          saluteNoteMediche: modalEl.querySelector('#st-salute').value.trim(),
-          noteFamiglia: modalEl.querySelector('#st-fam').value.trim()
-        };
-        const fields = isAsd
-          ? {
-              ...baseFields,
-              contattoEmergenza: modalEl.querySelector('#st-emerg')?.value.trim() || '',
-              certificatoMedico: modalEl.querySelector('#st-cert')?.value.trim() || '',
-              passaportoSportivo: modalEl.querySelector('#st-pass')?.value || ''
+        if (!isEdit) {
+          const probe = {
+            cognomeNome: modalEl.querySelector('#st-name')?.value.trim() || '',
+            dni: modalEl.querySelector('#st-dni')?.value.trim() || '',
+            cellulare: modalEl.querySelector('#st-tel')?.value.trim() || ''
+          };
+          const matches = findSimilarStudents(probe, data?.students || []);
+          const keyNow = `${probe.cognomeNome.toLowerCase()}|${probe.dni}|${probe.cellulare}`;
+          if (matches.length && dupWarnKey !== keyNow) {
+            dupWarnKey = keyNow;
+            const warnEl = modalEl.querySelector('#st-dup-warn');
+            if (warnEl) {
+              const top = matches[0];
+              warnEl.style.display = 'block';
+              warnEl.innerHTML = `⚠️ ${tr('Posible coincidencia con', 'Possibile duplicato con')} <strong>${esc(top.student.cognomeNome)}</strong> (${top.reasons.join(' · ')}). ${tr('Tocá de nuevo para crear igual.', 'Premi di nuovo per creare comunque.')}`;
             }
-          : {
-              ...baseFields,
-              dni: modalEl.querySelector('#st-dni')?.value.trim() || '',
-              esMenor: modalEl.querySelector('#st-menor')?.value || 'No',
-              tutor: modalEl.querySelector('#st-tutor')?.value.trim() || '',
-              tutorTelefono: modalEl.querySelector('#st-tutor-tel')?.value.trim() || '',
-              retiroAutorizados: modalEl.querySelector('#st-retiro')?.value.trim() || '',
-              email: modalEl.querySelector('#st-email')?.value.trim() || '',
-              contactoEmergencia: modalEl.querySelector('#st-emerg-ar')?.value.trim() || '',
-              direccion: modalEl.querySelector('#st-dir-ar')?.value.trim() || '',
-              obraSocial: modalEl.querySelector('#st-obra')?.value.trim() || '',
-              cuotaMonto: Number(modalEl.querySelector('#st-cuota-monto')?.value || defaultCuotaVal),
-              aptoMedico: modalEl.querySelector('#st-apto')?.value || 'Pendiente',
-              libretaEstado: modalEl.querySelector('#st-libreta')?.value || 'Falta traer'
-            };
+            playTap();
+            return;
+          }
+        }
+        await withSubmitLock(formEl, async () => {
+          const baseFields = {
+            cognomeNome: modalEl.querySelector('#st-name').value.trim(),
+            sede: modalEl.querySelector('#st-sede').value,
+            stato: modalEl.querySelector('#st-stato').value,
+            turno: modalEl.querySelector('#st-turno').value.trim(),
+            dataDiNascita: modalEl.querySelector('#st-dob').value.trim(),
+            grado: modalEl.querySelector('#st-grado').value.trim(),
+            cellulare: modalEl.querySelector('#st-tel').value.trim(),
+            saluteNoteMediche: modalEl.querySelector('#st-salute').value.trim(),
+            noteFamiglia: modalEl.querySelector('#st-fam').value.trim()
+          };
+          const fields = isAsd
+            ? {
+                ...baseFields,
+                contattoEmergenza: modalEl.querySelector('#st-emerg')?.value.trim() || '',
+                certificatoMedico: modalEl.querySelector('#st-cert')?.value.trim() || '',
+                passaportoSportivo: modalEl.querySelector('#st-pass')?.value || ''
+              }
+            : {
+                ...baseFields,
+                dni: modalEl.querySelector('#st-dni')?.value.trim() || '',
+                esMenor: modalEl.querySelector('#st-menor')?.value || 'No',
+                tutor: modalEl.querySelector('#st-tutor')?.value.trim() || '',
+                tutorTelefono: modalEl.querySelector('#st-tutor-tel')?.value.trim() || '',
+                retiroAutorizados: modalEl.querySelector('#st-retiro')?.value.trim() || '',
+                email: modalEl.querySelector('#st-email')?.value.trim() || '',
+                contactoEmergencia: modalEl.querySelector('#st-emerg-ar')?.value.trim() || '',
+                direccion: modalEl.querySelector('#st-dir-ar')?.value.trim() || '',
+                obraSocial: modalEl.querySelector('#st-obra')?.value.trim() || '',
+                cuotaMonto: Number(modalEl.querySelector('#st-cuota-monto')?.value || defaultCuotaVal),
+                aptoMedico: modalEl.querySelector('#st-apto')?.value || 'Pendiente',
+                libretaEstado: modalEl.querySelector('#st-libreta')?.value || 'Falta traer'
+              };
 
-        const payload = isAsd
-          ? { mode: isEdit ? 'UPDATE' : 'CREATE', id: existing?.id, fields }
-          : { mode: isEdit ? 'UPDATE' : 'CREATE', id: existing?.id, ...fields };
+          const payload = isAsd
+            ? { mode: isEdit ? 'UPDATE' : 'CREATE', id: existing?.id, fields }
+            : { mode: isEdit ? 'UPDATE' : 'CREATE', id: existing?.id, ...fields };
 
-        try {
-          const res = await executeOrQueue(
+          enqueueAndSync(
             'PWA_UPSERT_STUDENT',
             payload,
-            isEdit ? `Editar ${existing.id}` : 'Nuevo alumno'
+            isEdit ? `Editar ${baseFields.cognomeNome}` : `Nuevo alumno: ${baseFields.cognomeNome}`,
+            {
+              module: 'students',
+              coalesceKey: isEdit && existing?.id ? `student:${existing.id}` : ''
+            }
           );
+
+          if (data?.students) {
+            if (isEdit && existing?.id) {
+              const target = data.students.find((s) => s.id === existing.id);
+              if (target) {
+                Object.assign(target, {
+                  cognomeNome: baseFields.cognomeNome,
+                  sede: baseFields.sede,
+                  stato: baseFields.stato,
+                  turno: baseFields.turno,
+                  grado: baseFields.grado,
+                  cellulare: baseFields.cellulare
+                });
+              }
+            } else {
+              data.students.unshift({
+                id: 'PEND',
+                cognomeNome: baseFields.cognomeNome,
+                sede: baseFields.sede,
+                stato: baseFields.stato,
+                turno: baseFields.turno,
+                grado: baseFields.grado,
+                cellulare: baseFields.cellulare
+              });
+            }
+            setModuleCache('students', data);
+          }
+
           ctx.closeModal();
           playSuccess();
-          if (res.queued) {
-            ctx.toast(tr('Sin señal: cambios en cola offline.', 'Offline: modifiche salvate in coda.'), 'warn');
-          } else {
-            ctx.toast(isEdit ? tr('Alumno actualizado.', 'Allievo aggiornato.') : tr('Alumno creado.', 'Allievo creato.'), 'ok');
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+          ctx.toast(
+            isEdit
+              ? tr('Alumno actualizado (subiendo en segundo plano).', 'Allievo aggiornato (invio in corso).')
+              : tr('Alumno guardado (subiendo en segundo plano).', 'Allievo salvato (invio in corso).'),
+            'ok'
+          );
+          render();
+        });
       });
     });
   }
@@ -698,34 +848,41 @@ export async function renderInfoView(container, ctx) {
     `;
 
     ctx.openModal(tr('Estado de Prueba', 'Stato Prova'), html, (modalEl) => {
-      modalEl.querySelector('#prova-form')?.addEventListener('submit', async (e) => {
+      const formEl = modalEl.querySelector('#prova-form');
+      formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const stato = modalEl.querySelector('#pr-stato').value;
-        const noteInterne = modalEl.querySelector('#pr-nota').value.trim();
-        try {
-          const res = await executeOrQueue(
+        await withSubmitLock(formEl, async () => {
+          const stato = modalEl.querySelector('#pr-stato').value;
+          const noteInterne = modalEl.querySelector('#pr-nota').value.trim();
+          enqueueAndSync(
             'PWA_PROVA_UPDATE_STATUS',
             { provaId, stato, noteInterne },
-            `Prueba ${provaId}`
+            `Prueba ${prova.nomeAllievo} (${stato})`,
+            { module: 'students', coalesceKey: `prova:${provaId}` }
           );
+          if (data?.pendingTrials) {
+            const target = data.pendingTrials.find((t) => t.provaId === provaId);
+            if (target) {
+              target.stato = stato;
+              target.noteInterne = noteInterne;
+            }
+            setModuleCache('students', data);
+          }
           ctx.closeModal();
           playSuccess();
-          if (res.queued) {
-            ctx.toast(tr('Sin señal: actualización en cola offline.', 'Offline: aggiornamento in coda.'), 'warn');
-          } else {
-            ctx.toast(tr('Prueba actualizada.', 'Prova aggiornata.'), 'ok');
-            await loadRemote();
-          }
-        } catch (err) {
-          playError();
-          ctx.toast(err.message, 'err');
-        }
+          ctx.toast(tr('Prueba actualizada (subiendo en segundo plano).', 'Prova aggiornata (invio in corso).'), 'ok');
+          render();
+        });
       });
     });
   }
 
-  async function loadRemote() {
+  async function loadRemote(force = false) {
     if (!isAlive()) return;
+    if (!force && data && isModuleCacheFresh('students', 30000) && !hasPendingForModule('students')) {
+      ctx.setSubtitle(tr('Actualizado recientemente', 'Aggiornato di recente'));
+      return;
+    }
     try {
       const res = await callApi('PWA_GET_STUDENTS', { includeInactive });
       if (!isAlive()) return;
@@ -743,12 +900,19 @@ export async function renderInfoView(container, ctx) {
     }
   }
 
+  const unsubSync = subscribeSyncComplete((info) => {
+    if (isAlive() && info.modules.includes('students')) {
+      loadRemote(true);
+    }
+  });
+
   render();
-  await loadRemote();
+  await loadRemote(false);
   return {
-    refresh: loadRemote,
+    refresh: () => loadRemote(true),
     destroy: () => {
       destroyed = true;
+      unsubSync();
     }
   };
 }

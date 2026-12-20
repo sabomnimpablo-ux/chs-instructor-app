@@ -1,4 +1,5 @@
 import { resolveEffectiveCatalogTier } from './catalog.js';
+import { resolveInternacionalAccess } from './internacional.js';
 
 export const SESSION_DAYS = 30;
 const PIN_RATE_MAX = 10;
@@ -134,12 +135,38 @@ export function normalizeHandle(raw) {
   return clean;
 }
 
-export function computeSubscriptionState(user) {
+export const SUBSCRIPTION_PRICE_EUR = 11.17;
+export const SUBSCRIPTION_PRICE_TEXT = '11,17 €/mes';
+const GRACE_DAYS = 7;
+
+/** Solo el Maestro y Pablo administran cobros (días extra, Cortesía, suspensión y datos de cobro). */
+export function isBillingAdmin(user) {
+  return Boolean(user) && (user.role === 'master' || user.id === 'pablo');
+}
+
+/**
+ * Estado de suscripción de una cuenta.
+ * Estados: exempt · trial (7d sin tarjeta) · trial_card_required · active · past_due / grace (7d) · suspended.
+ */
+export function computeSubscriptionState(user, todayOpt = '') {
   const role = user?.role || 'instructor_ar';
-  if (Number(user?.billing_exempt || 0) === 1 || role === 'master' || role === 'director_line') {
+  const stripeStatus = String(user?.stripe_status || '').trim().toLowerCase();
+  const common = {
+    priceEur: SUBSCRIPTION_PRICE_EUR,
+    priceLabel: SUBSCRIPTION_PRICE_TEXT,
+    trialEligible: Number(user?.trial_used || 0) !== 1,
+    hasStripeCustomer: Boolean(user?.stripe_customer_id),
+    hasStripeSubscription: Boolean(user?.stripe_subscription_id) && ['trialing', 'active', 'past_due', 'unpaid'].includes(stripeStatus),
+    stripeStatus,
+    cancelAtPeriodEnd: Number(user?.stripe_cancel_at_period_end || 0) === 1
+  };
+
+  if (Number(user?.billing_exempt || 0) === 1 || role === 'master' || user?.id === 'pablo') {
     return {
+      ...common,
       status: 'exempt',
       label: 'Cortesía / Exento',
+      source: 'exempt',
       billingExempt: true,
       planCode: user?.plan_code || 'exempt',
       paidUntil: '',
@@ -152,43 +179,52 @@ export function computeSubscriptionState(user) {
   const rawStatus = String(user?.subscription_status || 'trial').trim().toLowerCase();
   const paidUntil = String(user?.paid_until || '').trim();
   const planCode = String(user?.plan_code || 'red_chs').trim();
+  const source = common.hasStripeSubscription ? 'stripe' : rawStatus === 'trial' ? 'trial' : 'manual';
+  const base = { ...common, source, billingExempt: false, planCode };
 
   if (rawStatus === 'suspended') {
+    return { ...base, status: 'suspended', label: 'Suspendida (Solo lectura)', paidUntil, daysLeft: 0, isGrace: false, isWriteBlocked: true };
+  }
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(paidUntil)) {
+    const st = rawStatus === 'active' ? 'active' : 'trial';
+    return { ...base, status: st, label: st === 'active' ? 'Activa' : 'Prueba gratis', paidUntil: '', daysLeft: null, isGrace: false, isWriteBlocked: false };
+  }
+
+  const todayStr = /^\d{4}-\d{2}-\d{2}$/.test(String(todayOpt)) ? String(todayOpt) : new Date().toISOString().slice(0, 10);
+  const diffDays = Math.floor((Date.parse(`${paidUntil}T00:00:00Z`) - Date.parse(`${todayStr}T00:00:00Z`)) / 86400000);
+
+  if (rawStatus === 'trial') {
+    if (diffDays >= 0) {
+      return {
+        ...base,
+        status: 'trial',
+        label: diffDays <= 2 ? `Prueba gratis (últimos ${diffDays + 1}d)` : 'Prueba gratis',
+        paidUntil,
+        daysLeft: diffDays,
+        expressEndingSoon: diffDays <= 2,
+        isGrace: false,
+        isWriteBlocked: false
+      };
+    }
+    // Fin de la prueba sin tarjeta: solo lectura hasta activar el mes gratis (sin gracia adicional).
     return {
-      status: 'suspended',
-      label: 'Suspendida (Solo lectura)',
-      billingExempt: false,
-      planCode,
+      ...base,
+      status: 'trial_card_required',
+      label: common.trialEligible ? 'Falta activar tarjeta' : 'Pendiente de pago',
       paidUntil,
-      daysLeft: 0,
+      daysLeft: diffDays,
       isGrace: false,
       isWriteBlocked: true
     };
   }
 
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(paidUntil)) {
+  if (diffDays >= 0 && rawStatus !== 'past_due') {
+    const inStripeTrial = stripeStatus === 'trialing';
     return {
-      status: rawStatus === 'active' ? 'active' : 'trial',
-      label: rawStatus === 'active' ? 'Activa' : 'Prueba gratis',
-      billingExempt: false,
-      planCode,
-      paidUntil: '',
-      daysLeft: 30,
-      isGrace: false,
-      isWriteBlocked: false
-    };
-  }
-
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const diffDays = Math.floor((Date.parse(`${paidUntil}T00:00:00Z`) - Date.parse(`${todayStr}T00:00:00Z`)) / 86400000);
-
-  if (diffDays >= 0) {
-    const st = rawStatus === 'active' ? 'active' : 'trial';
-    return {
-      status: st,
-      label: st === 'active' ? 'Activa' : 'Prueba gratis',
-      billingExempt: false,
-      planCode,
+      ...base,
+      status: 'active',
+      label: inStripeTrial ? 'Mes gratis activo' : common.cancelAtPeriodEnd ? 'Activa (cancelación programada)' : 'Activa',
       paidUntil,
       daysLeft: diffDays,
       isGrace: false,
@@ -196,29 +232,23 @@ export function computeSubscriptionState(user) {
     };
   }
 
-  if (diffDays >= -7) {
+  // Pago pendiente o vencido sobre una suscripción ya activa: 7 días de gracia sin cortar la app.
+  const overdue = Math.max(0, -diffDays);
+  if (overdue <= GRACE_DAYS) {
+    const isPastDue = rawStatus === 'past_due';
     return {
-      status: 'grace',
-      label: `Gracia (${7 + diffDays}d)`,
-      billingExempt: false,
-      planCode,
+      ...base,
+      status: isPastDue ? 'past_due' : 'grace',
+      label: isPastDue ? `Pago fallido (gracia ${GRACE_DAYS - overdue}d)` : `Gracia (${GRACE_DAYS - overdue}d)`,
       paidUntil,
       daysLeft: diffDays,
+      graceDaysLeft: GRACE_DAYS - overdue,
       isGrace: true,
       isWriteBlocked: false
     };
   }
 
-  return {
-    status: 'suspended',
-    label: 'Vencida (Solo lectura)',
-    billingExempt: false,
-    planCode,
-    paidUntil,
-    daysLeft: diffDays,
-    isGrace: false,
-    isWriteBlocked: true
-  };
+  return { ...base, status: 'suspended', label: 'Vencida (Solo lectura)', paidUntil, daysLeft: diffDays, isGrace: false, isWriteBlocked: true };
 }
 
 export async function ensureInviteCode(db, user) {
@@ -234,7 +264,7 @@ export async function ensureInviteCode(db, user) {
   return generated;
 }
 
-export async function buildUserProfile(db, user) {
+export async function buildUserProfile(db, user, env = null) {
   const inviteCode = await ensureInviteCode(db, user);
   const groupsRes = await db
     .prepare('SELECT id, label, sede, days_json, schedule_time FROM groups_turnos WHERE tenant_id = ? AND active = 1 ORDER BY sede, label')
@@ -257,12 +287,24 @@ export async function buildUserProfile(db, user) {
   const accounts = (accRes?.results || []).filter((a) => !a.is_apartado).map((a) => a.account_name);
   const role = user.role;
   const subscription = computeSubscriptionState(user);
-  if (!subscription.billingExempt && user.superior_id) {
+  subscription.stripeEnabled = Boolean(
+    String(env?.STRIPE_SECRET_KEY || '').trim() && String(env?.STRIPE_PRICE_ID || '').trim()
+  );
+  if (!subscription.billingExempt) {
+    // Respaldo manual: prioriza los datos de cobro de Pablo; si no están cargados, usa los del superior directo.
     try {
-      const sup = await db
+      const billingAdmin = await db
         .prepare('SELECT display_name, phone, billing_instructions FROM users WHERE id = ?')
-        .bind(user.superior_id)
+        .bind('pablo')
         .first();
+      let sup = billingAdmin && String(billingAdmin.billing_instructions || '').trim() ? billingAdmin : null;
+      if (!sup && user.superior_id) {
+        sup = await db
+          .prepare('SELECT display_name, phone, billing_instructions FROM users WHERE id = ?')
+          .bind(user.superior_id)
+          .first();
+      }
+      if (!sup) sup = billingAdmin;
       if (sup) {
         subscription.superiorBilling = {
           name: sup.display_name || 'Dirección Red CHS',
@@ -274,9 +316,14 @@ export async function buildUserProfile(db, user) {
   }
 
   const reg = resolveRegionPreset(null, user);
+  const intAccess = resolveInternacionalAccess(user);
   const currency = user.currency || reg.currency;
   const networkTabTitle =
-    role === 'master' ? 'Red Global' : user.id === 'pablo' ? 'Red Mendoza' : 'Mi Red';
+    role === 'master'
+      ? 'Red Global'
+      : user.id === 'pablo' || (role === 'director_line' && currency === 'EUR')
+        ? 'Red Mendoza'
+        : 'Mi Red';
 
   return {
     userId: user.id,
@@ -295,7 +342,7 @@ export async function buildUserProfile(db, user) {
     phone: user.phone || '',
     localidad: user.localidad || '',
     ...(inviteCode ? { inviteCode } : {}),
-    ...(role === 'director_line' || role === 'master' ? { billingInstructions: user.billing_instructions || '' } : {}),
+    ...(isBillingAdmin(user) ? { billingInstructions: user.billing_instructions || '' } : {}),
     catalogTier: resolveEffectiveCatalogTier(user),
     catalogTierOverride: user.catalog_tier !== null && user.catalog_tier !== undefined ? Number(user.catalog_tier) : null,
     catalogShowPrices: Number(user.catalog_show_prices ?? 1) === 1,
@@ -319,6 +366,7 @@ export async function buildUserProfile(db, user) {
       canChangePin: true,
       canChangeHandle: true,
       showSubscription: !subscription.billingExempt,
+      canManageBilling: isBillingAdmin(user),
       mendozaRed: role === 'director_line' || role === 'master',
       redGlobal: role === 'master',
       canManageInstructors: role === 'director_line' || role === 'master',
@@ -328,7 +376,10 @@ export async function buildUserProfile(db, user) {
       catalogLocalEur: currency === 'EUR' && role !== 'master',
       feedbackInbox: true,
       canManageFeedback: user.id === 'pablo',
-      canEditDojangProfile: true
+      canManageMasterReceipts: role === 'master',
+      canEditDojangProfile: true,
+      internacional: intAccess.allowed,
+      internacionalFullArg: intAccess.canSeePabloArg
     },
     networkView: {
       tabTitle: networkTabTitle,
@@ -337,14 +388,14 @@ export async function buildUserProfile(db, user) {
   };
 }
 
-export async function handleLogin(db, payload) {
+export async function handleLogin(db, payload, env = null) {
   const userId = String(payload?.userId || '').trim().toLowerCase();
   const pin = String(payload?.pin || '').trim();
   if (!userId) {
     return {
       ok: false,
       errorCode: 'VALIDATION_ERROR',
-      error: 'Ingresá tu Usuario / ID (ej. modelo_ar, pablo o emanuel).'
+      error: 'Ingresá tu Usuario / ID (ej. pablo o tu_usuario).'
     };
   }
   if (!pin) {
@@ -383,7 +434,7 @@ export async function handleLogin(db, payload) {
     .bind(tokenHash, user.id, expiresAt)
     .run();
 
-  const profile = await buildUserProfile(db, user);
+  const profile = await buildUserProfile(db, user, env);
   return {
     ok: true,
     data: {
@@ -457,7 +508,7 @@ export async function handleChangePin(db, user, payload) {
   };
 }
 
-export async function handleChangeHandle(db, user, payload) {
+export async function handleChangeHandle(db, user, payload, env = null) {
   const currentPin = String(payload?.currentPin || '').trim();
   if (!currentPin) {
     return { ok: false, errorCode: 'INVALID_PIN', error: 'Ingresá tu PIN actual para confirmar el cambio.' };
@@ -537,7 +588,7 @@ export async function handleChangeHandle(db, user, payload) {
     .run();
 
   const updatedUser = await db.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
-  const profile = await buildUserProfile(db, updatedUser);
+  const profile = await buildUserProfile(db, updatedUser, env);
 
   return {
     ok: true,

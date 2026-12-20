@@ -65,18 +65,15 @@
   <div id="app-shell" class="app-shell hidden">
     <header class="topbar">
       <div class="topbar-left">
-        <h2 id="topbar-title" class="topbar-title">Asistencia</h2>
+        <h2 id="topbar-title" class="topbar-title">Inicio</h2>
         <span id="topbar-subtitle" class="topbar-subtitle">Sincronizado</span>
       </div>
       <div class="topbar-actions">
-        <button type="button" id="hoy-btn" class="status-pill" title="Resumen ejecutivo de Hoy">Hoy</button>
         <button type="button" id="status-pill" class="status-pill" title="Estado de red y cola offline">
           <span class="status-dot"></span>
           <span id="status-text">En Vivo</span>
           <span id="queue-badge" class="queue-badge hidden">0</span>
         </button>
-        <button type="button" id="theme-toggle-btn" class="icon-btn" aria-label="Cambiar tema" title="Tema claro / oscuro"></button>
-        <button type="button" id="sound-toggle-btn" class="icon-btn" aria-label="Sonidos táctiles" title="Sonidos"></button>
         <button type="button" id="refresh-btn" class="icon-btn" aria-label="Actualizar datos" title="Actualizar">
           <svg class="topbar-svg" viewBox="0 0 24 24"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
         </button>
@@ -104,17 +101,17 @@
           <small>Taekwon-Do ITFU</small>
         </div>
       </div>
-      <button type="button" class="nav-item active" data-tab="asistencia">
+      <button type="button" class="nav-item active" data-tab="inicio">
+        <svg class="nav-svg" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+        <span class="nav-label">Inicio</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="asistencia">
         <svg class="nav-svg" viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span class="nav-label">Lista</span>
       </button>
       <button type="button" class="nav-item" data-tab="caja">
         <svg class="nav-svg" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
         <span class="nav-label">Caja</span>
-      </button>
-      <button type="button" class="nav-item" data-tab="info">
-        <svg class="nav-svg" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-        <span class="nav-label">Info</span>
       </button>
       <button type="button" class="nav-item" data-tab="ia">
         <svg class="nav-svg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h.01"/><path d="M12 10h.01"/><path d="M16 10h.01"/></svg>

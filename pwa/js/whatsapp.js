@@ -1,6 +1,15 @@
 import { callApi } from './api.js';
+import {
+  BONIFICO_REASONS,
+  buildAsdBonificoMessage,
+  detectForbiddenAsdTerms,
+  evaluateSedeBonificoGuard,
+  fetchAsdBankInfo,
+  getCachedAsdBankInfo,
+  openAsdBankConfigModal
+} from './asdBonifico.js';
 import { tr } from './i18n.js';
-import { getProfile, isCloudflareBackendUrl, isUsted } from './profile.js';
+import { getProfile, isCloudflareBackendUrl, isFeatureEnabled, isUsted } from './profile.js';
 import { getConfig, getModuleCache, setModuleCache } from './storage.js';
 import { playSuccess, playTap } from './sound.js';
 
@@ -49,6 +58,9 @@ export function buildPublicWebAppUrl(page, params = {}) {
         if (clean) qp.set(k, clean);
       }
       const qs = qp.toString();
+      if (!page || page === 'portal') {
+        return `${origin}/f/${encodeURIComponent(uid)}${qs ? `?${qs}` : ''}`;
+      }
       return `${origin}/f/${encodeURIComponent(uid)}/${encodeURIComponent(page)}${qs ? `?${qs}` : ''}`;
     } catch (_) {
       return '';
@@ -57,9 +69,13 @@ export function buildPublicWebAppUrl(page, params = {}) {
   return '';
 }
 
+function isEsLocale(locale) {
+  return String(locale || '').toLowerCase().startsWith('es');
+}
+
 export function firstName(fullName) {
   const clean = String(fullName || '').trim();
-  if (!clean) return getProfile().locale === 'es-AR' ? 'hola' : 'ciao';
+  if (!clean) return isEsLocale(getProfile().locale) ? 'hola' : 'ciao';
   const parts = clean.split(/\s+/).filter(Boolean);
   if (parts.length >= 2) return parts[parts.length - 1];
   return parts[0];
@@ -90,10 +106,14 @@ function buildEsArMessage(templateKey, opts, first, full, sede, turno, periodo, 
       : `¡Hola ${first}! Te paso un recordatorio amable por la cuota${periodo ? ` (${periodo})` : ''} del Dojang CHUL HAK SAN. Cuando quieras lo vemos en clase, sin apuro. ¡Un abrazo!`;
   }
   if (templateKey === 'certificado') {
-    return `¡Hola ${first}! Te recuerdo cuando puedas acercarnos la ficha médica / datos actualizados para tener todo al día en el Dojang CHUL HAK SAN. ¡Muchas gracias!`;
+    return usted
+      ? `Estimado/a ${first}, le recordamos cuando guste acercarnos la ficha médica o datos actualizados para tener todo al día en el Dojang CHUL HAK SAN. ¡Muchas gracias!`
+      : `¡Hola ${first}! Te recuerdo cuando puedas acercarnos la ficha médica / datos actualizados para tener todo al día en el Dojang CHUL HAK SAN. ¡Muchas gracias!`;
   }
   if (templateKey === 'prueba') {
-    return `¡Hola! Soy ${sender} de Taekwon-Do ITFU CHUL HAK SAN. Te escribo para confirmar la clase de prueba de ${full || first}${sede ? ` (${sede}${turno ? ` · ${turno}` : ''})` : ''}. ¡Te esperamos en el Dojang! 🥋`;
+    return usted
+      ? `¡Hola! Le saluda ${sender} de Taekwon-Do ITFU CHUL HAK SAN. Le escribo para confirmar la clase de prueba de ${full || first}${sede ? ` (${sede}${turno ? ` · ${turno}` : ''})` : ''}. ¡Los esperamos en el Dojang! 🥋`
+      : `¡Hola! Soy ${sender} de Taekwon-Do ITFU CHUL HAK SAN. Te escribo para confirmar la clase de prueba de ${full || first}${sede ? ` (${sede}${turno ? ` · ${turno}` : ''})` : ''}. ¡Te esperamos en el Dojang! 🥋`;
   }
   if (templateKey === 'cumpleanos') {
     const cardUrl = buildPublicWebAppUrl('cumple', { name: first, sede });
@@ -137,7 +157,7 @@ export function buildChsMessage(templateKey, opts = {}) {
   const turno = String(opts.turno || '').trim();
   const periodo = String(opts.periodo || opts.student?.cuotaProximoCobro || '').trim();
 
-  if (profile.locale === 'es-AR') {
+  if (isEsLocale(profile.locale)) {
     return buildEsArMessage(templateKey, opts, first, full, sede, turno, periodo, profile);
   }
 
@@ -205,35 +225,58 @@ export async function resolveStudentPhone(studentId, fallbackName = '') {
   };
 }
 
-export function openWhatsAppModal(ctx, opts = {}) {
+export function openWhatsAppModal(ctx, optsOrStudent = {}, templateOverride = null) {
+  const opts = optsOrStudent && typeof optsOrStudent === 'object' ? optsOrStudent : {};
   const profile = getProfile();
-  const isEsAr = profile.locale === 'es-AR';
-  const student = opts.student || null;
-  const studentName = opts.nome || student?.cognomeNome || student?.alumno || 'Alumno';
-  const defaultTemplate = opts.template || 'faltas';
-  const initialPhone = opts.phone ?? student?.cellulare ?? '';
-  const initialText = buildChsMessage(defaultTemplate, {
-    student,
-    nome: studentName,
-    sede: opts.sede || student?.sede || '',
-    turno: opts.turno || '',
-    periodo: opts.periodo || student?.cuotaProximoCobro || ''
-  });
+  const isEs = isEsLocale(profile.locale);
+  const isEsSpain = String(profile.locale || '').toLowerCase() === 'es-es' || (isEs && profile.currency === 'EUR');
+  const isAsd = isFeatureEnabled('asdCompliance');
+  const student = opts.student || (opts.cognomeNome ? opts : null);
+  const studentName = opts.nome || opts.name || student?.cognomeNome || student?.alumno || 'Alumno';
+  const studentSede = opts.sede || student?.sede || '';
+  const defaultTemplate = templateOverride || opts.template || 'faltas';
+  const initialPhone = opts.phone ?? opts.cellulare ?? student?.cellulare ?? '';
+  let bankInfo = isAsd ? getCachedAsdBankInfo() : null;
+  let bonReasonId = opts.bonificoReason || 'abbonamento_mensile';
+  let bonPeriod = opts.periodo || student?.cuotaProximoCobro || '';
+  let bonAmount = opts.amount !== undefined ? String(opts.amount) : '';
+
+  const buildInitialText = () => {
+    if (defaultTemplate === 'bonifico_asd' && isAsd) {
+      return buildAsdBonificoMessage(bankInfo, {
+        reasonId: bonReasonId,
+        studentName,
+        firstName: resolveFirstName(student || studentName),
+        period: bonPeriod,
+        detail: bonPeriod,
+        amount: bonAmount
+      });
+    }
+    return buildChsMessage(defaultTemplate, {
+      student,
+      nome: studentName,
+      sede: studentSede,
+      turno: opts.turno || '',
+      periodo: opts.periodo || student?.cuotaProximoCobro || ''
+    });
+  };
+  const initialText = buildInitialText();
 
   const templates = [
     { id: 'faltas', label: tr('Faltas / Seguimiento', 'Assenze / Contatto') },
     { id: 'cuota', label: tr('Recordatorio cuota', 'Promemoria abbonamento') },
-    { id: 'certificado', label: isEsAr ? 'Ficha médica / Datos' : tr('Certificado médico', 'Certificato medico') },
+    ...(isAsd ? [{ id: 'bonifico_asd', label: '🏦 Dati Bonifico / IBAN ASD' }] : []),
+    { id: 'certificado', label: isEs ? 'Ficha médica / Datos' : tr('Certificado médico', 'Certificato medico') },
     { id: 'prueba', label: tr('Confirmar prueba', 'Conferma lezione prova') },
     { id: 'cumpleanos', label: tr('Feliz cumpleaños', 'Buon compleanno') },
     { id: 'examen', label: tr('Info examen', 'Info esame') },
-    { id: 'inscripcion', label: isEsAr ? 'Ayuda inscripción' : tr('Link inscripción', 'Link iscrizione') }
+    { id: 'inscripcion', label: isEs ? 'Ayuda inscripción' : tr('Link inscripción', 'Link iscrizione') }
   ];
 
   const html = `
     <div class="form-stack">
       <div class="kv-item">
-        <small>${tr('Destinatario', 'Destinatario')} (${isEsAr ? 'Español Argentino · ITFU' : 'Italiano CHS · ITFU'})</small>
+        <small>${tr('Destinatario', 'Destinatario')} (${isEsSpain ? 'Español · ITFU' : isEs ? 'Español Argentino · ITFU' : 'Italiano CHS · ITFU'})</small>
         <strong>${esc(studentName)}</strong>
       </div>
 
@@ -248,14 +291,43 @@ export function openWhatsAppModal(ctx, opts = {}) {
         </select>
       </div>
 
+      ${
+        isAsd
+          ? `<div id="wa-bonifico-panel" class="${defaultTemplate === 'bonifico_asd' ? '' : 'hidden'}" style="padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);">
+               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
+                 <strong style="font-size:0.84rem;">Dati Bonifico · TAEKWONDO ITALIA A.S.D.</strong>
+                 <button type="button" id="wa-bon-cfg-btn" class="btn btn-outline btn-sm">⚙️ Configura IBAN ASD</button>
+               </div>
+               <div class="field" style="margin-bottom:8px;">
+                 <label for="wa-bon-reason">Causale ufficiale</label>
+                 <select id="wa-bon-reason">
+                   ${BONIFICO_REASONS.map((r) => `<option value="${esc(r.id)}" ${r.id === bonReasonId ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}
+                 </select>
+               </div>
+               <div class="grid-2" style="margin-bottom:6px;">
+                 <div class="field">
+                   <label for="wa-bon-period">Periodo / Dettaglio</label>
+                   <input id="wa-bon-period" type="text" value="${esc(bonPeriod)}" placeholder="es. Gennaio 2027">
+                 </div>
+                 <div class="field">
+                   <label for="wa-bon-amount">Importo (€ opz.)</label>
+                   <input id="wa-bon-amount" type="number" min="0" step="0.01" value="${esc(bonAmount)}" placeholder="es. 50">
+                 </div>
+               </div>
+               <div id="wa-bon-guard" class="alert-box hidden" style="margin-top:6px;"></div>
+             </div>`
+          : ''
+      }
+
       <div class="field">
         <label for="wa-phone">${tr('Celular / WhatsApp (con código país)', 'Cellulare / WhatsApp (con prefisso)')}</label>
-        <input id="wa-phone" type="tel" value="${esc(initialPhone)}" placeholder="${isEsAr ? '549261...' : '39340...'}">
+        <input id="wa-phone" type="tel" value="${esc(initialPhone)}" placeholder="${isEsSpain ? '346...' : isEs ? '549261...' : '39340...'}">
       </div>
 
       <div class="field">
         <label for="wa-message">${tr('Mensaje editable', 'Messaggio modificabile')}</label>
         <textarea id="wa-message" rows="5">${esc(initialText)}</textarea>
+        <div id="wa-forbidden-warn" class="alert-box alert-amber hidden" style="margin-top:6px;"></div>
       </div>
 
       <div style="display:flex;gap:8px;">
@@ -270,30 +342,165 @@ export function openWhatsAppModal(ctx, opts = {}) {
     const phoneIn = modalEl.querySelector('#wa-phone');
     const msgIn = modalEl.querySelector('#wa-message');
     const sendLink = modalEl.querySelector('#wa-send-link');
+    const copyBtn = modalEl.querySelector('#wa-copy-btn');
+    const bonPanel = modalEl.querySelector('#wa-bonifico-panel');
+    const bonReasonSel = modalEl.querySelector('#wa-bon-reason');
+    const bonPeriodIn = modalEl.querySelector('#wa-bon-period');
+    const bonAmountIn = modalEl.querySelector('#wa-bon-amount');
+    const bonGuardEl = modalEl.querySelector('#wa-bon-guard');
+    const forbiddenWarnEl = modalEl.querySelector('#wa-forbidden-warn');
 
-    function syncLink() {
-      const href = waHref(phoneIn.value, msgIn.value);
-      sendLink.setAttribute('href', href || '#');
-      sendLink.classList.toggle('disabled', !href);
+    function isBonificoBlocked() {
+      if (!isAsd || tplSel.value !== 'bonifico_asd') return false;
+      const g = evaluateSedeBonificoGuard(studentSede, bonReasonSel?.value || bonReasonId);
+      return Boolean(g.blocked || !bankInfo?.iban);
     }
 
-    tplSel.addEventListener('change', () => {
+    function syncBonificoUi(rebuildText = false) {
+      if (!isAsd || !bonPanel) return;
+      const active = tplSel.value === 'bonifico_asd';
+      bonPanel.classList.toggle('hidden', !active);
+      if (!active) {
+        if (copyBtn) copyBtn.disabled = false;
+        return;
+      }
+      bonReasonId = bonReasonSel?.value || 'abbonamento_mensile';
+      bonPeriod = bonPeriodIn?.value.trim() || '';
+      bonAmount = bonAmountIn?.value.trim() || '';
+
+      const reasonMeta = BONIFICO_REASONS.find((r) => r.id === bonReasonId);
+      if (bonPeriodIn && reasonMeta?.periodPlaceholder) {
+        bonPeriodIn.placeholder = reasonMeta.periodPlaceholder;
+      }
+
+      if (rebuildText) {
+        msgIn.value = buildAsdBonificoMessage(bankInfo, {
+          reasonId: bonReasonId,
+          studentName,
+          firstName: resolveFirstName(student || studentName),
+          period: bonPeriod,
+          detail: bonPeriod,
+          amount: bonAmount
+        });
+      }
+
+      const guard = evaluateSedeBonificoGuard(studentSede, bonReasonId);
+      if (!bankInfo?.iban) {
+        bonGuardEl.className = 'alert-box alert-amber';
+        bonGuardEl.textContent = '⚠️ IBAN ASD non ancora configurato su questo dispositivo. Tocca "⚙️ Configura IBAN ASD" qui sopra.';
+        bonGuardEl.classList.remove('hidden');
+      } else if (guard.message) {
+        bonGuardEl.className = `alert-box ${guard.severity === 'red' ? 'alert-red' : 'alert-amber'}`;
+        bonGuardEl.textContent = guard.message;
+        bonGuardEl.classList.remove('hidden');
+      } else {
+        bonGuardEl.className = 'alert-box hidden';
+        bonGuardEl.textContent = '';
+      }
+      if (copyBtn) copyBtn.disabled = isBonificoBlocked();
+    }
+
+    function syncForbiddenWarn() {
+      if (!isAsd || !forbiddenWarnEl) return;
+      const hits = detectForbiddenAsdTerms(msgIn.value);
+      if (hits.length > 0) {
+        forbiddenWarnEl.textContent = `⚠️ Attenzione fiscale ASD (no P.IVA): evita i termini "${hits.join(', ')}" nella causale o nel messaggio.`;
+        forbiddenWarnEl.classList.remove('hidden');
+      } else {
+        forbiddenWarnEl.classList.add('hidden');
+      }
+    }
+
+    function syncLink() {
+      const blocked = isBonificoBlocked();
+      const href = blocked ? '' : waHref(phoneIn.value, msgIn.value);
+      sendLink.setAttribute('href', href || '#');
+      sendLink.classList.toggle('disabled', !href);
+      syncForbiddenWarn();
+    }
+
+    tplSel.addEventListener('change', async () => {
       playTap();
+      if (tplSel.value === 'bonifico_asd' && isAsd) {
+        const meta = BONIFICO_REASONS.find((r) => r.id === bonReasonId);
+        if (meta && meta.defaultAmount && !bonAmountIn.value) {
+          bonAmountIn.value = String(meta.defaultAmount);
+        }
+        syncBonificoUi(true);
+        syncLink();
+        const fresh = await fetchAsdBankInfo(false);
+        if (fresh && fresh.iban && fresh.iban !== bankInfo?.iban) {
+          bankInfo = fresh;
+          syncBonificoUi(true);
+          syncLink();
+        }
+        return;
+      }
+      syncBonificoUi(false);
       msgIn.value = buildChsMessage(tplSel.value, {
         student,
         nome: studentName,
-        sede: opts.sede || student?.sede || '',
+        sede: studentSede,
         turno: opts.turno || '',
         periodo: opts.periodo || student?.cuotaProximoCobro || ''
       });
       syncLink();
     });
 
+    bonReasonSel?.addEventListener('change', () => {
+      playTap();
+      const meta = BONIFICO_REASONS.find((r) => r.id === bonReasonSel.value);
+      if (meta && meta.defaultAmount !== '' && meta.defaultAmount !== undefined) {
+        bonAmountIn.value = String(meta.defaultAmount);
+      }
+      syncBonificoUi(true);
+      syncLink();
+    });
+    bonPeriodIn?.addEventListener('input', () => {
+      syncBonificoUi(true);
+      syncLink();
+    });
+    bonAmountIn?.addEventListener('input', () => {
+      syncBonificoUi(true);
+      syncLink();
+    });
+
+    modalEl.querySelector('#wa-bon-cfg-btn')?.addEventListener('click', () => {
+      playTap();
+      openAsdBankConfigModal(ctx, (updated) => {
+        bankInfo = updated;
+        openWhatsAppModal(ctx, {
+          ...opts,
+          template: 'bonifico_asd',
+          bonificoReason: bonReasonId,
+          periodo: bonPeriod,
+          amount: bonAmount
+        });
+      });
+    });
+
     phoneIn.addEventListener('input', syncLink);
     msgIn.addEventListener('input', syncLink);
+    syncBonificoUi(false);
     syncLink();
 
+    if (defaultTemplate === 'bonifico_asd' && isAsd) {
+      fetchAsdBankInfo(false).then((fresh) => {
+        if (modalEl.isConnected && fresh && fresh.iban !== bankInfo?.iban) {
+          bankInfo = fresh;
+          syncBonificoUi(true);
+          syncLink();
+        }
+      });
+    }
+
     sendLink.addEventListener('click', (e) => {
+      if (isBonificoBlocked()) {
+        e.preventDefault();
+        const g = evaluateSedeBonificoGuard(studentSede, bonReasonSel?.value || bonReasonId);
+        ctx.toast(g.blocked ? g.message : 'Configura prima l\'IBAN ASD.', 'warn');
+        return;
+      }
       if (!waHref(phoneIn.value, msgIn.value)) {
         e.preventDefault();
         ctx.toast(tr('Falta ingresar un número de teléfono válido.', 'Inserisci un numero di telefono valido.'), 'warn');
@@ -302,7 +509,11 @@ export function openWhatsAppModal(ctx, opts = {}) {
       playTap();
     });
 
-    modalEl.querySelector('#wa-copy-btn')?.addEventListener('click', async () => {
+    copyBtn?.addEventListener('click', async () => {
+      if (isBonificoBlocked()) {
+        ctx.toast('Sede bloccata o IBAN non configurato.', 'warn');
+        return;
+      }
       try {
         await navigator.clipboard.writeText(msgIn.value);
         playSuccess();

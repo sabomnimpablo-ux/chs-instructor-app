@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chs-instructor-pwa-v27';
+const CACHE_NAME = 'chs-instructor-pwa-v46';
 
 const APP_SHELL = [
   './',
@@ -14,11 +14,19 @@ const APP_SHELL = [
   './js/mockData.js',
   './js/api.js',
   './js/offlineQueue.js',
+  './js/syncPanel.js',
   './js/whatsapp.js',
+  './js/asdBonifico.js',
   './js/catalogAdmin.js',
   './js/dojangProfileModal.js',
+  './js/examExport.js',
+  './js/paymentPlansModal.js',
+  './js/photoImport.js',
+  './js/quickStudentModal.js',
   './js/spreadsheetParser.js',
+  './js/studentDuplicates.js',
   './js/studentImportModal.js',
+  './js/views/inicio.js',
   './js/views/asistencia.js',
   './js/views/caja.js',
   './js/views/info.js',
@@ -27,10 +35,12 @@ const APP_SHELL = [
   './js/views/hoy.js',
   './js/views/ia.js',
   './js/views/mendoza.js',
+  './js/views/internacional.js',
   './js/views/volanteo.js',
   './js/views/mas.js',
   './js/views/herramientas.js',
   './assets/CHS_web_optimized.png',
+  './assets/catalog/dobok.jpg',
   './assets/icon-192.png',
   './assets/icon-512.png'
 ];
@@ -79,6 +89,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/f/')) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(

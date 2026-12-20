@@ -27,4 +27,12 @@ export const SECRET_RULES = [
     label: 'Secreto literal asignado (BRIDGE/Cloudflare/API token)',
     pattern: /\b(?:BRIDGE_SYNC_SECRET|CHS_RED_BRIDGE_SECRET|CLOUDFLARE_API_TOKEN|CF_API_TOKEN)\s*[:=]\s*['"`](?!<)[A-Za-z0-9_\-+/=.]{16,}['"`]/i,
   },
+  {
+    label: 'Clave secreta / restringida de Stripe',
+    pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/,
+  },
+  {
+    label: 'Secreto de firma de webhook Stripe',
+    pattern: /\bwhsec_[A-Za-z0-9]{24,}\b/,
+  },
 ];

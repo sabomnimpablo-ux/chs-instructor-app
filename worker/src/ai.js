@@ -1,4 +1,5 @@
 import { checkRateLimit } from './auth.js';
+import { normalizeBeltItfu } from './aiVision.js';
 import {
   createFeedbackRequest,
   examAddCandidate,
@@ -62,9 +63,16 @@ Tools válidas en "actions" (solo si el usuario pide registrar/modificar algo co
 1. {"tool":"UPDATE_CAJA","account":"${accountToolHint}","isIncome":true,"amount":${sampleAmount},"concept":"..."}
 2. {"tool":"RECORD_STUDENT_FEE","studentId":"MOD-001","studentName":"...","amount":${sampleAmount},"metodo":"${accountToolHint}"}
 3. {"tool":"RECORD_ATTENDANCE","groupId":"...","date":"${ctx.today}","presentAll":true,"absentNames":[]}
-4. {"tool":"UPSERT_STUDENT","cognomeNome":"Apellido Nombre","sede":"...","grado":"10° Kup (Blanco)","cellulare":"..."}
+4. {"tool":"UPSERT_STUDENT","cognomeNome":"Apellido Nombre","sede":"...","turno":"...","grado":"10° Kup (Blanco)","cellulare":"...","dni":"...","dataDiNascita":"dd/MM/yyyy","tutor":"...","tutorTelefono":"...","noteFamiglia":"..."}
 5. {"tool":"ADD_EXAM_CANDIDATE","studentId":"...","alumno":"...","gradoAspira":"..."}
 6. {"tool":"SUBMIT_FEEDBACK","category":"Catalogo|Formulario|Mejora|Soporte|Otro","title":"Resumen breve","detail":"Detalle concreto de lo que necesita el instructor"}
+REGLA PARA ALTA DE ALUMNOS POR VOZ O TEXTO:
+- Si el instructor dicta o pide cargar uno o varios alumnos en una misma frase, SIEMPRE incluí una acción UPSERT_STUDENT por cada alumno dentro de "actions" (NUNCA dejes "actions": [] cuando pide cargar alumnos; la app muestra un botón de confirmación antes de guardar).
+- Normalizá "grado" a formato ITFU (ej. "10° Kup (Blanco)", "8° Kup (Amarillo)", "1° Dan") y usá las sedes/turnos reales del contexto cuando coincidan.
+- JAMÁS inventes DNI, teléfono, fecha de nacimiento ni datos no dichos; omitilos o dejalos vacíos si no fueron mencionados.
+- Respondé 100% en español resumiendo en "reply" los alumnos incluidos en "actions" e indicando que puede tocar "Confirmar y Ejecutar".
+Ejemplo cuando pide cargar un alumno:
+{"reply":"Preparé el alta de **Mateo Sosa** (8° Kup (Amarillo)). Tocá Confirmar y Ejecutar para guardarlo.","actions":[{"tool":"UPSERT_STUDENT","cognomeNome":"Mateo Sosa","sede":"Sede Principal","grado":"8° Kup (Amarillo)","cellulare":"2615559999"}]}
 REGLA PARA PEDIDOS DE AJUSTE / SUGERENCIAS DE LA APP:
 - Si el instructor pide personalizar algo de su cuenta (protecciones o precios del catálogo, campos de formularios de inscripción, textos legales RGPD, nuevas funciones o reportar un error) o pide enviar una sugerencia:
   1) Si falta información clave (por ejemplo nombres de protecciones y precios, qué dato falta en su formulario o qué problema vio), hágale 2 o 3 preguntas breves y concretas (respetando SIEMPRE el trato configurado) y deje "actions": [].
@@ -107,7 +115,7 @@ function parseAiJson(rawText) {
 }
 
 async function callGeminiIfConfigured(apiKey, systemPrompt, userMessage) {
-  const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+  const models = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'];
   for (const model of models) {
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
@@ -131,18 +139,23 @@ async function callGeminiIfConfigured(apiKey, systemPrompt, userMessage) {
 }
 
 async function callWorkersAi(aiBinding, systemPrompt, userMessage) {
-  const models = ['@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct'];
-  for (const model of models) {
+  const attempts = [
+    { model: '@cf/mistralai/mistral-small-3.1-24b-instruct', useJsonFormat: false },
+    { model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', useJsonFormat: false },
+    { model: '@cf/meta/llama-3.1-8b-instruct', useJsonFormat: true }
+  ];
+  for (const cfg of attempts) {
     try {
-      const res = await aiBinding.run(model, {
+      const args = {
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userMessage }
         ],
         temperature: 0.1,
-        max_tokens: 700,
-        response_format: { type: 'json_object' }
-      });
+        max_tokens: 900
+      };
+      if (cfg.useJsonFormat) args.response_format = { type: 'json_object' };
+      const res = await aiBinding.run(cfg.model, args);
       const raw = res?.response !== undefined
         ? (typeof res.response === 'string' ? res.response : JSON.stringify(res.response))
         : (res?.choices?.[0]?.message?.content || (typeof res === 'string' ? res : JSON.stringify(res)));
@@ -153,6 +166,48 @@ async function callWorkersAi(aiBinding, systemPrompt, userMessage) {
     } catch (_) {}
   }
   return null;
+}
+
+function fallbackExtractStudentAction(message, groups = []) {
+  const msg = String(message || '').trim();
+  if (!/(agrega|carga|anota|alta|sumar|nuevo|nueva)\b.*\b(alumno|alumna|estudiante|kup|dan|cintur)/i.test(msg)) {
+    return null;
+  }
+  const telM = msg.match(/(?:\b(?:tel[eé]fono|tel|cel|whatsapp|wsp)\s*:?\s*)?(\+?\d[\d\s\-]{6,14}\d)/i);
+  const tel = telM ? telM[1].replace(/\s+/g, '') : '';
+  const beltM = msg.match(/\b(?:(?:10|[1-9])\s*[°oº]?\s*(?:kup|gup|dan)|(?:blanco|amarillo|verde|azul|rojo|negro)(?:\s+punta\s+[a-záéíóúñ]+)?)\b/i);
+  const grado = beltM ? normalizeBeltItfu(beltM[0]) : '10° Kup (Blanco)';
+  let sede = groups[0]?.sede || 'Sede Principal';
+  for (const g of groups) {
+    if (g.sede && msg.toLowerCase().includes(g.sede.toLowerCase())) {
+      sede = g.sede;
+      break;
+    }
+  }
+  const sedeM = msg.match(/\bsede\s+([a-záéíóúñ0-9\s]{2,25}?)(?=,|\s+(?:tel|cel|dni|turno|$))/i);
+  if (sedeM && !groups.some((g) => g.sede && g.sede.toLowerCase() === sedeM[1].trim().toLowerCase())) {
+    sede = sedeM[1].trim();
+  }
+  const turnoM = msg.match(/\bturno\s+([a-záéíóúñ0-9\s]{2,20}?)(?=,|\s+(?:tel|cel|dni|sede|$))/i);
+  const turno = turnoM ? turnoM[1].trim() : '';
+  const cleanName = msg
+    .replace(telM ? telM[0] : '', ' ')
+    .replace(beltM ? beltM[0] : '', ' ')
+    .replace(sedeM ? sedeM[0] : '', ' ')
+    .replace(turnoM ? turnoM[0] : '', ' ')
+    .replace(/\b(?:por favor|agrega(r)?|carga(r)?|anota(r)?|sumar|alta|nuevo|nueva|alumno|alumna|estudiante|tel[eé]fono|tel|cel|whatsapp|wsp|cintur[oó]n|grado|sede|turno)\b/gi, ' ')
+    .replace(/[,:\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleanName) return null;
+  return {
+    tool: 'UPSERT_STUDENT',
+    cognomeNome: cleanName,
+    sede,
+    turno,
+    grado,
+    cellulare: tel
+  };
 }
 
 export async function handleAiChat(db, env, user, payload) {
@@ -217,6 +272,13 @@ export async function handleAiChat(db, env, user, payload) {
     return { ok: true, data: { reply: fallbackReply, actions: [] } };
   }
 
+  if (aiOut && (!Array.isArray(aiOut.actions) || aiOut.actions.length === 0)) {
+    const fallbackAct = fallbackExtractStudentAction(message, groups);
+    if (fallbackAct) {
+      aiOut.actions = [fallbackAct];
+    }
+  }
+
   return { ok: true, data: aiOut };
 }
 
@@ -254,13 +316,23 @@ export async function handleAiExecute(db, user, payload) {
           metodo: act.metodo || 'Efectivo'
         });
         logs.push(`Cuota registrada (${act.studentName || sid})`);
+      } else {
+        logs.push(`⚠️ No se encontró el alumno "${act.studentName || ''}" — revisá el nombre o usá Caja.`);
       }
     } else if (act.tool === 'UPSERT_STUDENT') {
       const res = await upsertStudent(db, user, {
         cognomeNome: act.cognomeNome,
         sede: act.sede,
-        grado: act.grado,
-        cellulare: act.cellulare
+        turno: act.turno,
+        grado: normalizeBeltItfu(act.grado),
+        cellulare: act.cellulare,
+        dni: act.dni,
+        dataDiNascita: act.dataDiNascita,
+        tutor: act.tutor,
+        tutorTelefono: act.tutorTelefono,
+        esMenor: act.tutor ? 'Sí' : 'No',
+        cuotaMonto: act.cuotaMonto,
+        noteFamiglia: act.noteFamiglia
       });
       logs.push(`Alumno guardado: ${res.data?.cognomeNome || act.cognomeNome}`);
     } else if (act.tool === 'ADD_EXAM_CANDIDATE') {
