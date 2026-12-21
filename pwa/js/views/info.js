@@ -5,8 +5,26 @@ import { enqueueAndSync, hasPendingForModule, subscribeSyncComplete, withSubmitL
 import { getConfig, getModuleCache, isModuleCacheFresh, setModuleCache } from '../storage.js';
 import { LIBRETA_ITFU_OPTIONS, PASSAPORTO_OPTIONS, SEDES } from '../mockData.js';
 import { playTap, playSuccess, playError } from '../sound.js';
-import { renderBeltBadge } from '../belts.js';
+import {
+  buildBirthdaysMonth,
+  computeAge,
+  computeExamReadiness,
+  formatDateDisplay,
+  formatDateIso,
+  getBeltIndex,
+  getBeltLadder,
+  getCuotaAlertLevel,
+  isMinorFlag,
+  isWhiteBelt,
+  normalizeBeltForScale,
+  parseBoolFlag,
+  renderBeltBadge,
+  todayLocalIso
+} from '../belts.js';
 import { openQuickStudentModal } from '../quickStudentModal.js';
+import { callContextualAi, openContextualAiCaptureModal, openQuickRedAiConnectModal } from '../contextualAi.js';
+import { parseSpreadsheetFile } from '../spreadsheetParser.js';
+import { openStudentImportModal } from '../studentImportModal.js';
 import { detectDuplicatePairs, dismissDupPair, findSimilarStudents, mergeStudentObjects } from '../studentDuplicates.js';
 import { buildChsMessage, openWhatsAppModal, waHref } from '../whatsapp.js';
 
@@ -72,16 +90,82 @@ export async function renderInfoView(container, ctx) {
   const isAlive = () => !destroyed && (ctx.isActive ? ctx.isActive() : true);
   let data = getModuleCache('students')?.data || null;
   let search = '';
-  let filter = 'all'; // 'all' | sede | 'alertas' | 'pruebas'
+  let filter = 'all'; // 'all' | 'listos' | 'alertas' | 'pruebas'
+  let sedeFilter = 'all';
+  let ageFilter = 'all'; // 'all' | 'menores' | 'infantil' | 'juvenil' | 'mayores'
+  let gradoFilter = 'all';
+  let sortBy = 'name_asc';
+  let showFilters = false;
+  let showBirthdays = false;
   let includeInactive = false;
 
-  function hasAlert(s) {
-    const cuotaBad = ['Vencida', 'Pendiente', 'Este mes'].includes(s.cuotaEstado) || s.cuotaProximoCobro === 'Nov 2026';
-    const certBad = !s.certOk;
-    const asdBad =
+  function resolveAge(s) {
+    if (s?.eta !== null && s?.eta !== undefined && s?.eta !== '') {
+      const n = Number(s.eta);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    return computeAge(s?.dataDiNascitaIso || s?.dataDiNascita);
+  }
+
+  function resolveMinor(s) {
+    return isMinorFlag(s?.esMenor, s?.dataDiNascitaIso || s?.dataDiNascita);
+  }
+
+  function resolveReadiness(s) {
+    if (typeof s?.listoExamen === 'boolean') {
+      return {
+        listoExamen: s.listoExamen,
+        examRequiredMonths: s.examRequiredMonths ?? null
+      };
+    }
+    return computeExamReadiness(s);
+  }
+
+  function isActiveStudent(s) {
+    const st = String(s?.stato || '').toLowerCase();
+    return st !== 'baja' && st !== 'inactivo' && st !== 'inattivo';
+  }
+
+  function isCuotaAlert(s) {
+    const lvl = getCuotaAlertLevel(s);
+    return lvl === 'vencida' || lvl === 'mes';
+  }
+
+  function isCertAlert(s) {
+    const isAsd = isFeatureEnabled('asdCompliance');
+    if (!s?.certOk) return true;
+    if (!isAsd) return false;
+    return (
       s.asdSemaforo === 'pending' ||
-      (typeof s.asdSemaforo === 'object' && s.asdSemaforo && (!s.asdSemaforo.tesseraOk || !s.asdSemaforo.certOk || !s.asdSemaforo.ammissioneOk));
-    return cuotaBad || certBad || asdBad;
+      (typeof s.asdSemaforo === 'object' && s.asdSemaforo && (!s.asdSemaforo.tesseraOk || !s.asdSemaforo.certOk || !s.asdSemaforo.ammissioneOk))
+    );
+  }
+
+  function hasAlert(s) {
+    const cuotaBad = isCuotaAlert(s);
+    const certBad = isCertAlert(s);
+    const streakBad = Number(s?.absStreak || 0) >= 2;
+    return cuotaBad || certBad || streakBad;
+  }
+
+  function getBirthdaysList() {
+    if (Array.isArray(data?.birthdaysMonth)) return data.birthdaysMonth;
+    return buildBirthdaysMonth(data?.students || []);
+  }
+
+  function getBeltOptionsList(isAsd) {
+    return getBeltLadder(isAsd, data?.beltLadder);
+  }
+
+  function countActiveExtraFilters() {
+    let cnt = 0;
+    if (filter !== 'all') cnt++;
+    if (sedeFilter !== 'all') cnt++;
+    if (ageFilter !== 'all') cnt++;
+    if (gradoFilter !== 'all') cnt++;
+    if (sortBy !== 'name_asc') cnt++;
+    if (includeInactive) cnt++;
+    return cnt;
   }
 
   function render() {
@@ -92,50 +176,155 @@ export async function renderInfoView(container, ctx) {
     }
 
     const isAsd = isFeatureEnabled('asdCompliance');
+    const allStudents = Array.isArray(data.students) ? data.students : [];
+    const activeStudents = allStudents.filter(isActiveStudent);
+    const listosCount = activeStudents.filter((s) => resolveReadiness(s).listoExamen).length;
+    const alertasCount = allStudents.filter(hasAlert).length;
     const trialsCount = (data.pendingTrials || []).length;
+    const bdaysMonth = getBirthdaysList();
     const sedesList = getAvailableSedes(data);
-    const chips = [
-      { id: 'all', label: `${tr('Todos', 'Tutti')} (${(data.students || []).length})` },
-      { id: 'alertas', label: `⚠ ${tr('Alertas', 'Avvisi')}` },
-      { id: 'pruebas', label: `${tr('Pruebas', 'Prove')} (${trialsCount})` },
-      ...sedesList.map((s) => ({ id: s, label: s }))
-    ];
+    const ladder = getBeltOptionsList(isAsd);
+    const activeFiltersCount = countActiveExtraFilters();
+
+    const menCount = activeStudents.filter((s) => resolveMinor(s) === true).length;
+    const mayCount = activeStudents.filter((s) => resolveMinor(s) === false).length;
 
     const q = search.trim().toLowerCase();
-    const searchPlaceholder = isAsd ? tr('Buscar alumno o ID (AR-...)', 'Cerca allievo o ID (AR-...)') : 'Buscar alumno o ID';
+    const searchPlaceholder = isAsd ? tr('Buscar alumno o ID...', 'Cerca allievo o ID...') : 'Buscar alumno o ID';
 
-    const topActionHtml = `<div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
-           <input id="info-search" type="search" placeholder="${esc(searchPlaceholder)}" value="${esc(search)}"
-             style="width:100%;min-height:44px;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:0.95rem;">
-           <div style="display:flex;gap:8px;">
-             <button type="button" id="info-new-btn" class="btn btn-primary btn-sm" style="flex:1;">+ ${tr('Nuevo', 'Nuovo')}</button>
-             <button type="button" id="info-quick-btn" class="btn btn-outline btn-sm" style="flex:1;">⚡ ${tr('Carga rápida', 'Rapido')}</button>
-           </div>
-         </div>`;
+    const kpiCards = [
+      { id: 'all', label: tr('Activos', 'Attivi'), count: activeStudents.length, cls: '' },
+      { id: 'listos', label: tr('Listos Examen', 'Pronti Esame'), count: listosCount, cls: 'is-ready' },
+      { id: 'pruebas', label: tr('Pruebas', 'Prove'), count: trialsCount, cls: 'is-info' },
+      { id: 'alertas', label: `⚠ ${tr('Alertas', 'Avvisi')}`, count: alertasCount, cls: 'is-warn' }
+    ];
 
     container.innerHTML = `
       <div class="card">
-        ${topActionHtml}
-
-        <div class="chips-row">
-          ${chips
-            .map(
-              (c) => `<button type="button" class="chip ${filter === c.id ? 'active' : ''}" data-filter="${esc(c.id)}">${esc(c.label)}</button>`
-            )
-            .join('')}
+        <div class="info-top-bar">
+          <input id="info-search" type="search" placeholder="${esc(searchPlaceholder)}" value="${esc(search)}"
+            style="flex:1;min-width:0;min-height:44px;padding:8px 12px;border:1px solid var(--border-strong);border-radius:10px;font-size:0.95rem;background:var(--surface);color:var(--text);">
+          <button type="button" id="info-filters-btn" class="btn btn-outline btn-sm info-icon-btn ${showFilters || activeFiltersCount > 0 ? 'is-active' : ''}" aria-expanded="${showFilters}">
+            🎛️ ${tr('Filtros', 'Filtri')}${activeFiltersCount > 0 ? ` <span class="info-dot">${activeFiltersCount}</span>` : ''}
+          </button>
+          <button type="button" id="info-bday-btn" class="btn btn-outline btn-sm info-icon-btn ${showBirthdays ? 'is-active' : ''}" aria-expanded="${showBirthdays}">
+            🎂 ${bdaysMonth.length}
+          </button>
         </div>
 
-        <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;color:var(--muted);">
-          <input id="info-inactive-chk" type="checkbox" ${includeInactive ? 'checked' : ''}>
-          ${tr('Incluir alumnos inactivos', 'Includi allievi non attivi')}
-        </label>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="info-new-btn" class="btn btn-primary btn-sm" style="flex:1;">+ ${tr('Nuevo', 'Nuovo')}</button>
+          <button type="button" id="info-quick-btn" class="btn btn-outline btn-sm" style="flex:1;">⚡ ${tr('Carga rápida', 'Rapido')}</button>
+          <button type="button" id="info-ia-btn" class="btn btn-ia btn-sm" style="flex:1;">✨ IA</button>
+        </div>
+
+        ${
+          showFilters
+            ? `<div class="info-filter-panel">
+                <div class="info-kpi-grid">
+                  ${kpiCards
+                    .map(
+                      (k) => `<button type="button" class="info-kpi-card ${k.cls} ${filter === k.id ? 'active' : ''}" data-filter="${esc(k.id)}">
+                        <strong>${k.count}</strong>
+                        <span>${esc(k.label)}</span>
+                      </button>`
+                    )
+                    .join('')}
+                </div>
+
+                <div class="grid-2">
+                  <div class="field" style="margin:0;">
+                    <label for="info-sede-sel">Sede</label>
+                    <select id="info-sede-sel">
+                      <option value="all" ${sedeFilter === 'all' ? 'selected' : ''}>${tr('Todas', 'Tutte')}</option>
+                      ${sedesList.map((s) => `<option value="${esc(s)}" ${sedeFilter === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="field" style="margin:0;">
+                    <label for="info-age-sel">${tr('Edad / Rango', 'Età / Fascia')} (${menCount} Men / ${mayCount} May)</label>
+                    <select id="info-age-sel">
+                      <option value="all" ${ageFilter === 'all' ? 'selected' : ''}>${tr('Todos', 'Tutti')}</option>
+                      <option value="menores" ${ageFilter === 'menores' ? 'selected' : ''}>${tr('Menores (<18)', 'Minorenni (<18)')}</option>
+                      <option value="infantil" ${ageFilter === 'infantil' ? 'selected' : ''}>Infantil (≤11)</option>
+                      <option value="juvenil" ${ageFilter === 'juvenil' ? 'selected' : ''}>Juvenil (12–17)</option>
+                      <option value="mayores" ${ageFilter === 'mayores' ? 'selected' : ''}>${tr('Mayores (18+)', 'Maggiorenni (18+)')}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="grid-2">
+                  <div class="field" style="margin:0;">
+                    <label for="info-grado-sel">${tr('Grado', 'Grado')}</label>
+                    <select id="info-grado-sel">
+                      <option value="all" ${gradoFilter === 'all' ? 'selected' : ''}>${tr('Todos', 'Tutti')}</option>
+                      ${ladder.map((g) => `<option value="${esc(g)}" ${gradoFilter === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="field" style="margin:0;">
+                    <label for="info-sort-sel">${tr('Orden', 'Ordine')}</label>
+                    <select id="info-sort-sel">
+                      <option value="name_asc" ${sortBy === 'name_asc' ? 'selected' : ''}>${tr('Nombre A–Z', 'Nome A–Z')}</option>
+                      <option value="belt_desc" ${sortBy === 'belt_desc' ? 'selected' : ''}>${tr('Grado (mayor a menor)', 'Grado (alto → basso)')}</option>
+                      <option value="belt_asc" ${sortBy === 'belt_asc' ? 'selected' : ''}>${tr('Grado (menor a mayor)', 'Grado (basso → alto)')}</option>
+                      <option value="age_asc" ${sortBy === 'age_asc' ? 'selected' : ''}>${tr('Edad (menor a mayor)', 'Età (crescente)')}</option>
+                      <option value="age_desc" ${sortBy === 'age_desc' ? 'selected' : ''}>${tr('Edad (mayor a menor)', 'Età (decrescente)')}</option>
+                      <option value="ready_first" ${sortBy === 'ready_first' ? 'selected' : ''}>${tr('Listos examen primero', 'Pronti esame prima')}</option>
+                      <option value="alerts_first" ${sortBy === 'alerts_first' ? 'selected' : ''}>${tr('Alertas primero', 'Avvisi prima')}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;color:var(--muted);">
+                    <input id="info-inactive-chk" type="checkbox" ${includeInactive ? 'checked' : ''}>
+                    ${tr('Incluir alumnos inactivos', 'Includi allievi non attivi')}
+                  </label>
+                  ${
+                    activeFiltersCount > 0
+                      ? `<button type="button" id="info-reset-filters" class="btn btn-ghost btn-sm">${tr('Limpiar filtros', 'Azzera filtri')}</button>`
+                      : ''
+                  }
+                </div>
+              </div>`
+            : ''
+        }
       </div>
 
+      ${showBirthdays ? renderBirthdaysMonthCard(bdaysMonth) : ''}
       ${filter === 'pruebas' ? '' : renderDuplicatesBanner()}
       ${filter === 'pruebas' ? renderTrialsList(q) : renderStudentsList(q)}
     `;
 
     bindEvents();
+  }
+
+  function renderBirthdaysMonthCard(bdaysMonth) {
+    return `
+      <div class="card bday-month-box">
+        <div class="card-header" style="margin-bottom:8px;">
+          <h4 class="card-title">🎂 ${tr('Cumpleaños del mes', 'Compleanni del mese')} (${bdaysMonth.length})</h4>
+          <button type="button" id="info-bday-close" class="btn btn-ghost btn-sm">${tr('Ocultar', 'Nascondi')}</button>
+        </div>
+        ${
+          bdaysMonth.length
+            ? bdaysMonth
+                .map((b) => {
+                  const wa = waHref(b.cellulare, buildChsMessage('cumpleanos', { nome: b.nome, sede: b.sede }));
+                  return `
+                  <div class="bday-row">
+                    <span class="bday-day-pill ${b.isToday ? 'is-today' : ''}">${b.isToday ? tr('Hoy', 'Oggi') : esc(String(b.day))}</span>
+                    <div style="min-width:0;flex:1;">
+                      <strong style="display:block;font-size:0.9rem;">${esc(b.nome)}</strong>
+                      <div class="hint">${esc(b.sede || '—')}${b.eta ? ` · ${tr('Cumple', 'Compie')} ${esc(b.eta)}` : ''}</div>
+                    </div>
+                    ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-success btn-sm">WhatsApp</a>` : ''}
+                  </div>`;
+                })
+                .join('')
+            : `<p class="hint" style="margin:0;">${tr('No hay alumnos activos que cumplan años este mes.', 'Nessun allievo attivo compie gli anni questo mese.')}</p>`
+        }
+      </div>
+    `;
   }
 
   function renderDuplicatesBanner() {
@@ -214,10 +403,19 @@ export async function renderInfoView(container, ctx) {
 
   function renderStudentsList(q) {
     const isAsd = isFeatureEnabled('asdCompliance');
-    const sedesList = getAvailableSedes(data);
-    const students = (data.students || []).filter((s) => {
+    const filtered = (data.students || []).filter((s) => {
       if (filter === 'alertas' && !hasAlert(s)) return false;
-      if (sedesList.includes(filter) && normSede(s.sede) !== normSede(filter)) return false;
+      if (filter === 'listos' && !resolveReadiness(s).listoExamen) return false;
+      if (sedeFilter !== 'all' && normSede(s.sede) !== normSede(sedeFilter)) return false;
+      if (gradoFilter !== 'all' && getBeltIndex(s.grado) !== getBeltIndex(gradoFilter) && s.grado !== gradoFilter) return false;
+      if (ageFilter !== 'all') {
+        const age = resolveAge(s);
+        const minor = resolveMinor(s);
+        if (ageFilter === 'menores' && minor !== true) return false;
+        if (ageFilter === 'mayores' && minor !== false) return false;
+        if (ageFilter === 'infantil' && !(age !== null && age <= 11)) return false;
+        if (ageFilter === 'juvenil' && !(age !== null && age >= 12 && age <= 17)) return false;
+      }
       if (!q) return true;
       return (
         s.cognomeNome.toLowerCase().includes(q) ||
@@ -226,23 +424,43 @@ export async function renderInfoView(container, ctx) {
       );
     });
 
+    const students = [...filtered].sort((a, b) => {
+      if (sortBy === 'belt_desc') return getBeltIndex(b.grado) - getBeltIndex(a.grado) || a.cognomeNome.localeCompare(b.cognomeNome);
+      if (sortBy === 'belt_asc') return getBeltIndex(a.grado) - getBeltIndex(b.grado) || a.cognomeNome.localeCompare(b.cognomeNome);
+      if (sortBy === 'age_asc') return (resolveAge(a) ?? 999) - (resolveAge(b) ?? 999) || a.cognomeNome.localeCompare(b.cognomeNome);
+      if (sortBy === 'age_desc') return (resolveAge(b) ?? -1) - (resolveAge(a) ?? -1) || a.cognomeNome.localeCompare(b.cognomeNome);
+      if (sortBy === 'ready_first') {
+        return Number(resolveReadiness(b).listoExamen) - Number(resolveReadiness(a).listoExamen) || a.cognomeNome.localeCompare(b.cognomeNome);
+      }
+      if (sortBy === 'alerts_first') {
+        return Number(hasAlert(b)) - Number(hasAlert(a)) || a.cognomeNome.localeCompare(b.cognomeNome);
+      }
+      return a.cognomeNome.localeCompare(b.cognomeNome);
+    });
+
     if (!students.length) {
       return `<div class="card"><p class="hint">${tr('No hay alumnos que coincidan con la búsqueda.', 'Nessun allievo trovato.')}</p></div>`;
     }
 
     return students
       .map((s) => {
+        const age = resolveAge(s);
+        const ready = resolveReadiness(s).listoExamen;
+        const streak = Number(s.absStreak || 0);
+        const cuotaAlert = getCuotaAlertLevel(s);
         return `
           <div class="card" style="padding:12px;">
             <div class="card-header" style="margin-bottom:6px;">
               <div style="min-width:0;">
-                <strong style="font-size:0.98rem;">${esc(s.cognomeNome)}</strong>
-                <div class="hint">${esc(s.id)} · ${esc(s.sede)}</div>
+                <strong style="font-size:0.98rem;">${esc(s.cognomeNome)}${parseBoolFlag(s.mencionEspecial) ? ` <span title="${tr('Mención Especial', 'Menzione Speciale')}">⭐</span>` : ''}${parseBoolFlag(s.dobleGraduacion) ? ` <span title="${tr('Doble Graduación', 'Doppia Graduazione')}">⬆️⬆️</span>` : ''}</strong>
+                <div class="hint">${esc(s.id)} · ${esc(s.sede)}${age !== null ? ` · <strong>${age} ${tr('años', 'anni')}</strong>` : ''}</div>
               </div>
               <span class="badge ${s.stato === 'Attivo' || s.stato === 'Activo' ? 'badge-green' : s.stato === 'Istruttrice' ? 'badge-blue' : 'badge-gray'}">${esc(s.stato)}</span>
             </div>
             <div class="student-meta" style="margin-bottom:10px;">
               ${renderBeltBadge(s.grado)}
+              ${ready ? `<span class="badge badge-green">✓ ${tr('Listo Examen', 'Pronto Esame')}</span>` : ''}
+              ${streak >= 2 ? `<span class="badge badge-red">${streak} ${tr('faltas seg.', 'assenze cons.')}</span>` : ''}
               ${
                 isAsd
                   ? `<span class="badge ${s.certOk ? 'badge-green' : 'badge-red'}">${s.certOk ? tr('Certificado OK', 'Certificato OK') : tr('Certificado Pendiente', 'Certificato Mancante')}</span>`
@@ -250,7 +468,7 @@ export async function renderInfoView(container, ctx) {
                     ? `<span class="badge badge-gray">${esc(s.obraSocial)}</span>`
                     : ''
               }
-              <span class="badge ${s.cuotaEstado === 'Pendiente' || s.cuotaEstado === 'Vencida' ? 'badge-red' : 'badge-blue'}">${tr('Cuota', 'Quota')}: ${esc(s.cuotaProximoCobro || s.cuotaEstado || '—')}</span>
+              <span class="badge ${cuotaAlert === 'vencida' || cuotaAlert === 'mes' ? 'badge-red' : 'badge-blue'}">${tr('Cuota', 'Quota')}: ${esc(s.cuotaProximoCobro || s.cuotaEstado || '—')}</span>
               ${isAsd ? renderAsdBadge(s.asdSemaforo) : ''}
             </div>
             <div style="display:flex;gap:8px;">
@@ -275,23 +493,190 @@ export async function renderInfoView(container, ctx) {
       }
     });
 
+    container.querySelector('#info-filters-btn')?.addEventListener('click', () => {
+      playTap();
+      showFilters = !showFilters;
+      render();
+    });
+
+    container.querySelector('#info-bday-btn')?.addEventListener('click', () => {
+      playTap();
+      showBirthdays = !showBirthdays;
+      render();
+    });
+
+    container.querySelector('#info-bday-close')?.addEventListener('click', () => {
+      playTap();
+      showBirthdays = false;
+      render();
+    });
+
+    container.querySelector('#info-reset-filters')?.addEventListener('click', () => {
+      playTap();
+      filter = 'all';
+      sedeFilter = 'all';
+      ageFilter = 'all';
+      gradoFilter = 'all';
+      sortBy = 'name_asc';
+      if (includeInactive) {
+        includeInactive = false;
+        loadRemote(true);
+      } else {
+        render();
+      }
+    });
+
     container.querySelectorAll('[data-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         playTap();
-        filter = btn.getAttribute('data-filter');
+        const next = btn.getAttribute('data-filter');
+        filter = filter === next && next !== 'all' ? 'all' : next;
         render();
       });
+    });
+
+    container.querySelector('#info-sede-sel')?.addEventListener('change', (e) => {
+      playTap();
+      sedeFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#info-age-sel')?.addEventListener('change', (e) => {
+      playTap();
+      ageFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#info-grado-sel')?.addEventListener('change', (e) => {
+      playTap();
+      gradoFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#info-sort-sel')?.addEventListener('change', (e) => {
+      playTap();
+      sortBy = e.target.value;
+      render();
     });
 
     container.querySelector('#info-inactive-chk')?.addEventListener('change', async (e) => {
       playTap();
       includeInactive = e.target.checked;
-      await loadRemote();
+      await loadRemote(true);
     });
 
     container.querySelector('#info-new-btn')?.addEventListener('click', () => {
       playTap();
       openUpsertModal(null);
+    });
+
+    container.querySelector('#info-ia-btn')?.addEventListener('click', () => {
+      playTap();
+      const sedesList = getAvailableSedes(data);
+      const groupsList = Array.isArray(data?.groups) ? data.groups : [];
+      const existingList = Array.isArray(data?.students) ? data.students : [];
+
+      const handleAiResult = (aiData, photos = [], aiOrigin = 'photo') => {
+        const rows = Array.isArray(aiData?.rows) ? aiData.rows : [];
+        if (!rows.length) {
+          playError();
+          ctx.toast(aiData?.reply || tr('No se detectaron alumnos.', 'Nessun allievo rilevato.'), 'warn');
+          return;
+        }
+        const doubts = rows.reduce((s, r) => s + (Array.isArray(r.dudosos) ? r.dudosos.length : 0), 0);
+        ctx.closeModal();
+        if (rows.length === 1 && doubts === 0) {
+          const r = rows[0];
+          openUpsertModal(null, {
+            cognomeNome: [r.apellido, r.nombre].filter(Boolean).join(' ').trim() || r.cognomeNome || '',
+            grado: r.grado || '',
+            cellulare: r.cellulare || '',
+            dni: r.dni || '',
+            dataDiNascita: r.dataDiNascita || '',
+            sede: r.sede || sedesList[0] || '',
+            turno: r.turno || '',
+            tutor: r.tutor || '',
+            tutorTelefono: r.tutorTelefono || '',
+            email: r.email || '',
+            noteFamiglia: r.noteFamiglia || ''
+          });
+        } else {
+          openStudentImportModal(ctx, {
+            sedes: sedesList,
+            groups: groupsList,
+            existingStudents: existingList,
+            preloadedReview: {
+              aiOrigin,
+              aiRows: rows,
+              aiWarnings: Array.isArray(aiData?.advertencias) ? aiData.advertencias : [],
+              photos
+            },
+            onImported: async () => {
+              setModuleCache('students', null);
+              await load(false);
+            }
+          });
+        }
+      };
+
+      const runAlumnosAi = async ({ images = [], text = '', caption = '', aiOrigin = 'photo' }) => {
+        const meta = {
+          sedes: sedesList,
+          currency: getProfile().currency || 'EUR',
+          currencySymbol: getProfile().currencySymbol || '€',
+          locale: getProfile().locale || 'it-IT',
+          formalAddress: getProfile().formalAddress || 'vos'
+        };
+        const res = await callContextualAi({ context: 'alumnos', images, text, caption, statelessMeta: meta });
+        if (res?.needsRedConnect) {
+          openQuickRedAiConnectModal(ctx, async () => {
+            const retryRes = await callContextualAi({ context: 'alumnos', images, text, caption, statelessMeta: meta });
+            if (retryRes?.data) handleAiResult(retryRes.data, images, aiOrigin);
+          });
+          return;
+        }
+        handleAiResult(res?.data || {}, images, aiOrigin);
+      };
+
+      openContextualAiCaptureModal(ctx, {
+        title: tr('Cargar Alumnos con IA', 'Carica Allievi con IA'),
+        hint: tr(
+          'Sacá foto a una ficha o lista, dictá por voz o subí un Excel/CSV.',
+          'Scatta una foto a una scheda o lista, detta a voce o carica un Excel/CSV.'
+        ),
+        voicePlaceholder: tr('Ej. Lucas Pérez, 8° Gup, turno infantil, tel 2615551234', 'Es. Rossi Lorenzo, 8° Gup, tel 3331234567'),
+        allowExcel: true,
+        onPhotos: (imgs, cap) => runAlumnosAi({ images: imgs, caption: cap, aiOrigin: 'photo' }),
+        onVoiceText: (txt) => runAlumnosAi({ text: txt, aiOrigin: 'voice' }),
+        onExcelFile: async (file) => {
+          const parsed = await parseSpreadsheetFile(file);
+          ctx.closeModal();
+          openStudentImportModal(ctx, {
+            sedes: sedesList,
+            groups: groupsList,
+            existingStudents: existingList,
+            preloadedWorkbook: parsed,
+            preloadedSourceName: file.name,
+            onImported: async () => {
+              setModuleCache('students', null);
+              await load(false);
+            }
+          });
+        },
+        onPasteTable: () => {
+          ctx.closeModal();
+          openStudentImportModal(ctx, {
+            sedes: sedesList,
+            groups: groupsList,
+            existingStudents: existingList,
+            initialTab: 'file',
+            onImported: async () => {
+              setModuleCache('students', null);
+              await load(false);
+            }
+          });
+        }
+      });
     });
 
     container.querySelector('#info-quick-btn')?.addEventListener('click', () => {
@@ -323,9 +708,7 @@ export async function renderInfoView(container, ctx) {
         const id = btn.getAttribute('data-wa-student');
         const st = (data?.students || []).find((x) => x.id === id);
         if (!st) return;
-        const cuotaBad =
-          ['Vencida', 'Pendiente', 'Este mes'].includes(st.cuotaEstado) ||
-          st.cuotaProximoCobro === 'Nov 2026';
+        const cuotaBad = isCuotaAlert(st);
         const autoTpl = !st.certOk ? 'certificado' : cuotaBad ? 'cuota' : 'faltas';
         openWhatsAppModal(ctx, st, autoTpl);
       });
@@ -429,22 +812,36 @@ export async function renderInfoView(container, ctx) {
         <div class="form-stack">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
             <div>
-              <strong style="font-size:1.1rem;">${esc(s.cognomeNome)}</strong>
+              <strong style="font-size:1.1rem;">${esc(s.cognomeNome)}${parseBoolFlag(s.mencionEspecial ?? d.mencionEspecial) ? ' ⭐' : ''}${parseBoolFlag(s.dobleGraduacion ?? d.dobleGraduacion) ? ' ⬆️⬆️' : ''}</strong>
               <div class="hint" style="margin-bottom:4px;">${esc(s.id)} · ${esc(s.sede)}</div>
-              ${renderBeltBadge(s.grado)}
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                ${renderBeltBadge(s.grado)}
+                ${parseBoolFlag(s.mencionEspecial ?? d.mencionEspecial) ? `<span class="badge badge-gold">⭐ ${tr('Mención Especial', 'Menzione Speciale')}</span>` : ''}
+                ${parseBoolFlag(s.dobleGraduacion ?? d.dobleGraduacion) ? `<span class="badge badge-amber">⬆️⬆️ ${tr('Doble Graduación', 'Doppia Graduazione')}</span>` : ''}
+                ${resolveReadiness({ ...s, ...d }).listoExamen ? `<span class="badge badge-green">✓ ${tr('Listo Examen', 'Pronto Esame')}</span>` : ''}
+              </div>
             </div>
             <button type="button" id="detail-edit-btn" class="btn btn-outline btn-sm">${tr('Editar', 'Modifica')}</button>
           </div>
 
           <div class="alert-box ${s.saluteNoteMediche && !s.saluteNoteMediche.toLowerCase().startsWith('nessuna') ? 'alert-red' : 'alert-blue'}">
             <strong>${tr('Salud / Notas Médicas:', 'Salute / Note Mediche:')}</strong> ${esc(s.saluteNoteMediche || tr('Sin notas declaradas', 'Nessuna nota'))}<br>
-            <strong>${isAsd ? tr('Contacto Emergencia:', 'Contatto Emergenza:') : 'Tutor / Responsable:'}</strong> ${esc(isAsd ? (s.contattoEmergenza || tr('No informado', 'Non indicato')) : `${s.esMenor === 'Sí' ? 'Menor · ' : ''}${s.tutor || 'Mayor / Sin tutor'}${s.tutorTelefono ? ` (${s.tutorTelefono})` : ''}`)}
+            <strong>${isAsd ? tr('Contacto Emergencia:', 'Contatto Emergenza:') : 'Tutor / Responsable:'}</strong> ${esc(isAsd ? (s.contattoEmergenza || tr('No informado', 'Non indicato')) : `${isMinorFlag(s.esMenor, s.dataDiNascitaIso || s.dataDiNascita) === true ? 'Menor · ' : ''}${s.tutor || 'Mayor / Sin tutor'}${s.tutorTelefono ? ` (${s.tutorTelefono})` : ''}`)}
             ${!isAsd && s.retiroAutorizados ? `<br><strong>Autorizados a retirar:</strong> ${esc(s.retiroAutorizados)}` : ''}
           </div>
 
           <div class="kv-grid">
             <div class="kv-item"><small>${tr('Teléfono', 'Telefono')}</small><strong>${esc(s.cellulare || '—')}</strong></div>
-            <div class="kv-item"><small>${tr('Fecha Nac.', 'Data di Nascita')}${isAsd ? tr(' / Edad', ' / Età') : ''}</small><strong>${esc(s.dataDiNascita || '—')}${isAsd && s.eta ? ` (${esc(s.eta)})` : ''}</strong></div>
+            <div class="kv-item"><small>${tr('Fecha Nac. / Edad', 'Data di Nascita / Età')}</small><strong>${esc(s.dataDiNascita || '—')}${resolveAge({ ...s, eta: s.eta ?? d.eta }) !== null ? ` (${resolveAge({ ...s, eta: s.eta ?? d.eta })} ${tr('años', 'anni')})` : ''}</strong></div>
+            <div class="kv-item"><small>${tr('Fecha de ingreso', 'Data ingresso')}</small><strong>${esc(formatDateDisplay(s.fechaIngreso || d.fechaIngreso) || '—')}</strong></div>
+            <div class="kv-item"><small>${tr('Última graduación', 'Ultima graduazione')}</small><strong>${isWhiteBelt(s.grado) ? tr('Cinturón nuevo (sin examen aún)', 'Cintura nuova (nessun esame ancora)') : esc(formatDateDisplay(s.fechaUltimaGraduacion || d.fechaUltimaGraduacion) || '—')}</strong></div>
+            <div class="kv-item"><small>${tr('Elegibilidad Examen', 'Idoneità Esame')}</small><strong>${(() => {
+              const r = resolveReadiness({ ...s, ...d });
+              if (r.examRequiredMonths === null) return tr('Dan (excluido)', 'Dan (escluso)');
+              return r.listoExamen
+                ? `✅ ${tr(`Listo (mín. ${r.examRequiredMonths}m)`, `Pronto (min. ${r.examRequiredMonths}m)`)}`
+                : `⏳ ${tr(`En curso (mín. ${r.examRequiredMonths}m)`, `In corso (min. ${r.examRequiredMonths}m)`)}`;
+            })()}</strong></div>
             ${
               isAsd
                 ? `<div class="kv-item"><small>Codice Fiscale</small><strong>${esc(s.codiceFiscale || '—')}</strong></div>
@@ -548,27 +945,37 @@ export async function renderInfoView(container, ctx) {
     }
   }
 
-  function openUpsertModal(existing) {
+  function openUpsertModal(existing, prefill = null) {
     const ars = isArsProfile();
     const profileCurrency = getProfile().currency || (ars ? 'ARS' : 'EUR');
     const isEs = profileCurrency === 'EUR';
     const defaultCuotaVal = ars ? 35000 : 50;
     const isEdit = Boolean(existing);
+    const seed = existing || prefill || null;
     const isAsd = isFeatureEnabled('asdCompliance');
     const sedesList = getAvailableSedes(data);
     const groupsList = Array.isArray(data?.groups) ? data.groups : [];
     const estadosList = isAsd ? ['Attivo', 'Inattivo', 'Istruttrice'] : ['Activo', 'Inactivo', 'Baja'];
+    const ladder = getBeltOptionsList(isAsd);
+    const rawGrado = String(seed?.grado || '').trim();
+    const normalizedGrado = rawGrado ? normalizeBeltForScale(rawGrado, isAsd, data?.beltLadder) : ladder[0];
+    const beltSelectList = ladder.includes(normalizedGrado) ? ladder : [rawGrado || normalizedGrado, ...ladder];
+    const dobIsoVal = seed?.dataDiNascitaIso || formatDateIso(seed?.dataDiNascita || '');
+    const ingresoVal = seed?.fechaIngreso ? formatDateIso(seed.fechaIngreso) : (isEdit ? '' : todayLocalIso());
+    const gradVal = seed?.fechaUltimaGraduacion ? formatDateIso(seed.fechaUltimaGraduacion) : '';
+    const existingMinorBool = isMinorFlag(seed?.esMenor, dobIsoVal);
     const html = `
       <form id="student-form" class="form-stack">
+        ${!isEdit && prefill ? `<div class="ai-prefill-banner">✨ ${tr('Datos leídos por IA — revisá y tocá Crear Alumno.', 'Dati letti dall\'IA — controlla e premi Crea Allievo.')}</div>` : ''}
         <div class="field">
           <label for="st-name">${tr('Apellido y Nombre', 'Cognome e Nome')}</label>
-          <input id="st-name" type="text" required value="${esc(existing?.cognomeNome || '')}">
+          <input id="st-name" type="text" required value="${esc(seed?.cognomeNome || '')}">
         </div>
         <div class="grid-2">
           <div class="field">
             <label for="st-sede">Sede</label>
             <select id="st-sede">
-              ${sedesList.map((s) => `<option value="${esc(s)}" ${normSede(existing?.sede) === normSede(s) ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+              ${sedesList.map((s) => `<option value="${esc(s)}" ${normSede(seed?.sede) === normSede(s) ? 'selected' : ''}>${esc(s)}</option>`).join('')}
             </select>
           </div>
           <div class="field">
@@ -590,20 +997,42 @@ export async function renderInfoView(container, ctx) {
             }
           </div>
           <div class="field">
-            <label for="st-dob">${tr('Fecha Nac. (dd/MM/yyyy)', 'Data Nascita (gg/MM/aaaa)')}</label>
-            <input id="st-dob" type="text" placeholder="${tr('dd/MM/yyyy', 'gg/MM/aaaa')}" value="${esc(existing?.dataDiNascita || '')}">
+            <label for="st-dob">${tr('Fecha Nac.', 'Data Nascita')}</label>
+            <input id="st-dob" type="date" value="${esc(dobIsoVal)}">
+            <div id="st-dob-age" class="hint" style="margin-top:4px;"></div>
           </div>
         </div>
         <div class="grid-2">
           <div class="field">
             <label for="st-grado">${tr('Grado / Cinturón', 'Grado / Cintura')}</label>
-            <input id="st-grado" type="text" value="${esc(existing?.grado || (isAsd ? '10° Kup (Bianca)' : '10° Kup (Blanco)'))}">
+            <select id="st-grado">
+              ${beltSelectList.map((g) => `<option value="${esc(g)}" ${g === normalizedGrado || g === rawGrado ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+            </select>
           </div>
           <div class="field">
             <label for="st-tel">${tr('Teléfono / WhatsApp', 'Telefono / WhatsApp')}</label>
-            <input id="st-tel" type="tel" value="${esc(existing?.cellulare || '')}">
+            <input id="st-tel" type="tel" value="${esc(seed?.cellulare || '')}">
           </div>
         </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="st-fecha-ingreso">${tr('Fecha de ingreso', 'Data ingresso')}</label>
+            <input id="st-fecha-ingreso" type="date" value="${esc(ingresoVal)}">
+          </div>
+          <div class="field">
+            <label for="st-fecha-grad">${tr('Última graduación', 'Ultima graduazione')}</label>
+            <input id="st-fecha-grad" type="date" value="${esc(gradVal)}">
+            <div id="st-grad-white-hint" class="hint" style="margin-top:4px;display:none;">${tr('Cinturón nuevo (sin examen aún)', 'Cintura nuova (nessun esame ancora)')}</div>
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.88rem;font-weight:600;">
+          <input id="st-mencion" type="checkbox" ${parseBoolFlag(existing?.mencionEspecial) ? 'checked' : ''}>
+          <span>⭐ ${tr('Mención Especial (baja 4°–1° Gup de 4m a 2m)', 'Menzione Speciale (riduce 4°–1° Gup da 4m a 2m)')}</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:0.88rem;font-weight:600;">
+          <input id="st-doble" type="checkbox" ${parseBoolFlag(existing?.dobleGraduacion) ? 'checked' : ''}>
+          <span>⬆️⬆️ ${tr('Doble Graduación — Último examen con doble salto de grado', 'Doppia Graduazione — Ultimo esame con doppio salto di grado')}</span>
+        </label>
         ${
           isAsd
             ? `<div class="field">
@@ -613,34 +1042,35 @@ export async function renderInfoView(container, ctx) {
             : `<div class="grid-2">
                 <div class="field">
                   <label for="st-dni">${isEs ? 'DNI / NIE / Pasaporte' : 'DNI'}</label>
-                  <input id="st-dni" type="text" value="${esc(existing?.dni || '')}">
+                  <input id="st-dni" type="text" value="${esc(seed?.dni || '')}">
                 </div>
-                <div class="field">
-                  <label for="st-menor">¿Es menor de 18?</label>
-                  <select id="st-menor">
-                    <option value="No" ${existing?.esMenor !== 'Sí' ? 'selected' : ''}>No (Mayor)</option>
-                    <option value="Sí" ${existing?.esMenor === 'Sí' ? 'selected' : ''}>Sí (Menor)</option>
-                  </select>
-                </div>
-              </div>
-              <div class="grid-2">
-                <div class="field">
-                  <label for="st-tutor">Tutor (si menor)</label>
-                  <input id="st-tutor" type="text" value="${esc(existing?.tutor || '')}">
-                </div>
-                <div class="field">
-                  <label for="st-tutor-tel">Tel. Tutor</label>
-                  <input id="st-tutor-tel" type="tel" value="${esc(existing?.tutorTelefono || '')}">
+                <div id="st-minor-fallback-wrap" class="field" style="display:flex;align-items:flex-end;">
+                  <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;font-weight:500;padding-bottom:10px;">
+                    <input id="st-minor-fallback" type="checkbox" ${existingMinorBool === true ? 'checked' : ''}>
+                    <span>Menor de 18 (sin fecha de nac.)</span>
+                  </label>
                 </div>
               </div>
-              <div class="field">
-                <label for="st-retiro">Personas autorizadas a retirarlo</label>
-                <input id="st-retiro" type="text" value="${esc(existing?.retiroAutorizados || '')}" placeholder="Nombres, vínculo y tel/DNI">
+              <div id="st-tutor-section" style="display:flex;flex-direction:column;gap:10px;">
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="st-tutor">Tutor / Responsable</label>
+                    <input id="st-tutor" type="text" value="${esc(seed?.tutor || '')}">
+                  </div>
+                  <div class="field">
+                    <label for="st-tutor-tel">Tel. Tutor</label>
+                    <input id="st-tutor-tel" type="tel" value="${esc(seed?.tutorTelefono || '')}">
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="st-retiro">Personas autorizadas a retirarlo</label>
+                  <input id="st-retiro" type="text" value="${esc(existing?.retiroAutorizados || '')}" placeholder="Nombres, vínculo y tel/DNI">
+                </div>
               </div>
               <div class="grid-2">
                 <div class="field">
                   <label for="st-email">Correo electrónico</label>
-                  <input id="st-email" type="email" value="${esc(existing?.email || '')}">
+                  <input id="st-email" type="email" value="${esc(seed?.email || '')}">
                 </div>
                 <div class="field">
                   <label for="st-emerg-ar">Contacto emergencia</label>
@@ -699,7 +1129,7 @@ export async function renderInfoView(container, ctx) {
         }
         <div class="field">
           <label for="st-fam">${tr('Notas / Familia', 'Note / Famiglia')}</label>
-          <input id="st-fam" type="text" value="${esc(existing?.noteFamiglia || '')}">
+          <input id="st-fam" type="text" value="${esc(seed?.noteFamiglia || '')}">
         </div>
         <div id="st-dup-warn" class="alert" style="display:none;margin-bottom:10px;padding:8px 10px;border-radius:10px;background:var(--amber-soft);border:1px solid var(--amber-solid);color:var(--amber);font-size:0.84rem;"></div>
         <button type="submit" class="btn btn-primary btn-lg">${isEdit ? tr('Guardar Cambios', 'Salva Modifiche') : tr('Crear Alumno', 'Crea Allievo')}</button>
@@ -708,6 +1138,46 @@ export async function renderInfoView(container, ctx) {
 
     ctx.openModal(isEdit ? `${tr('Editar', 'Modifica')} ${existing.id}` : tr('Nuevo Alumno', 'Nuovo Allievo'), html, (modalEl) => {
       const formEl = modalEl.querySelector('#student-form');
+      const dobInput = modalEl.querySelector('#st-dob');
+      const dobAgeEl = modalEl.querySelector('#st-dob-age');
+      const gradoSelect = modalEl.querySelector('#st-grado');
+      const gradInput = modalEl.querySelector('#st-fecha-grad');
+      const gradWhiteHint = modalEl.querySelector('#st-grad-white-hint');
+      const minorFallbackWrap = modalEl.querySelector('#st-minor-fallback-wrap');
+      const minorFallbackChk = modalEl.querySelector('#st-minor-fallback');
+      const tutorSection = modalEl.querySelector('#st-tutor-section');
+
+      const syncDobAndMinor = () => {
+        const rawDob = String(dobInput?.value || '').trim();
+        const hasDob = Boolean(rawDob);
+        const age = hasDob ? computeAge(rawDob) : null;
+        const isMinor = age !== null ? age < 18 : Boolean(minorFallbackChk?.checked);
+        if (dobAgeEl) {
+          dobAgeEl.innerHTML =
+            age !== null
+              ? `<span class="badge ${isMinor ? 'badge-amber' : 'badge-blue'}">${tr('Edad', 'Età')}: ${age} ${tr('años', 'anni')}${isMinor ? ` · ${tr('Menor de 18', 'Minorenne')}` : ''}</span>`
+              : '';
+        }
+        if (minorFallbackWrap) minorFallbackWrap.style.display = hasDob ? 'none' : 'flex';
+        if (tutorSection) tutorSection.style.display = isMinor ? 'flex' : 'none';
+      };
+
+      const syncGradField = () => {
+        const white = isWhiteBelt(gradoSelect?.value || '');
+        if (gradInput) {
+          gradInput.style.display = white ? 'none' : '';
+          if (white) gradInput.value = '';
+        }
+        if (gradWhiteHint) gradWhiteHint.style.display = white ? 'block' : 'none';
+      };
+
+      dobInput?.addEventListener('input', syncDobAndMinor);
+      dobInput?.addEventListener('change', syncDobAndMinor);
+      minorFallbackChk?.addEventListener('change', syncDobAndMinor);
+      gradoSelect?.addEventListener('change', syncGradField);
+      syncDobAndMinor();
+      syncGradField();
+
       let dupWarnKey = '';
       formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -732,13 +1202,26 @@ export async function renderInfoView(container, ctx) {
           }
         }
         await withSubmitLock(formEl, async () => {
+          const rawDob = modalEl.querySelector('#st-dob').value.trim();
+          const dobIso = formatDateIso(rawDob) || rawDob;
+          const computedAge = computeAge(dobIso);
+          const derivedMinor = computedAge !== null ? computedAge < 18 : Boolean(minorFallbackChk?.checked);
+          const chosenGrado = modalEl.querySelector('#st-grado').value.trim();
+          const fechaIngreso = modalEl.querySelector('#st-fecha-ingreso')?.value.trim() || '';
+          const fechaUltimaGraduacion = isWhiteBelt(chosenGrado) ? '' : (modalEl.querySelector('#st-fecha-grad')?.value.trim() || '');
+          const mencionEspecial = Boolean(modalEl.querySelector('#st-mencion')?.checked);
+          const dobleGraduacion = Boolean(modalEl.querySelector('#st-doble')?.checked);
           const baseFields = {
             cognomeNome: modalEl.querySelector('#st-name').value.trim(),
             sede: modalEl.querySelector('#st-sede').value,
             stato: modalEl.querySelector('#st-stato').value,
             turno: modalEl.querySelector('#st-turno').value.trim(),
-            dataDiNascita: modalEl.querySelector('#st-dob').value.trim(),
-            grado: modalEl.querySelector('#st-grado').value.trim(),
+            dataDiNascita: dobIso,
+            grado: chosenGrado,
+            fechaIngreso,
+            fechaUltimaGraduacion,
+            mencionEspecial,
+            dobleGraduacion,
             cellulare: modalEl.querySelector('#st-tel').value.trim(),
             saluteNoteMediche: modalEl.querySelector('#st-salute').value.trim(),
             noteFamiglia: modalEl.querySelector('#st-fam').value.trim()
@@ -753,10 +1236,10 @@ export async function renderInfoView(container, ctx) {
             : {
                 ...baseFields,
                 dni: modalEl.querySelector('#st-dni')?.value.trim() || '',
-                esMenor: modalEl.querySelector('#st-menor')?.value || 'No',
-                tutor: modalEl.querySelector('#st-tutor')?.value.trim() || '',
-                tutorTelefono: modalEl.querySelector('#st-tutor-tel')?.value.trim() || '',
-                retiroAutorizados: modalEl.querySelector('#st-retiro')?.value.trim() || '',
+                esMenor: derivedMinor ? 'Sí' : 'No',
+                tutor: derivedMinor ? (modalEl.querySelector('#st-tutor')?.value.trim() || '') : '',
+                tutorTelefono: derivedMinor ? (modalEl.querySelector('#st-tutor-tel')?.value.trim() || '') : '',
+                retiroAutorizados: derivedMinor ? (modalEl.querySelector('#st-retiro')?.value.trim() || '') : '',
                 email: modalEl.querySelector('#st-email')?.value.trim() || '',
                 contactoEmergencia: modalEl.querySelector('#st-emerg-ar')?.value.trim() || '',
                 direccion: modalEl.querySelector('#st-dir-ar')?.value.trim() || '',
@@ -781,6 +1264,12 @@ export async function renderInfoView(container, ctx) {
           );
 
           if (data?.students) {
+            const optReadiness = computeExamReadiness({
+              grado: baseFields.grado,
+              fechaIngreso: baseFields.fechaIngreso,
+              fechaUltimaGraduacion: baseFields.fechaUltimaGraduacion,
+              mencionEspecial: baseFields.mencionEspecial
+            });
             if (isEdit && existing?.id) {
               const target = data.students.find((s) => s.id === existing.id);
               if (target) {
@@ -790,6 +1279,16 @@ export async function renderInfoView(container, ctx) {
                   stato: baseFields.stato,
                   turno: baseFields.turno,
                   grado: baseFields.grado,
+                  dataDiNascita: formatDateDisplay(baseFields.dataDiNascita),
+                  dataDiNascitaIso: baseFields.dataDiNascita,
+                  eta: computedAge,
+                  esMenor: derivedMinor,
+                  fechaIngreso: baseFields.fechaIngreso,
+                  fechaUltimaGraduacion: baseFields.fechaUltimaGraduacion,
+                  mencionEspecial: baseFields.mencionEspecial,
+                  dobleGraduacion: baseFields.dobleGraduacion,
+                  listoExamen: optReadiness.listoExamen,
+                  examRequiredMonths: optReadiness.examRequiredMonths,
                   cellulare: baseFields.cellulare
                 });
               }
@@ -801,6 +1300,17 @@ export async function renderInfoView(container, ctx) {
                 stato: baseFields.stato,
                 turno: baseFields.turno,
                 grado: baseFields.grado,
+                dataDiNascita: formatDateDisplay(baseFields.dataDiNascita),
+                dataDiNascitaIso: baseFields.dataDiNascita,
+                eta: computedAge,
+                esMenor: derivedMinor,
+                fechaIngreso: baseFields.fechaIngreso,
+                fechaUltimaGraduacion: baseFields.fechaUltimaGraduacion,
+                mencionEspecial: baseFields.mencionEspecial,
+                dobleGraduacion: baseFields.dobleGraduacion,
+                listoExamen: optReadiness.listoExamen,
+                examRequiredMonths: optReadiness.examRequiredMonths,
+                absStreak: 0,
                 cellulare: baseFields.cellulare
               });
             }

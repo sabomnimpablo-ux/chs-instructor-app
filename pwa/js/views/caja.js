@@ -1,6 +1,7 @@
 import { callApi } from '../api.js';
 import { tr } from '../i18n.js';
 import { formatMoney, getCurrencySymbol, getProfile, isCloudflareBackendUrl, isFeatureEnabled } from '../profile.js';
+import { callContextualAi, matchStudentByName, openContextualAiCaptureModal, openQuickRedAiConnectModal } from '../contextualAi.js';
 import { openPaymentPlansModal } from '../paymentPlansModal.js';
 import {
   cancelPendingItem,
@@ -295,12 +296,13 @@ export async function renderCajaView(container, ctx) {
 
       ${syncBannerHtml}
 
-      <div class="grid-2" style="margin-bottom:12px;">
+      <div class="grid-2" style="margin-bottom:8px;">
         <button type="button" id="caja-btn-ingreso" class="btn btn-success">+ ${tr('Ingreso', 'Entrata')}</button>
         <button type="button" id="caja-btn-gasto" class="btn btn-danger">- ${tr('Gasto', 'Uscita')}</button>
         <button type="button" id="caja-btn-cuota" class="btn btn-primary">${tr('Cobrar Cuota', 'Incassa Quota')}</button>
         <button type="button" id="caja-btn-arqueo" class="btn btn-outline">${tr('Arqueo Exacto', 'Verifica Cassa')}</button>
       </div>
+      <button type="button" id="caja-btn-ia" class="btn btn-ia" style="width:100%;margin-bottom:12px;">✨ ${tr('Cargar ticket o comprobante con IA (Foto / Voz)', 'Carica scontrino o ricevuta con IA (Foto / Voce)')}</button>
 
       <div class="card">
         <div class="card-header">
@@ -466,6 +468,76 @@ export async function renderCajaView(container, ctx) {
 
     container.querySelector('#caja-btn-ingreso')?.addEventListener('click', () => openMovementModal('INGRESO'));
     container.querySelector('#caja-btn-gasto')?.addEventListener('click', () => openMovementModal('GASTO'));
+    container.querySelector('#caja-btn-ia')?.addEventListener('click', () => {
+      playTap();
+      const cuentas = getAccountsList(data);
+      const alumnos = data?.cuotasAlumnos || [];
+      const meta = {
+        accounts: cuentas,
+        currency: getProfile().currency || 'EUR',
+        currencySymbol: getCurrencySymbol(),
+        locale: getProfile().locale || 'it-IT',
+        formalAddress: getProfile().formalAddress || 'vos'
+      };
+
+      const handleCajaAiResult = (aiData) => {
+        const items = Array.isArray(aiData?.items) && aiData.items.length
+          ? aiData.items
+          : Array.isArray(aiData?.actions)
+            ? aiData.actions.map((a) => ({
+                kind: a.tool === 'RECORD_STUDENT_FEE' ? 'cuota' : a.isIncome ? 'ingreso' : 'gasto',
+                amount: a.amount,
+                account: a.account || a.metodo || cuentas[0],
+                metodo: a.metodo || a.account || cuentas[0],
+                concept: a.concept || '',
+                studentId: a.studentId || '',
+                studentName: a.studentName || '',
+                notes: a.concept || ''
+              }))
+            : [];
+        if (!items.length) {
+          playError();
+          ctx.toast(aiData?.reply || tr('No se detectaron movimientos de Caja.', 'Nessun movimento rilevato.'), 'warn');
+          return;
+        }
+        ctx.closeModal();
+        if (items.length === 1) {
+          const it = items[0];
+          if (it.kind === 'cuota') {
+            const matched = it.studentId ? alumnos.find((a) => a.id === it.studentId) : matchStudentByName(it.studentName, alumnos);
+            openCuotaModal(matched?.id || '', it);
+          } else {
+            openMovementModal(it.kind === 'ingreso' ? 'INGRESO' : 'GASTO', it);
+          }
+        } else {
+          openCajaBatchReviewModal(items);
+        }
+      };
+
+      const runCajaAi = async ({ images = [], text = '', caption = '' }) => {
+        const res = await callContextualAi({ context: 'caja', images, text, caption, statelessMeta: meta });
+        if (res?.needsRedConnect) {
+          openQuickRedAiConnectModal(ctx, async () => {
+            const retryRes = await callContextualAi({ context: 'caja', images, text, caption, statelessMeta: meta });
+            if (retryRes?.data) handleCajaAiResult(retryRes.data);
+          });
+          return;
+        }
+        handleCajaAiResult(res?.data || {});
+      };
+
+      openContextualAiCaptureModal(ctx, {
+        title: tr('Cargar Caja con IA', 'Carica Cassa con IA'),
+        hint: tr(
+          'Sacá foto a un ticket de gasto, comprobante de transferencia/Bizum o dictá el movimiento.',
+          'Scatta una foto a uno scontrino, ricevuta di bonifico o detta il movimento.'
+        ),
+        voicePlaceholder: tr('Ej. Gasto 25 € efectivo material Dojang · o Cuota Rossi Lorenzo 50 € banco', 'Es. Uscita 25 € contanti materiale · o Quota Rossi Lorenzo 50 € bonifico'),
+        allowExcel: false,
+        onPhotos: (imgs, cap) => runCajaAi({ images: imgs, caption: cap }),
+        onVoiceText: (txt) => runCajaAi({ text: txt })
+      });
+    });
     container.querySelector('#caja-btn-cuota')?.addEventListener('click', () => openCuotaModal(''));
     container.querySelector('#caja-btn-arqueo')?.addEventListener('click', openArqueoModal);
 
@@ -664,28 +736,146 @@ export async function renderCajaView(container, ctx) {
     });
   }
 
-  function openMovementModal(tipo) {
+  function openCajaBatchReviewModal(items) {
+    const cuentas = getAccountsList(data);
+    const metodos = getMetodosList();
+    const alumnos = data?.cuotasAlumnos || [];
+    const cur = getCurrencySymbol();
+    const planes = data?.planesActivos || [];
+    const defaultPlanCode = planes[0]?.codigo || 'MENSUAL';
+
+    const rowsHtml = items.map((it, idx) => {
+      const matched = it.kind === 'cuota'
+        ? (it.studentId ? alumnos.find((a) => a.id === it.studentId) : matchStudentByName(it.studentName, alumnos))
+        : null;
+      return `
+        <div class="ai-batch-card" data-batch-idx="${idx}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <label style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:0.86rem;">
+              <input type="checkbox" class="cb-keep" checked>
+              <span>#${idx + 1}</span>
+            </label>
+            <select class="cb-kind" style="max-width:140px;">
+              <option value="gasto" ${it.kind === 'gasto' ? 'selected' : ''}>Gasto</option>
+              <option value="ingreso" ${it.kind === 'ingreso' ? 'selected' : ''}>Ingreso</option>
+              <option value="cuota" ${it.kind === 'cuota' ? 'selected' : ''}>Cobro cuota</option>
+            </select>
+          </div>
+          <div class="grid-2">
+            <div class="field" style="margin:0;">
+              <label>Monto (${esc(cur)})</label>
+              <input type="number" step="0.01" min="0.01" class="cb-amount" value="${Number(it.amount || 0)}">
+            </div>
+            <div class="field" style="margin:0;">
+              <label>Cuenta / Método</label>
+              <select class="cb-account">
+                ${[...new Set([...cuentas, ...metodos])].map((a) => `<option value="${esc(a)}" ${(it.account === a || it.metodo === a) ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="field cb-stu-wrap ${it.kind === 'cuota' ? '' : 'hidden'}" style="margin:0;">
+            <label>Alumno</label>
+            <select class="cb-student">
+              <option value="">— Elegir alumno —</option>
+              ${alumnos.map((a) => `<option value="${esc(a.id)}" ${matched?.id === a.id ? 'selected' : ''}>${esc(a.alumno)} (${esc(a.id)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="field" style="margin:0;">
+            <label>Concepto</label>
+            <input type="text" class="cb-concept" value="${esc(it.concept || '')}">
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    ctx.openModal(tr('Revisar movimientos IA', 'Controlla movimenti IA'), `
+      <form id="caja-batch-form" class="form-stack">
+        <div class="ai-prefill-banner">✨ ${tr(`Se detectaron ${items.length} movimientos. Revisá y confirmá.`, `Rilevati ${items.length} movimenti. Controlla e conferma.`)}</div>
+        ${rowsHtml}
+        <button type="submit" class="btn btn-primary btn-lg">${tr('Guardar seleccionados', 'Salva selezionati')}</button>
+      </form>
+    `, (modalEl) => {
+      modalEl.querySelectorAll('.cb-kind').forEach((sel) => {
+        sel.addEventListener('change', () => {
+          const card = sel.closest('.ai-batch-card');
+          card?.querySelector('.cb-stu-wrap')?.classList.toggle('hidden', sel.value !== 'cuota');
+        });
+      });
+
+      modalEl.querySelector('#caja-batch-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        let saved = 0;
+        modalEl.querySelectorAll('.ai-batch-card').forEach((card) => {
+          if (!card.querySelector('.cb-keep')?.checked) return;
+          const kind = card.querySelector('.cb-kind')?.value || 'gasto';
+          const amount = Number(card.querySelector('.cb-amount')?.value || 0);
+          const acc = card.querySelector('.cb-account')?.value || cuentas[0];
+          const concept = card.querySelector('.cb-concept')?.value.trim() || 'Movimiento IA';
+          if (amount <= 0) return;
+          if (kind === 'cuota') {
+            const alumnoId = card.querySelector('.cb-student')?.value || '';
+            if (!alumnoId) return;
+            const al = alumnos.find((a) => a.id === alumnoId);
+            enqueueAndSync('PWA_REGISTER_ABBONAMENTO', {
+              alumnoId,
+              planCode: defaultPlanCode,
+              tier: 'ind',
+              metodo: acc,
+              montoCustom: amount,
+              dobokSize: '',
+              notas: concept
+            }, `Cuota ${al?.alumno || alumnoId} (${amount}${cur})`, { module: 'caja' });
+            saved += 1;
+          } else {
+            const tipo = kind === 'ingreso' ? 'INGRESO' : 'GASTO';
+            enqueueAndSync('PWA_CAJA_MOVEMENT', {
+              tipo,
+              cuenta: acc,
+              monto: amount,
+              concepto: concept,
+              metodo: acc,
+              sede: getProfile().sedes?.[0] || 'Dojang'
+            }, `${tipo} ${amount}${cur} · ${concept}`, { module: 'caja' });
+            saved += 1;
+          }
+        });
+        if (!saved) {
+          playError();
+          ctx.toast(tr('Revisá que haya al menos un movimiento válido (y alumno elegido en cuotas).', 'Controlla che ci sia almeno un movimento valido.'), 'warn');
+          return;
+        }
+        ctx.closeModal();
+        playCash();
+        ctx.toast(tr(`${saved} movimiento(s) guardado(s) en Caja.`, `${saved} movimenti salvati in Cassa.`), 'ok');
+        render();
+      });
+    });
+  }
+
+  function openMovementModal(tipo, prefill = null) {
     const isIngreso = tipo === 'INGRESO';
     const cuentas = getAccountsList(data);
     const sedes = getProfile().sedes || ['Dojang'];
     const cur = getCurrencySymbol();
     const isAsd = isFeatureEnabled('asdCompliance');
     const canEditPlans = isCloudflareBackendUrl() && getProfile().currency === 'EUR';
+    const preAccount = prefill?.account && cuentas.includes(prefill.account) ? prefill.account : cuentas[0];
     const html = `
       <form id="mov-form" class="form-stack">
+        ${prefill ? `<div class="ai-prefill-banner">✨ ${tr('Datos leídos por IA — revisá y confirmá.', 'Dati letti dall\'IA — controlla e conferma.')}</div>` : ''}
         <div class="field">
           <label for="mov-cuenta">${tr('Cuenta', 'Conto')}</label>
           <select id="mov-cuenta">
-            ${cuentas.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+            ${cuentas.map((c) => `<option value="${esc(c)}" ${c === preAccount ? 'selected' : ''}>${esc(c)}</option>`).join('')}
           </select>
         </div>
         <div class="field">
           <label for="mov-monto">${tr('Monto', 'Importo')} (${esc(cur)})</label>
-          <input id="mov-monto" type="number" step="0.01" min="0.01" inputmode="decimal" required placeholder="${cur === '$' ? 'Ej. 15000' : 'Es. 55'}">
+          <input id="mov-monto" type="number" step="0.01" min="0.01" inputmode="decimal" required value="${prefill?.amount ? Number(prefill.amount) : ''}" placeholder="${cur === '$' ? 'Ej. 15000' : 'Es. 55'}">
         </div>
         <div class="field">
           <label for="mov-concepto">${tr('Concepto', 'Causale')}</label>
-          <input id="mov-concepto" type="text" required placeholder="${isIngreso ? tr('Ej. Venta camiseta', 'Es. Vendita t-shirt') : tr('Ej. Alquiler sala', 'Es. Affitto palestra')}">
+          <input id="mov-concepto" type="text" required value="${esc(prefill?.concept || '')}" placeholder="${isIngreso ? tr('Ej. Venta camiseta', 'Es. Vendita t-shirt') : tr('Ej. Alquiler sala', 'Es. Affitto palestra')}">
         </div>
         <div class="field">
           <label for="mov-sede">Sede</label>
@@ -748,16 +938,20 @@ export async function renderCajaView(container, ctx) {
     });
   }
 
-  function openCuotaModal(preselectedId = '') {
+  function openCuotaModal(preselectedId = '', prefill = null) {
     const alumnos = data?.cuotasAlumnos || [];
     const planes = data?.planesActivos || [];
     const metodos = getMetodosList();
     const cur = getCurrencySymbol();
     const isAsd = isFeatureEnabled('asdCompliance');
     const canEditPlans = isCloudflareBackendUrl() && getProfile().currency === 'EUR';
+    const matchedPre = !preselectedId && prefill?.studentName ? matchStudentByName(prefill.studentName, alumnos) : null;
+    const effectiveSelectedId = preselectedId || matchedPre?.id || '';
+    const preMetodo = prefill?.metodo || prefill?.account || '';
 
     const html = `
       <form id="cuota-form" class="form-stack">
+        ${prefill ? `<div class="ai-prefill-banner">✨ ${effectiveSelectedId ? tr('Comprobante leído por IA — revisá y registrá.', 'Ricevuta letta dall\'IA — controlla e registra.') : tr('Comprobante leído por IA — elegí el alumno abajo y registrá.', 'Ricevuta letta dall\'IA — scegli l\'allievo sotto e registra.')}</div>` : ''}
         <div class="field">
           <label for="cuota-alumno">${tr('Alumno', 'Allievo')}</label>
           <select id="cuota-alumno" required>
@@ -765,7 +959,7 @@ export async function renderCajaView(container, ctx) {
             ${alumnos
               .map(
                 (a) =>
-                  `<option value="${esc(a.id)}" ${a.id === preselectedId ? 'selected' : ''}>${esc(a.alumno)} (${esc(a.id)})</option>`
+                  `<option value="${esc(a.id)}" ${a.id === effectiveSelectedId ? 'selected' : ''}>${esc(a.alumno)} (${esc(a.id)})</option>`
               )
               .join('')}
           </select>
@@ -804,7 +998,7 @@ export async function renderCajaView(container, ctx) {
         <div class="field">
           <label for="cuota-metodo">${tr('Medio de pago', 'Metodo di pagamento')}</label>
           <select id="cuota-metodo">
-            ${metodos.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}
+            ${metodos.map((m) => `<option value="${esc(m)}" ${m === preMetodo ? 'selected' : ''}>${esc(m)}</option>`).join('')}
           </select>
         </div>
 
@@ -817,7 +1011,7 @@ export async function renderCajaView(container, ctx) {
 
         <div class="field">
           <label for="cuota-notas">${tr('Notas (opcional)', 'Note (opzionale)')}</label>
-          <input id="cuota-notas" type="text" placeholder="${tr('Ej. Pago en clase', 'Es. Pagato a lezione')}">
+          <input id="cuota-notas" type="text" value="${esc(prefill?.notes || prefill?.concept || '')}" placeholder="${tr('Ej. Pago en clase', 'Es. Pagato a lezione')}">
         </div>
 
         <button type="submit" class="btn btn-primary btn-lg">${tr('Registrar Cobro', 'Registra Pagamento')}</button>
@@ -863,6 +1057,9 @@ export async function renderCajaView(container, ctx) {
       tierSel.addEventListener('change', syncPlanDetails);
       metodoSel.addEventListener('change', syncPlanDetails);
       syncPlanDetails();
+      if (prefill?.amount && Number(prefill.amount) > 0) {
+        montoInput.value = Number(prefill.amount);
+      }
 
       modalEl.querySelector('#cuota-edit-plans-btn')?.addEventListener('click', () => {
         playTap();

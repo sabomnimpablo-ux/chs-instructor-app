@@ -31,6 +31,7 @@ function buildFallbackHoyFromCaches() {
     serverDate: att?.serverDate || new Date().toISOString().slice(0, 10),
     suggestedGroup: grp ? { id: grp.id, label: grp.label, sede: grp.sede } : null,
     birthdaysToday: [],
+    birthdaysMonth: Array.isArray(stu?.birthdaysMonth) ? stu.birthdaysMonth : [],
     calendarToday: [],
     cajaResumen: {
       totalDisponible: caja?.totalDisponible ?? 0
@@ -61,6 +62,7 @@ export async function openHoyModal(ctx) {
   function renderModalContent(data, note = '') {
     const grp = data.suggestedGroup;
     const bdays = data.birthdaysToday || [];
+    const bdaysMonth = Array.isArray(data.birthdaysMonth) ? data.birthdaysMonth : [];
     const cal = data.calendarToday || [];
     const caja = data.cajaResumen || {};
     const cuo = data.cuotasCounts || {};
@@ -124,6 +126,30 @@ export async function openHoyModal(ctx) {
                   })
                   .join('')
               : `<p class="hint" style="margin:0;">${tr('Hoy no hay cumpleaños registrados.', 'Nessun compleanno registrato oggi.')}</p>`
+          }
+        </div>
+
+        <div class="card" style="margin-bottom:0;">
+          <div class="card-header" style="margin-bottom:6px;">
+            <h4 class="card-title">🎂 ${tr('Cumpleaños del mes', 'Compleanni del mese')} (${bdaysMonth.length})</h4>
+          </div>
+          ${
+            bdaysMonth.length
+              ? bdaysMonth
+                  .map((b) => {
+                    const wa = waBirthdayHref(b);
+                    return `
+                    <div class="bday-row">
+                      <span class="bday-day-pill ${b.isToday ? 'is-today' : ''}">${b.isToday ? tr('Hoy', 'Oggi') : esc(String(b.day))}</span>
+                      <div style="min-width:0;flex:1;">
+                        <strong style="display:block;font-size:0.9rem;">${esc(b.nome)}</strong>
+                        <div class="hint">${esc(b.sede || '—')}${b.eta ? ` · ${tr('Cumple', 'Compie')} ${esc(b.eta)}` : ''}</div>
+                      </div>
+                      ${wa ? `<a href="${esc(wa)}" target="_blank" rel="noopener" class="btn btn-success btn-sm">${tr('Saludar', 'Auguri')}</a>` : ''}
+                    </div>`;
+                  })
+                  .join('')
+              : `<p class="hint" style="margin:0;">${tr('No hay cumpleaños este mes.', 'Nessun compleanno questo mese.')}</p>`
           }
         </div>
 

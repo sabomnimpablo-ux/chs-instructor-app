@@ -21,6 +21,8 @@ export function isStandalone() {
   if (typeof window === 'undefined') return false;
   return Boolean(
     window.matchMedia?.('(display-mode: standalone)')?.matches ||
+    window.matchMedia?.('(display-mode: fullscreen)')?.matches ||
+    window.matchMedia?.('(display-mode: minimal-ui)')?.matches ||
     window.navigator?.standalone === true
   );
 }
@@ -43,7 +45,9 @@ export function isAndroid() {
 
 export function isBannerDismissed() {
   try {
-    const until = Number(localStorage.getItem(DISMISS_KEY) || 0);
+    const raw = localStorage.getItem(DISMISS_KEY);
+    if (raw === 'forever') return true;
+    const until = Number(raw || 0);
     return Number.isFinite(until) && until > Date.now();
   } catch (_) {
     return false;
@@ -52,8 +56,9 @@ export function isBannerDismissed() {
 
 export function dismissInstallBanner() {
   try {
-    localStorage.setItem(DISMISS_KEY, String(Date.now() + DISMISS_MS));
+    localStorage.setItem(DISMISS_KEY, 'forever');
   } catch (_) {}
+  notifyListeners();
 }
 
 export function hasNativePrompt() {
@@ -65,6 +70,10 @@ export function canOfferInstall() {
 }
 
 export function shouldShowInstallBanner() {
+  return !isStandalone() && !isBannerDismissed();
+}
+
+export function shouldShowLoginInstallBtn() {
   return !isStandalone() && !isBannerDismissed();
 }
 
@@ -120,14 +129,15 @@ function buildGuideHtml(usted) {
           )}</li>
           <li>${tr(
             isIos()
-              ? 'Ya en Safari, tocá <strong>Compartir (□↑)</strong> → <strong>Agregar a pantalla de inicio</strong>.'
+              ? 'Ya en Safari, tocá <strong>Compartir (□↑)</strong> → <strong>Agregar a pantalla de inicio</strong> (dejá activado <em>"Abrir como app web"</em>) y abrí siempre desde ese ícono.'
               : 'Ya en Chrome, tocá <strong>Instalar App</strong> (o menú <strong>⋮ → Instalar aplicación</strong>).',
             isIos()
-              ? 'Una volta in Safari, tocca <strong>Condividi (□↑)</strong> → <strong>Aggiungi alla schermata Home</strong>.'
+              ? 'Una volta in Safari, tocca <strong>Condividi (□↑)</strong> → <strong>Aggiungi alla schermata Home</strong> (lascia attivo <em>"Apri come app web"</em>) e apri sempre da quell\'icona.'
               : 'Una volta in Chrome, tocca <strong>Installa App</strong> (o menu <strong>⋮ → Installa app</strong>).'
           )}</li>
         </ol>
         <button type="button" id="inst-copy-url" class="btn btn-outline">${tr('Copiar enlace de la App', 'Copia link dell\'App')}</button>
+        <button type="button" id="inst-already-installed" class="btn btn-outline">${tr(usted ? 'Ya la tengo instalada (ocultar aviso)' : 'Ya la tengo instalada (no volver a mostrar)', 'Già installata (non mostrare più)')}</button>
         <button type="button" id="inst-guide-ok" class="btn btn-primary">${tr('Entendido', 'Capito')}</button>
       </div>
     `;
@@ -148,14 +158,15 @@ function buildGuideHtml(usted) {
             'Tocca il pulsante <strong>Condividi (□↑)</strong> nella barra inferiore di Safari.'
           )}</li>
           <li>${tr(
-            usted ? 'Deslice hacia abajo, elija <strong>Agregar a pantalla de inicio</strong> y toque <strong>Agregar</strong>.' : 'Deslizá hacia abajo, elegí <strong>Agregar a pantalla de inicio</strong> y tocá <strong>Agregar</strong>.',
-            'Scorri verso il basso, scegli <strong>Aggiungi alla schermata Home</strong> e tocca <strong>Aggiungi</strong>.'
+            usted ? 'Deslice hacia abajo, elija <strong>Agregar a pantalla de inicio</strong>, deje activado <strong>"Abrir como app web"</strong> y toque <strong>Agregar</strong>.' : 'Deslizá hacia abajo, elegí <strong>Agregar a pantalla de inicio</strong>, dejá activado <strong>"Abrir como app web"</strong> y tocá <strong>Agregar</strong>.',
+            'Scorri verso il basso, scegli <strong>Aggiungi alla schermata Home</strong>, lascia attivo <strong>"Apri come app web"</strong> e tocca <strong>Aggiungi</strong>.'
           )}</li>
           <li>${tr(
-            usted ? 'Abra el ícono nuevo <strong>CHS Dojang</strong> e ingrese por única vez con su Usuario ID y PIN.' : 'Abrí el ícono nuevo <strong>CHS Dojang</strong> e ingresá por única vez con tu Usuario ID y PIN.',
-            'Apri la nuova icona <strong>CHS Dojang</strong> e accedi una sola volta con il tuo ID e PIN.'
+            usted ? 'Abra siempre el ícono nuevo <strong>CHS Dojang</strong> (no desde WhatsApp) e ingrese por única vez con su Usuario ID y PIN.' : 'Abrí siempre el ícono nuevo <strong>CHS Dojang</strong> (no desde WhatsApp) e ingresá por única vez con tu Usuario ID y PIN.',
+            'Apri sempre la nuova icona <strong>CHS Dojang</strong> (non da WhatsApp) e accedi una sola volta con il tuo ID e PIN.'
           )}</li>
         </ol>
+        <button type="button" id="inst-already-installed" class="btn btn-outline">${tr(usted ? 'Ya la tengo instalada (ocultar aviso)' : 'Ya la tengo instalada (no volver a mostrar)', 'Già installata (non mostrare più)')}</button>
         <button type="button" id="inst-guide-ok" class="btn btn-primary">${tr('Entendido', 'Capito')}</button>
       </div>
     `;
@@ -243,6 +254,11 @@ export async function triggerInstallApp({ openModal, closeModal, toast, usted = 
       } catch (_) {
         toast?.(tr('No se pudo copiar automáticamente.', 'Impossibile copiare automaticamente.'), 'warn');
       }
+    });
+    modalEl.querySelector('#inst-already-installed')?.addEventListener('click', () => {
+      dismissInstallBanner();
+      closeModal?.();
+      toast?.(tr('Aviso de instalación ocultado.', 'Avviso di installazione nascosto.'), 'ok');
     });
     modalEl.querySelector('#inst-guide-ok')?.addEventListener('click', () => {
       closeModal?.();

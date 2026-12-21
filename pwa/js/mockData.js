@@ -1,4 +1,17 @@
 import { getDemoDbRaw, setDemoDbRaw, clearDemoDb, getSession } from './storage.js';
+import {
+  BELT_LADDER_IT,
+  buildBirthdaysMonth,
+  computeAge,
+  computeExamReadiness,
+  formatDateDisplay,
+  formatDateIso,
+  getCuotaAlertLevel,
+  getNextBelt,
+  isMinorFlag,
+  isWhiteBelt,
+  parseBoolFlag
+} from './belts.js';
 import { buildNameKeys, normalizeBeltPreview } from './spreadsheetParser.js';
 import { mergeStudentObjects } from './studentDuplicates.js';
 
@@ -75,10 +88,13 @@ function createInitialDb() {
       nomeBreve: 'Lorenzo',
       sede: "Paso Pa'Lante",
       turno: 'PPL_KIDS',
-      grado: '8° Kup (Gialla)',
+      grado: 'Gialla',
       stato: 'Attivo',
       modalitaPagamento: 'Trimestral',
       dataDiNascita: '14/05/2017',
+      fechaIngreso: '2025-10-01',
+      fechaUltimaGraduacion: '2026-06-15',
+      mencionEspecial: false,
       eta: 9,
       codiceFiscale: 'RSSLNZ17E14A390X',
       cellulare: '39000111001',
@@ -99,10 +115,13 @@ function createInitialDb() {
       nomeBreve: 'Matteo',
       sede: "Paso Pa'Lante",
       turno: 'PPL_JUNIOR',
-      grado: '6° Kup (Verde)',
+      grado: 'Verde',
       stato: 'Attivo',
       modalitaPagamento: 'Trimestral',
       dataDiNascita: '03/11/2014',
+      fechaIngreso: '2025-03-01',
+      fechaUltimaGraduacion: '2026-09-10',
+      mencionEspecial: false,
       eta: 12,
       codiceFiscale: 'RSSMTT14S03A390Y',
       cellulare: '39000111001',
@@ -123,10 +142,13 @@ function createInitialDb() {
       nomeBreve: 'Sofia',
       sede: "Paso Pa'Lante",
       turno: 'PPL_JUNIOR + GSG_AGON',
-      grado: '4° Kup (Blu)',
+      grado: 'Blu',
       stato: 'Attivo',
       modalitaPagamento: 'Mensual',
-      dataDiNascita: '22/02/2013',
+      dataDiNascita: '22/12/2013',
+      fechaIngreso: '2024-09-15',
+      fechaUltimaGraduacion: '2026-09-20',
+      mencionEspecial: true,
       eta: 13,
       codiceFiscale: 'BNCSFO13B62A390K',
       cellulare: '39000111003',
@@ -171,10 +193,13 @@ function createInitialDb() {
       nomeBreve: 'Chiara',
       sede: 'Panta Sport',
       turno: 'PANTA_UNICO',
-      grado: '10° Kup (Bianca)',
+      grado: 'Bianca',
       stato: 'Attivo',
       modalitaPagamento: 'Pack Base',
       dataDiNascita: '10/01/2016',
+      fechaIngreso: '2026-10-01',
+      fechaUltimaGraduacion: '',
+      mencionEspecial: false,
       eta: 10,
       codiceFiscale: 'MRTCHR16A50A390Z',
       cellulare: '39000111007',
@@ -195,10 +220,13 @@ function createInitialDb() {
       nomeBreve: 'Tommaso',
       sede: 'Gold Star Gym',
       turno: 'GSG_KIDS',
-      grado: '7° Kup (Gialla/Verde)',
+      grado: 'Gialla punta verde',
       stato: 'Attivo',
       modalitaPagamento: 'Mensual',
       dataDiNascita: '27/06/2015',
+      fechaIngreso: '2025-09-01',
+      fechaUltimaGraduacion: '2026-08-01',
+      mencionEspecial: false,
       eta: 11,
       codiceFiscale: 'FRRTMS15H27A390L',
       cellulare: '39000111008',
@@ -219,10 +247,13 @@ function createInitialDb() {
       nomeBreve: 'Martina',
       sede: 'Gold Star Gym',
       turno: 'GSG_ADULTI',
-      grado: '5° Kup (Verde/Blu)',
+      grado: 'Verde punta blu',
       stato: 'Attivo',
       modalitaPagamento: 'Trimestral',
       dataDiNascita: '05/03/2001',
+      fechaIngreso: '2024-10-01',
+      fechaUltimaGraduacion: '2026-09-01',
+      mencionEspecial: false,
       eta: 25,
       codiceFiscale: 'SPSMTN01C45A390B',
       cellulare: '39000111009',
@@ -243,10 +274,14 @@ function createInitialDb() {
       nomeBreve: 'Alessandro',
       sede: "Paso Pa'Lante",
       turno: 'PPL_KIDS',
-      grado: '9° Kup (Bianca/Gialla)',
+      grado: 'Bianca punta gialla',
       stato: 'Attivo',
       modalitaPagamento: 'Mensual',
       dataDiNascita: '11/09/2018',
+      fechaIngreso: '2026-02-01',
+      fechaUltimaGraduacion: '2026-09-15',
+      mencionEspecial: false,
+      dobleGraduacion: true,
       eta: 8,
       codiceFiscale: 'GLLLSN18P11A390D',
       cellulare: '39000111011',
@@ -267,10 +302,13 @@ function createInitialDb() {
       nomeBreve: 'Greta',
       sede: 'Gold Star Gym',
       turno: 'GSG_BABY',
-      grado: '10° Kup (Bianca)',
+      grado: 'Bianca',
       stato: 'Attivo',
       modalitaPagamento: 'Mensual',
       dataDiNascita: '02/12/2020',
+      fechaIngreso: '2026-11-10',
+      fechaUltimaGraduacion: '',
+      mencionEspecial: false,
       eta: 6,
       codiceFiscale: 'RNLGRT20T42A390M',
       cellulare: '39000111012',
@@ -291,10 +329,13 @@ function createInitialDb() {
       nomeBreve: 'Niccolò',
       sede: 'Panta Sport',
       turno: 'PANTA_UNICO',
-      grado: '3° Kup (Blu/Rossa)',
+      grado: 'Blu punta rossa',
       stato: 'Attivo',
       modalitaPagamento: 'Mensual',
       dataDiNascita: '17/04/2012',
+      fechaIngreso: '2023-09-01',
+      fechaUltimaGraduacion: '2026-07-10',
+      mencionEspecial: false,
       eta: 14,
       codiceFiscale: 'LMBNCL12D17A390N',
       cellulare: '39000111013',
@@ -339,10 +380,13 @@ function createInitialDb() {
       nomeBreve: 'Edoardo',
       sede: 'Gold Star Gym',
       turno: 'GSG_KIDS',
-      grado: '8° Kup (Gialla)',
+      grado: 'Gialla',
       stato: 'Inattivo',
       modalitaPagamento: 'Mensual',
       dataDiNascita: '30/10/2015',
+      fechaIngreso: '2025-05-01',
+      fechaUltimaGraduacion: '2026-01-20',
+      mencionEspecial: false,
       eta: 11,
       codiceFiscale: 'FNTDRD15R30A390Q',
       cellulare: '39000111016',
@@ -606,8 +650,8 @@ function createInitialDb() {
         alumno: 'Rossi Lorenzo',
         sede: "Paso Pa'Lante",
         grupo: '15:30 Bambini',
-        gradoActual: '8° Kup (Gialla)',
-        gradoAspira: '7° Kup (Gialla/Verde)',
+        gradoActual: 'Gialla',
+        gradoAspira: 'Gialla punta verde',
         planilla: 'SÍ',
         pagado: 'SÍ',
         passaporto: 'NO',
@@ -661,8 +705,8 @@ function createInitialDb() {
         alumno: 'Rossi Matteo',
         sede: "Paso Pa'Lante",
         grupo: '17:00 Ragazzi',
-        gradoActual: '6° Kup (Verde)',
-        gradoAspira: '5° Kup (Verde/Blu)',
+        gradoActual: 'Verde',
+        gradoAspira: 'Verde punta blu',
         planilla: 'SÍ',
         pagado: 'NO',
         passaporto: 'NO',
@@ -716,8 +760,8 @@ function createInitialDb() {
         alumno: 'Bianchi Sofia',
         sede: "Paso Pa'Lante",
         grupo: '17:00 Ragazzi',
-        gradoActual: '4° Kup (Blu)',
-        gradoAspira: '3° Kup (Blu/Rossa)',
+        gradoActual: 'Blu',
+        gradoAspira: 'Blu punta rossa',
         planilla: 'SÍ',
         pagado: 'SÍ',
         passaporto: 'SÍ',
@@ -771,8 +815,8 @@ function createInitialDb() {
         alumno: 'Ferrari Tommaso',
         sede: 'Gold Star Gym',
         grupo: '15:30 Bambini',
-        gradoActual: '7° Kup (Gialla/Verde)',
-        gradoAspira: '6° Kup (Verde)',
+        gradoActual: 'Gialla punta verde',
+        gradoAspira: 'Verde',
         planilla: 'NO',
         pagado: 'NO',
         passaporto: 'SÍ',
@@ -793,8 +837,8 @@ function createInitialDb() {
         alumno: 'Galli Alessandro',
         sede: "Paso Pa'Lante",
         grupo: '15:30 Bambini',
-        gradoActual: '9° Kup (Bianca/Gialla)',
-        gradoAspira: '8° Kup (Gialla)',
+        gradoActual: 'Bianca punta gialla',
+        gradoAspira: 'Gialla',
         planilla: 'SÍ',
         pagado: 'SÍ',
         passaporto: 'NO',
@@ -854,7 +898,8 @@ function createInitialDb() {
     { row: 6, articulo: 'Calzari / Piede L', categoria: 'Accessori', disponible: 2, inArrivo: 1, asignadoNota: '', precio: 35 },
     { row: 7, articulo: 'Cintura Gialla 240cm', categoria: 'Cinture', disponible: 4, inArrivo: 0, asignadoNota: '', precio: 10 },
     { row: 8, articulo: 'Cintura Verde 260cm', categoria: 'Cinture', disponible: 3, inArrivo: 0, asignadoNota: '', precio: 10 },
-    { row: 9, articulo: 'Maglietta CHS Nera M', categoria: 'Abbigliamento', disponible: 5, inArrivo: 0, asignadoNota: '', precio: 20 }
+    { row: 9, articulo: 'Maglietta CHS Nera M', categoria: 'Abbigliamento', disponible: 5, inArrivo: 0, asignadoNota: '', precio: 20 },
+    { row: 10, articulo: 'Dobok ITFU Taglia 120 (old)', categoria: 'Dobok', disponible: 0, inArrivo: 0, asignadoNota: 'Consegnato stagione 2025', precio: 55, archived: true }
   ];
 
   const pedidosMaterial = [
@@ -923,7 +968,7 @@ function createInitialDb() {
       {
         id: 'MZA-2026-03',
         fecha: '02/12/2026',
-        tipo: 'Examen Kup',
+        tipo: 'Examen Gup',
         evento: 'Mesa Diciembre Zona Norte (Demo)',
         instructor: 'Instructor Norte (Demo)',
         gradoDan: 0,
@@ -949,7 +994,7 @@ function createInitialDb() {
       {
         id: 'MZA-2026-01',
         fecha: '12/07/2026',
-        tipo: 'Examen Kup',
+        tipo: 'Examen Gup',
         evento: 'Mesa Invierno Mendoza (Demo)',
         instructor: 'Instructor Norte (Demo)',
         gradoDan: 0,
@@ -1314,13 +1359,15 @@ function buildCuotasAlertas(db) {
   const esteMes = [];
   const proximoMes = [];
 
+  const refIso = todayIsoRome();
   const grupos = {};
   for (const c of db.cuotasAlumnos) {
     if (c.proximoCobro === 'Mensual' || c.estado === 'Inactivo') continue;
+    const alertLvl = getCuotaAlertLevel({ cuotaEstado: c.estado, cuotaProximoCobro: c.proximoCobro }, refIso);
     let diff = null;
-    if (c.proximoCobro === 'Nov 2026' || c.estado === 'Pendiente') diff = -1;
-    else if (c.proximoCobro === 'Dic 2026') diff = 0;
-    else if (c.proximoCobro === 'Ene 2027') diff = 1;
+    if (alertLvl === 'vencida') diff = -1;
+    else if (alertLvl === 'mes') diff = 0;
+    else if (alertLvl === 'proxima') diff = 1;
     if (diff === null) continue;
 
     const nombreGrupo = c.familia && c.familia !== '—' ? `Familia ${c.familia}` : c.alumno;
@@ -1505,10 +1552,9 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
 
     const cuotaAlertsByStudent = {};
     for (const c of db.cuotasAlumnos) {
-      if (c.estado === 'Pendiente' || c.proximoCobro === 'Nov 2026') {
-        cuotaAlertsByStudent[c.id] = { status: c.estado, proximoCobro: c.proximoCobro, level: 'vencida' };
-      } else if (c.proximoCobro === 'Dic 2026') {
-        cuotaAlertsByStudent[c.id] = { status: c.estado, proximoCobro: c.proximoCobro, level: 'mes' };
+      const alertLvl = getCuotaAlertLevel({ cuotaEstado: c.estado, cuotaProximoCobro: c.proximoCobro }, serverDate);
+      if (alertLvl === 'vencida' || alertLvl === 'mes') {
+        cuotaAlertsByStudent[c.id] = { status: c.estado, proximoCobro: c.proximoCobro, level: alertLvl };
       }
     }
 
@@ -1849,12 +1895,29 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     });
   } else if (action === 'PWA_GET_STUDENTS') {
     const includeInactive = Boolean(payload.includeInactive);
+    const refIso = todayIsoRome();
+    const streaks = computeStreaks(db);
     const cuotaMap = Object.fromEntries(db.cuotasAlumnos.map((c) => [c.id, c]));
 
     const list = db.students
       .filter((s) => includeInactive || s.stato !== 'Inattivo')
       .map((s) => {
         const cuota = cuotaMap[s.id];
+        const dobIso = formatDateIso(s.dataDiNascita);
+        const dobDisplay = dobIso ? formatDateDisplay(dobIso) : String(s.dataDiNascita || '');
+        const eta = computeAge(dobIso || s.dataDiNascita, refIso);
+        const esMenor = isMinorFlag(s.esMenor, dobIso || s.dataDiNascita, refIso);
+        const fechaIngreso = formatDateIso(s.fechaIngreso || '');
+        const fechaUltimaGraduacion = isWhiteBelt(s.grado) ? '' : formatDateIso(s.fechaUltimaGraduacion || '');
+        const mencionEspecial = parseBoolFlag(s.mencionEspecial);
+        const dobleGraduacion = parseBoolFlag(s.dobleGraduacion);
+        const readiness = computeExamReadiness(
+          { grado: s.grado, fechaIngreso, fechaUltimaGraduacion, mencionEspecial },
+          refIso
+        );
+        const cuotaEstado = cuota?.estado || s.statoQuota;
+        const cuotaProximoCobro = cuota?.proximoCobro || '—';
+        const cuotaAlertLevel = getCuotaAlertLevel({ cuotaEstado, cuotaProximoCobro }, refIso);
         return {
           id: s.id,
           cognomeNome: s.cognomeNome,
@@ -1865,14 +1928,29 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           grado: s.grado,
           stato: s.stato,
           modalitaPagamento: s.modalitaPagamento,
+          dataDiNascita: dobDisplay,
+          dataDiNascitaIso: dobIso,
+          eta: eta !== null ? eta : (s.eta !== undefined && s.eta !== '' ? Number(s.eta) : null),
+          esMenor,
+          fechaIngreso,
+          fechaUltimaGraduacion,
+          mencionEspecial,
+          dobleGraduacion,
+          listoExamen: readiness.listoExamen,
+          examRequiredMonths: readiness.examRequiredMonths,
+          absStreak: Number(streaks[s.id] || 0),
           cellulare: s.cellulare,
           dni: s.dni || '',
+          codiceFiscale: s.codiceFiscale || '',
+          indirizzo: s.indirizzo || '',
+          contattoEmergenza: s.contattoEmergenza || '',
           certificatoMedico: s.certificatoMedico,
           certOk: s.certOk,
           tesseramentoUisp: s.tesseramentoUisp,
           passaportoSportivo: s.passaportoSportivo,
-          cuotaEstado: cuota?.estado || s.statoQuota,
-          cuotaProximoCobro: cuota?.proximoCobro || '—',
+          cuotaEstado,
+          cuotaProximoCobro,
+          cuotaAlertLevel,
           asdSemaforo:
             s.asdSemaforo && s.asdSemaforo.tesseraOk && s.asdSemaforo.certOk && s.asdSemaforo.ammissioneOk
               ? 'ok'
@@ -1884,6 +1962,8 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
 
     res = okResponse(action, reqId, {
       students: list,
+      beltLadder: BELT_LADDER_IT,
+      birthdaysMonth: buildBirthdaysMonth(db.students, refIso),
       pendingTrials: db.pendingTrials,
       asdSemaforoCachedAt: new Date().toISOString()
     });
@@ -1892,8 +1972,24 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     if (!s) {
       return errResponse(action, reqId, 'NOT_FOUND', 'Alumno no encontrado.');
     }
+    const refIso = todayIsoRome();
     const cuota = db.cuotasAlumnos.find((c) => c.id === s.id) || null;
     const streaks = computeStreaks(db);
+    const dobIso = formatDateIso(s.dataDiNascita);
+    const eta = computeAge(dobIso || s.dataDiNascita, refIso);
+    const esMenor = isMinorFlag(s.esMenor, dobIso || s.dataDiNascita, refIso);
+    const fechaIngreso = formatDateIso(s.fechaIngreso || '');
+    const fechaUltimaGraduacion = isWhiteBelt(s.grado) ? '' : formatDateIso(s.fechaUltimaGraduacion || '');
+    const mencionEspecial = parseBoolFlag(s.mencionEspecial);
+    const dobleGraduacion = parseBoolFlag(s.dobleGraduacion);
+    const readiness = computeExamReadiness(
+      { grado: s.grado, fechaIngreso, fechaUltimaGraduacion, mencionEspecial },
+      refIso
+    );
+    const cuotaAlertLevel = getCuotaAlertLevel(
+      { cuotaEstado: cuota?.estado || s.statoQuota, cuotaProximoCobro: cuota?.proximoCobro || '' },
+      refIso
+    );
     const recentPresenze = db.presenze
       .filter((p) => p.id === s.id)
       .slice(-15)
@@ -1911,7 +2007,29 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
 
     const asdOk = s.asdSemaforo && s.asdSemaforo.tesseraOk && s.asdSemaforo.certOk && s.asdSemaforo.ammissioneOk;
     res = okResponse(action, reqId, {
-      student: { ...s },
+      student: {
+        ...s,
+        dataDiNascitaIso: dobIso,
+        eta: eta !== null ? eta : (s.eta !== undefined && s.eta !== '' ? Number(s.eta) : null),
+        esMenor,
+        fechaIngreso,
+        fechaUltimaGraduacion,
+        mencionEspecial,
+        dobleGraduacion,
+        listoExamen: readiness.listoExamen,
+        examRequiredMonths: readiness.examRequiredMonths,
+        cuotaAlertLevel
+      },
+      dataDiNascitaIso: dobIso,
+      eta: eta !== null ? eta : (s.eta !== undefined && s.eta !== '' ? Number(s.eta) : null),
+      esMenor,
+      fechaIngreso,
+      fechaUltimaGraduacion,
+      mencionEspecial,
+      dobleGraduacion,
+      listoExamen: readiness.listoExamen,
+      examRequiredMonths: readiness.examRequiredMonths,
+      cuotaAlertLevel,
       cuota,
       absStreak: streaks[s.id] || 0,
       recentPresenze,
@@ -1934,6 +2052,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       return errResponse(action, reqId, 'VALIDATION_ERROR', 'Nombre y sede son obligatorios.');
     }
 
+    const refIso = todayIsoRome();
     let student;
     if (mode === 'CREATE') {
       const maxNum = db.students.reduce((acc, s) => {
@@ -1941,17 +2060,24 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
         return Number.isNaN(n) ? acc : Math.max(acc, n);
       }, 0);
       const newId = `AR-${String(maxNum + 1).padStart(3, '0')}`;
+      const grado = fields.grado || 'Bianca';
+      const dobIso = formatDateIso(fields.dataDiNascita || '');
       student = {
         id: newId,
         cognomeNome: fields.cognomeNome,
         nomeBreve: fields.nomeBreve || fields.cognomeNome.split(' ')[0],
         sede: fields.sede,
         turno: fields.turno || 'PPL_KIDS',
-        grado: fields.grado || '10° Kup (Bianca)',
+        grado,
         stato: fields.stato || 'Attivo',
         modalitaPagamento: fields.modalitaPagamento || 'Mensual',
-        dataDiNascita: fields.dataDiNascita || '',
-        eta: fields.eta || '',
+        dataDiNascita: dobIso ? formatDateDisplay(dobIso) : (fields.dataDiNascita || ''),
+        dataDiNascitaIso: dobIso,
+        eta: computeAge(dobIso || fields.dataDiNascita || '', refIso),
+        fechaIngreso: formatDateIso(fields.fechaIngreso || '') || refIso,
+        fechaUltimaGraduacion: isWhiteBelt(grado) ? '' : formatDateIso(fields.fechaUltimaGraduacion || ''),
+        mencionEspecial: parseBoolFlag(fields.mencionEspecial),
+        dobleGraduacion: parseBoolFlag(fields.dobleGraduacion),
         codiceFiscale: fields.codiceFiscale || '',
         cellulare: fields.cellulare || '',
         contattoEmergenza: fields.contattoEmergenza || '',
@@ -1973,6 +2099,17 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
         return errResponse(action, reqId, 'NOT_FOUND', 'Alumno no encontrado para actualizar.');
       }
       Object.assign(student, fields);
+      if (fields.dataDiNascita !== undefined) {
+        const dobIso = formatDateIso(fields.dataDiNascita);
+        student.dataDiNascitaIso = dobIso;
+        student.dataDiNascita = dobIso ? formatDateDisplay(dobIso) : fields.dataDiNascita;
+        student.eta = computeAge(dobIso || fields.dataDiNascita, refIso);
+      }
+      if (fields.fechaIngreso !== undefined) student.fechaIngreso = formatDateIso(fields.fechaIngreso);
+      if (fields.fechaUltimaGraduacion !== undefined) student.fechaUltimaGraduacion = isWhiteBelt(student.grado) ? '' : formatDateIso(fields.fechaUltimaGraduacion);
+      if (fields.mencionEspecial !== undefined) student.mencionEspecial = parseBoolFlag(fields.mencionEspecial);
+      if (fields.dobleGraduacion !== undefined) student.dobleGraduacion = parseBoolFlag(fields.dobleGraduacion);
+      if (isWhiteBelt(student.grado)) student.fechaUltimaGraduacion = '';
       student.certOk =
         String(student.certificatoMedico || '').toLowerCase().includes('consegnato') ||
         String(student.certificatoMedico || '').toLowerCase().includes('esente');
@@ -2057,6 +2194,8 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
         noteFamiglia: String(item.noteFamiglia || '').trim(),
         passaportoSportivo: 'Da richiedere',
         certOk: false,
+        mencionEspecial: parseBoolFlag(item.mencionEspecial),
+        dobleGraduacion: parseBoolFlag(item.dobleGraduacion),
         asdSemaforo: { tesseraOk: false, certOk: false, ammissioneOk: false }
       };
       db.students.push(student);
@@ -2208,10 +2347,23 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
   } else if (action === 'PWA_GET_EXAMEN') {
     const ex = db.examen;
     const totales = computeExamenTotales(ex);
+    const enrichedCands = (ex.candidatos || []).map((c) => {
+      const stMatch = db.students.find((s) => s.id === c.idAlumno);
+      return {
+        ...c,
+        mencionEspecial: parseBoolFlag(c.mencionEspecial),
+        dobleGraduacion: parseBoolFlag(c.dobleGraduacion),
+        studentMencionEspecial: parseBoolFlag(stMatch?.mencionEspecial),
+        studentDobleGraduacion: parseBoolFlag(stMatch?.dobleGraduacion),
+        gradoAspiraDoble: getNextBelt(c.gradoActual, 2, true, BELT_LADDER_IT),
+        fechaUltimaGraduacion: formatDateIso(stMatch?.fechaUltimaGraduacion || '')
+      };
+    });
     res = okResponse(action, reqId, {
+      beltLadder: BELT_LADDER_IT,
       evento: ex.evento,
       gastos: ex.gastos,
-      candidatos: ex.candidatos,
+      candidatos: enrichedCands,
       totales
     });
   } else if (action === 'PWA_EXAM_UPDATE_CANDIDATE') {
@@ -2223,7 +2375,19 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     if (fields.firmaCartacea !== undefined && cand.hasDomanda === false) {
       return errResponse(action, reqId, 'NOT_FOUND', 'No existe Domanda en ESAME_DOMANDE_PRIV para ' + idAlumno);
     }
+    const prevDoble = parseBoolFlag(cand.dobleGraduacion);
     Object.assign(cand, fields);
+    if (fields.mencionEspecial !== undefined) cand.mencionEspecial = parseBoolFlag(fields.mencionEspecial);
+    if (fields.dobleGraduacion !== undefined) cand.dobleGraduacion = parseBoolFlag(fields.dobleGraduacion);
+    if (cand.aprobado === 'NO') {
+      cand.mencionEspecial = false;
+      cand.dobleGraduacion = false;
+      if (fields.gradoAspira === undefined) cand.gradoAspira = getNextBelt(cand.gradoActual, 1, true, BELT_LADDER_IT);
+    } else if (cand.dobleGraduacion && !prevDoble && fields.gradoAspira === undefined) {
+      cand.gradoAspira = getNextBelt(cand.gradoActual, 2, true, BELT_LADDER_IT);
+    } else if (!cand.dobleGraduacion && prevDoble && fields.gradoAspira === undefined) {
+      cand.gradoAspira = getNextBelt(cand.gradoActual, 1, true, BELT_LADDER_IT);
+    }
     if (fields.firmaCartacea !== undefined && cand.domanda) {
       cand.domanda.firmaCartacea = fields.firmaCartacea === 'SÍ';
     }
@@ -2264,10 +2428,11 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     const items = db.stock
       .filter((item) => {
         if (includeArchived) return true;
+        if (item.archived === true) return false;
         const n = String(item.asignadoNota || '').toLowerCase();
         return !n.includes('consegnato') && !n.includes('uso personale') && !n.includes('tarifa');
       })
-      .map((item) => ({ ...item, precio: item.precio !== undefined ? String(item.precio) : '' }));
+      .map((item) => ({ ...item, archived: Boolean(item.archived), precio: item.precio !== undefined ? String(item.precio) : '' }));
     res = okResponse(action, reqId, {
       items,
       pedidos: db.pedidosMaterial,
@@ -2305,27 +2470,48 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       if (payload.inArrivo !== undefined) item.inArrivo = Math.max(0, Number(payload.inArrivo));
       if (payload.asignadoNota !== undefined) item.asignadoNota = payload.asignadoNota;
       if (payload.precio !== undefined) item.precio = payload.precio === null ? '' : String(payload.precio);
-      res = okResponse(action, reqId, { item: { ...item, precio: String(item.precio ?? '') } });
+      if (payload.archived !== undefined) item.archived = Boolean(payload.archived);
+      res = okResponse(action, reqId, { item: { ...item, archived: Boolean(item.archived), precio: String(item.precio ?? '') } });
     }
   } else if (action === 'PWA_MATERIAL_UPDATE_STATUS') {
-    const { pedidoId, stato, noteInterne } = payload;
-    const ped = db.pedidosMaterial.find((p) => p.pedidoId === pedidoId);
-    if (!ped) return errResponse(action, reqId, 'NOT_FOUND', 'Pedido no encontrado.');
-    if (stato) ped.stato = stato;
-    if (noteInterne !== undefined) ped.noteInterne = noteInterne;
-    res = okResponse(action, reqId, { pedido: ped });
+    if (payload?.mode === 'CREATE') {
+      const pedidoId = `MAT-2026-${String((db.pedidosMaterial?.length || 0) + 13).padStart(3, '0')}`;
+      const ped = {
+        pedidoId,
+        timestamp: new Date().toISOString(),
+        stato: 'Solicitado',
+        allievo: String(payload.allievo || 'Alumno').trim(),
+        sede: String(payload.sede || 'Sede Principal').trim(),
+        telefono: String(payload.telefono || '').trim(),
+        email: '',
+        resumenArticulos: String(payload.resumen || 'Material').trim(),
+        detalleTalles: String(payload.detalle || '').trim(),
+        quotaIndicativa: Number(payload.quotaIndicativa || 0),
+        noteAllievo: '',
+        noteInterne: String(payload.noteInterne || '').trim()
+      };
+      db.pedidosMaterial.unshift(ped);
+      res = okResponse(action, reqId, { pedido: ped });
+    } else {
+      const { pedidoId, stato, noteInterne } = payload;
+      const ped = db.pedidosMaterial.find((p) => p.pedidoId === pedidoId);
+      if (!ped) return errResponse(action, reqId, 'NOT_FOUND', 'Pedido no encontrado.');
+      if (stato !== undefined) ped.stato = stato;
+      if (noteInterne !== undefined) ped.noteInterne = noteInterne;
+      res = okResponse(action, reqId, { pedido: ped });
+    }
   } else if (action === 'PWA_GET_HOY') {
     const serverDate = todayIsoRome();
     const sugId = suggestGroupId(serverDate);
     const sugGrp = ATTENDANCE_GROUPS.find((g) => g.id === sugId) || ATTENDANCE_GROUPS[0];
     const cuo = buildCuotasAlertas(db);
     const totEx = computeExamenTotales(db.examen);
+    const bdaysMonth = buildBirthdaysMonth(db.students, serverDate);
     res = okResponse(action, reqId, {
       serverDate,
       suggestedGroup: { id: sugGrp.id, label: sugGrp.label, sede: sugGrp.sede },
-      birthdaysToday: [
-        { id: 'AR-001', nome: 'Rossi Lorenzo', eta: 9, sede: "Paso Pa'Lante", cellulare: '39000111001' }
-      ],
+      birthdaysToday: bdaysMonth.filter((b) => b.isToday).map((b) => ({ id: b.id, nome: b.nome, eta: b.eta, sede: b.sede, cellulare: b.cellulare })),
+      birthdaysMonth: bdaysMonth,
       calendarToday: [
         { title: 'Clase Kids — Paso Pa\'Lante', start: '17:30', end: '18:30', location: "Paso Pa'Lante" },
         { title: 'Clase Ragazzi — Paso Pa\'Lante', start: '18:30', end: '19:30', location: "Paso Pa'Lante" }
@@ -2464,8 +2650,8 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       const rows = segs.map((seg) => {
         const telM = seg.match(/(?:\b(?:tel[eé]fono|tel|cel|whatsapp|wsp)\s*:?\s*)?(\+?\d[\d\s\-]{6,14}\d)/i);
         const tel = telM ? telM[1].replace(/\s+/g, '') : '';
-        const beltM = seg.match(/\b(?:(?:10|[1-9])\s*[°oº]?\s*(?:kup|gup|dan)|blanco|amarillo|verde|azul|rojo|negro)\b/i);
-        const grado = beltM ? normalizeBeltPreview(beltM[0]) : '10° Kup (Blanco)';
+        const beltM = seg.match(/\b(?:(?:10|[1-9])\s*[°oº]?\s*(?:gup|kup|dan)|blanco|amarillo|verde|azul|rojo|negro)\b/i);
+        const grado = beltM ? normalizeBeltPreview(beltM[0]) : '10° Gup (Blanco)';
         const clean = seg
           .replace(telM ? telM[0] : '', ' ')
           .replace(beltM ? beltM[0] : '', ' ')
@@ -2495,8 +2681,8 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
         rows: rows.length
           ? rows
           : [
-              { apellido: 'Pérez', nombre: 'Lucas', grado: '8° Kup (Amarillo)', cellulare: '2615551234', dni: '', dataDiNascita: '', sede: '', turno: 'Infantil', tutor: '', tutorTelefono: '', email: '', noteFamiglia: '', dudosos: [] },
-              { apellido: 'Gómez', nombre: 'Sofía', grado: '10° Kup (Blanco)', cellulare: '2614449876', dni: '', dataDiNascita: '', sede: '', turno: '', tutor: '', tutorTelefono: '', email: '', noteFamiglia: '', dudosos: [] }
+              { apellido: 'Pérez', nombre: 'Lucas', grado: '8° Gup (Amarillo)', cellulare: '2615551234', dni: '', dataDiNascita: '', sede: '', turno: 'Infantil', tutor: '', tutorTelefono: '', email: '', noteFamiglia: '', dudosos: [] },
+              { apellido: 'Gómez', nombre: 'Sofía', grado: '10° Gup (Blanco)', cellulare: '2614449876', dni: '', dataDiNascita: '', sede: '', turno: '', tutor: '', tutorTelefono: '', email: '', noteFamiglia: '', dudosos: [] }
             ],
         advertencias: [],
         engine: 'demo'
@@ -2510,7 +2696,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           {
             apellido: 'Pérez',
             nombre: 'Lucas',
-            grado: '8° Kup (Amarillo)',
+            grado: '8° Gup (Amarillo)',
             cellulare: '2615551234',
             dni: '46123456',
             dataDiNascita: '14/05/2014',
@@ -2525,7 +2711,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           {
             apellido: 'Gómez',
             nombre: 'Sofía',
-            grado: '10° Kup (Blanco)',
+            grado: '10° Gup (Blanco)',
             cellulare: '2614449876',
             dni: '48987654',
             dataDiNascita: '03/09/2016',
@@ -2540,7 +2726,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           {
             apellido: 'Martínez',
             nombre: 'Mateo',
-            grado: '6° Kup (Verde)',
+            grado: '6° Gup (Verde)',
             cellulare: '2613337788',
             dni: '',
             dataDiNascita: '',
@@ -2559,9 +2745,116 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     }
   } else if (action === 'PWA_AI_ANALYZE_IMAGE') {
     const imgs = Array.isArray(payload?.images) ? payload.images : [];
-    if (!imgs.length) return errResponse(action, reqId, 'VALIDATION_ERROR', 'Seleccioná al menos una foto.');
-    const cap = String(payload?.caption || '').toLowerCase();
-    if (/gasto|ticket|factura|compra|ferreter/.test(cap)) {
+    const txt = String(payload?.text || '').trim();
+    const ctxMode = String(payload?.context || 'auto').trim().toLowerCase();
+    if (!imgs.length && !txt) return errResponse(action, reqId, 'VALIDATION_ERROR', 'Seleccioná al menos una foto o dictá el contenido.');
+    const cap = `${String(payload?.caption || '')} ${txt}`.toLowerCase();
+
+    if (ctxMode === 'alumnos') {
+      const isMulti = /\b(varios|lista|2|3|dos|tres)\b/.test(cap);
+      if (isMulti) {
+        res = okResponse(action, reqId, {
+          intent: 'students',
+          docType: txt ? 'voice' : 'lista',
+          reply: 'Leí **2 alumnos**.',
+          rows: [
+            { apellido: 'Pérez', nombre: 'Lucas', grado: '8° Gup (Amarillo)', cellulare: '2615551234', dni: '', dataDiNascita: '', sede: SEDES[0], turno: 'Infantil', tutor: '', tutorTelefono: '', email: '', noteFamiglia: '', dudosos: [] },
+            { apellido: 'Gómez', nombre: 'Sofía', grado: '6° Gup (Verde)', cellulare: '2614449876', dni: '', dataDiNascita: '', sede: SEDES[0], turno: 'Juvenil', tutor: '', tutorTelefono: '', email: '', noteFamiglia: '', dudosos: [] }
+          ],
+          items: [],
+          actions: [],
+          advertencias: [],
+          engine: 'demo'
+        });
+      } else {
+        res = okResponse(action, reqId, {
+          intent: 'students',
+          docType: txt ? 'voice' : 'ficha',
+          reply: 'Leí **1 alumno**.',
+          rows: [
+            { apellido: 'Pérez', nombre: 'Lucas', grado: '8° Gup (Amarillo)', cellulare: '2615551234', dni: '46123456', dataDiNascita: '', sede: SEDES[0], turno: 'Infantil', tutor: '', tutorTelefono: '', email: '', noteFamiglia: '', dudosos: [] }
+          ],
+          items: [],
+          actions: [],
+          advertencias: [],
+          engine: 'demo'
+        });
+      }
+    } else if (ctxMode === 'caja') {
+      const isMulti = /\b(varios|lista|2|3|dos|tres)\b/.test(cap);
+      const isCuota = /\b(cuota|abono|rossi|pago)\b/.test(cap);
+      if (isMulti) {
+        res = okResponse(action, reqId, {
+          intent: 'caja_batch',
+          docType: txt ? 'voice' : 'ticket',
+          reply: 'Detecté 2 movimientos de Caja.',
+          rows: [],
+          items: [
+            { kind: 'gasto', amount: 25, account: 'Efectivo', metodo: 'Efectivo', concept: 'Ferretería / Material Dojang', studentId: '', studentName: '', notes: '', dudosos: [] },
+            { kind: 'cuota', amount: 50, account: 'Banco Personal', metodo: 'Banco Personal', concept: 'Cuota mensual', studentId: 'AR-001', studentName: 'Rossi Lorenzo', notes: 'Transferencia', dudosos: [] }
+          ],
+          actions: [],
+          advertencias: [],
+          engine: 'demo'
+        });
+      } else if (isCuota) {
+        res = okResponse(action, reqId, {
+          intent: 'caja_fee',
+          docType: txt ? 'voice' : 'comprobante',
+          reply: 'Detecté un comprobante de cuota de **Rossi Lorenzo** por **50 €**.',
+          rows: [],
+          items: [{ kind: 'cuota', amount: 50, account: 'Banco Personal', metodo: 'Banco Personal', concept: 'Cuota mensual', studentId: 'AR-001', studentName: 'Rossi Lorenzo', notes: 'Comprobante IA', dudosos: [] }],
+          actions: [{ tool: 'RECORD_STUDENT_FEE', studentId: 'AR-001', studentName: 'Rossi Lorenzo', amount: 50, metodo: 'Banco Personal', concept: 'Cuota mensual' }],
+          advertencias: [],
+          engine: 'demo'
+        });
+      } else {
+        res = okResponse(action, reqId, {
+          intent: 'caja_expense',
+          docType: txt ? 'voice' : 'ticket',
+          reply: 'Detecté un ticket de gasto por **25 €**.',
+          rows: [],
+          items: [{ kind: 'gasto', amount: 25, account: 'Efectivo', metodo: 'Efectivo', concept: 'Compra material Dojang', studentId: '', studentName: '', notes: '', dudosos: [] }],
+          actions: [{ tool: 'UPDATE_CAJA', isIncome: false, amount: 25, account: 'Efectivo', concept: 'Compra material Dojang' }],
+          advertencias: [],
+          engine: 'demo'
+        });
+      }
+    } else if (ctxMode === 'stock_inventory') {
+      const isMulti = /\b(varios|remito|lista|2|3|dos|tres|y)\b/.test(cap);
+      res = okResponse(action, reqId, {
+        intent: 'stock_inventory',
+        docType: txt ? 'voice' : 'remito',
+        reply: isMulti ? 'Leí 2 artículos de Stock.' : 'Leí 1 artículo de Stock.',
+        rows: [],
+        items: isMulti
+          ? [
+              { articulo: 'Dobok ITFU 160 cm', categoria: 'Dobok', precio: 58, disponible: 3, inArrivo: 0, asignadoNota: '', dudosos: [] },
+              { articulo: 'Cinturón Amarillo (8° Gup)', categoria: 'Cinturones', precio: 12, disponible: 0, inArrivo: 2, asignadoNota: '', dudosos: [] }
+            ]
+          : [{ articulo: 'Dobok ITFU 160 cm', categoria: 'Dobok', precio: 58, disponible: 2, inArrivo: 0, asignadoNota: '', dudosos: [] }],
+        actions: [],
+        advertencias: [],
+        engine: 'demo'
+      });
+    } else if (ctxMode === 'stock_order') {
+      const isMulti = /\b(varios|lista|2|3|dos|tres)\b/.test(cap);
+      res = okResponse(action, reqId, {
+        intent: 'stock_order',
+        docType: txt ? 'voice' : 'pedido',
+        reply: isMulti ? 'Leí 2 pedidos.' : 'Leí 1 pedido.',
+        rows: [],
+        items: isMulti
+          ? [
+              { allievo: 'Rossi Lorenzo', resumen: 'Dobok ITFU 150 cm', sede: SEDES[0], telefono: '', quotaIndicativa: 58, dudosos: [] },
+              { allievo: 'Bianchi Giulia', resumen: 'Guantes Rojo', sede: SEDES[0], telefono: '', quotaIndicativa: 35, dudosos: [] }
+            ]
+          : [{ allievo: 'Rossi Lorenzo', resumen: 'Dobok ITFU 150 cm', sede: SEDES[0], telefono: '', quotaIndicativa: 58, dudosos: [] }],
+        actions: [],
+        advertencias: [],
+        engine: 'demo'
+      });
+    } else if (/gasto|ticket|factura|compra|ferreter/.test(cap)) {
       res = okResponse(action, reqId, {
         intent: 'caja_expense',
         docType: 'ticket',
@@ -2590,7 +2883,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           {
             apellido: 'Pérez',
             nombre: 'Lucas',
-            grado: '8° Kup (Amarillo)',
+            grado: '8° Gup (Amarillo)',
             cellulare: '2615551234',
             dni: '46123456',
             dataDiNascita: '',
@@ -2605,7 +2898,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           {
             apellido: 'Gómez',
             nombre: 'Sofía',
-            grado: '6° Kup (Verde)',
+            grado: '6° Gup (Verde)',
             cellulare: '2614449876',
             dni: '',
             dataDiNascita: '',
@@ -2631,7 +2924,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           {
             apellido: 'Pérez',
             nombre: 'Lucas',
-            grado: '8° Kup (Amarillo)',
+            grado: '8° Gup (Amarillo)',
             cellulare: '2615551234',
             dni: '46123456',
             dataDiNascita: '14/05/2014',
@@ -2646,7 +2939,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           {
             apellido: 'Gómez',
             nombre: 'Sofía',
-            grado: '10° Kup (Blanco)',
+            grado: '10° Gup (Blanco)',
             cellulare: '2614449876',
             dni: '48987654',
             dataDiNascita: '03/09/2016',
@@ -2661,7 +2954,7 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           {
             apellido: 'Martínez',
             nombre: 'Mateo',
-            grado: '6° Kup (Verde)',
+            grado: '6° Gup (Verde)',
             cellulare: '2613337788',
             dni: '',
             dataDiNascita: '',
@@ -2682,22 +2975,55 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
   } else if (action === 'PWA_AI_CHAT') {
     const msg = String(payload.message || '').trim();
     if (!msg) return errResponse(action, reqId, 'VALIDATION_ERROR', 'Escribí un mensaje para la IA.');
+    const history = Array.isArray(payload.history) ? payload.history.slice(-6) : [];
     const low = msg.toLowerCase();
     const totalDisp = totalDisponible(db.cuentas);
     const alertas = buildCuotasAlertas(db);
     const openTasks = (db.demoTasks || []).filter((t) => !t.done);
+    const stockItems = db.stock || [];
+    const pendingTrials = (db.pendingTrials || []).filter((t) => !/convertid|cancelad|baja|iscritto/i.test(String(t.stato || '')));
     let reply = '';
     let actions = [];
 
-    if (/tarea|recorda|pendiente|anot/.test(low) && /(agrega|anota|suma|crea|nueva|comprar|hacer)/.test(low)) {
+    if (/tarea|recorda|pendiente|anot/.test(low) && /(agrega|anota|suma|crea|nueva|comprar|hacer)/.test(low) && !/prueba|prova/.test(low)) {
       const cleaned = msg.replace(/^(por favor\s+)?(agrega(r|me)?|anota(r|me)?|crea(r)?|suma(r)?)\s+(una\s+)?(tarea|pendiente)\s*:?\s*/i, '').trim() || msg;
       reply = `Puedo anotar esta tarea en Drive (**pendientes.md**): **"${cleaned}"**. Confirmá abajo para guardarla.`;
       actions = [{ tool: 'ADD_TASK', taskText: cleaned }];
-    } else if (/(agrega|carga|anota|nuevo|sumar|alta)/.test(low) && /(alumno|alumna|chico|estudiante|kup|dan|cintur)/.test(low)) {
+    } else if (/prueba|prova/.test(low) && /(anota|agrega|registra|suma|carga|reserv)/.test(low)) {
+      const telM = msg.match(/(\+?\d[\d\s\-]{6,14}\d)/);
+      const tel = telM ? telM[1].replace(/\s+/g, '') : '';
+      const cleanName = msg
+        .replace(telM ? telM[0] : '', ' ')
+        .replace(/\b(?:anotar|anota|agregar|agrega|registrar|registra|sumar|suma|cargar|carga|reservar|reserva|clase|de|prueba|prova|para|infantil|juvenil|adulto|sede|principal|tel[eé]fono|tel|cel)\b/gi, ' ')
+        .replace(/[,:\-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || 'Interesado Demo';
+      const fascia = /adult/i.test(low) ? 'Adulto' : (/juven/i.test(low) ? 'Juvenil' : 'Infantil');
+      reply = `Preparé la clase de prueba de **${cleanName}** (${fascia}${tel ? `, tel ${tel}` : ''}). Confirmá abajo para registrarla.`;
+      actions = [{ tool: 'ADD_TRIAL', nomeAllievo: cleanName, sedeScelta: SEDES[0], turnoOrario: '', telefono: tel, fasciaEta: fascia, noteInterne: 'Cargada vía Chat IA Demo' }];
+    } else if (/stock|dobok|cintur[oó]n|libreta|protecci/.test(low) && /(sumar|suma|agregar|agrega|restar|descontar|cargar|actualizar)/.test(low)) {
+      const qtyM = msg.match(/([+\-]?\d+)\s*/);
+      const qtyRaw = qtyM ? parseInt(qtyM[1], 10) : 1;
+      const delta = /restar|descontar/.test(low) ? -Math.abs(qtyRaw) : Math.abs(qtyRaw);
+      const art = msg
+        .replace(qtyM ? qtyM[0] : '', ' ')
+        .replace(/\b(?:sumar|suma|agregar|agrega|restar|descontar|cargar|actualizar|al|en|el|de|del|stock|disponible|unidades|unidad|en\s+camino)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || 'Dobok ITFU';
+      const categoria = /dobok/i.test(art) ? 'Dobok' : (/cintur/i.test(art) ? 'Cinturones' : (/libret/i.test(art) ? 'Libretas' : 'Accesorios'));
+      reply = `Preparé actualización de stock para **${art}** (${delta >= 0 ? '+' : ''}${delta} disp.). Confirmá abajo para aplicarla.`;
+      actions = [{ tool: 'UPSERT_STOCK_ITEM', articulo: art, categoria, deltaDisponible: delta, deltaEnCamino: 0 }];
+    } else if (/pedido/.test(low) && /(crear|crea|cargar|carga|anotar|anota|agregar|agrega)/.test(low)) {
+      reply = `Preparé un pedido de material de demostración. Podés confirmar abajo para guardarlo.`;
+      actions = [{ tool: 'CREATE_MATERIAL_ORDER', allievo: db.students[0]?.cognomeNome || 'Alumno Demo', resumen: msg.slice(0, 80), sede: SEDES[0], telefono: '', quotaIndicativa: 0 }];
+    } else if (/aviso.*superior|avisar.*superior/.test(low)) {
+      reply = `Preparé un **aviso al superior** (recordá: **0 PII** de alumnos y **0** caja privada). Confirmá abajo para enviarlo.`;
+      actions = [{ tool: 'CREATE_SUPERIOR_NOTICE', category: 'Novedad', priority: 'normal', title: 'Novedad operativa', message: 'Aviso enviado desde Chat IA (Demo, sin PII).' }];
+    } else if (/(agrega|carga|anota|nuevo|sumar|alta)/.test(low) && /(alumno|alumna|chico|estudiante|gup|kup|dan|cintur)/.test(low)) {
       const telM = msg.match(/(?:\b(?:tel[eé]fono|tel|cel|whatsapp|wsp)\s*:?\s*)?(\+?\d[\d\s\-]{6,14}\d)/i);
       const tel = telM ? telM[1].replace(/\s+/g, '') : '';
-      const beltM = msg.match(/\b(?:(?:10|[1-9])\s*[°oº]?\s*(?:kup|gup|dan)|blanco|amarillo|verde|azul|rojo|negro)\b/i);
-      const grado = beltM ? normalizeBeltPreview(beltM[0]) : '10° Kup (Blanco)';
+      const beltM = msg.match(/\b(?:(?:10|[1-9])\s*[°oº]?\s*(?:gup|kup|dan)|blanco|amarillo|verde|azul|rojo|negro)\b/i);
+      const grado = beltM ? normalizeBeltPreview(beltM[0]) : '10° Gup (Blanco)';
       const cleanName = msg
         .replace(telM ? telM[0] : '', ' ')
         .replace(beltM ? beltM[0] : '', ' ')
@@ -2724,9 +3050,11 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       reply = `**Tus tareas activas (${openTasks.length}):**\n${list}`;
     } else if (/resumen|hoy|caja|saldo|cu[aá]nto/.test(low)) {
       const volKm = (db.volanteo || []).reduce((s, r) => s + Number(r.distanciaKm || 0), 0).toFixed(2);
-      reply = `**Resumen rápido Dojang (Demo):**\n- Caja disponible: **${totalDisp} €** (Efectivo ${db.cuentas.Efectivo} € · Banco ${db.cuentas['Banco Personal']} € · ASD ${db.cuentas['Cuenta ASD']} €)\n- Cuotas vencidas: **${alertas.vencidos.length}**\n- Tareas abiertas: **${openTasks.length}**\n- Volanteo acumulado: **${(db.volanteo || []).length} rutas** (${volKm} km)`;
+      const memNote = history.length ? `\n- Memoria activa: ${history.length} turno${history.length === 1 ? '' : 's'} previo${history.length === 1 ? '' : 's'}` : '';
+      reply = `**Resumen rápido Dojang (Demo):**\n- Caja disponible: **${totalDisp} €** (Efectivo ${db.cuentas.Efectivo} € · Banco ${db.cuentas['Banco Personal']} € · ASD ${db.cuentas['Cuenta ASD']} €)\n- Cuotas vencidas: **${alertas.vencidos.length}**\n- Pruebas abiertas: **${pendingTrials.length}** · Stock ítems: **${stockItems.length}**\n- Tareas abiertas: **${openTasks.length}**\n- Volanteo acumulado: **${(db.volanteo || []).length} rutas** (${volKm} km)${memNote}`;
     } else {
-      reply = `Recibí: **"${msg}"**.\nPodés pedirme:\n- **Resumen hoy** o estado de Caja\n- **Tareas urgentes** o **Agregar tarea ...**\n- **¿Quién debe cuota?**\n- **Registrar gasto 25 € efectivo compra cinta**`;
+      const memHint = history.length ? ` (recordando ${history.length} turno${history.length === 1 ? '' : 's'} previo${history.length === 1 ? '' : 's'})` : '';
+      reply = `Recibí${memHint}: **"${msg}"**.\nPodés pedirme:\n- **Resumen hoy** o estado de Caja\n- **¿Quién debe cuota?**\n- **+ Prueba**, **+ Stock**, **+ Cargar alumno**\n- **Registrar gasto 25 € efectivo compra cinta**`;
     }
 
     res = okResponse(action, reqId, { reply, actions });
@@ -2804,33 +3132,143 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
           logs.push(`⚠️ No se encontró el alumno "${act.studentName || ''}".`);
         }
       } else if (act.tool === 'UPSERT_STUDENT') {
-        const name = String(act.cognomeNome || '').trim();
-        if (name) {
-          const maxNum = db.students.reduce((acc, s) => {
-            const n = parseInt(String(s.id).replace('AR-', ''), 10);
-            return Number.isNaN(n) ? acc : Math.max(acc, n);
-          }, 0);
-          const newId = `AR-${String(maxNum + 1).padStart(3, '0')}`;
-          db.students.unshift({
-            id: newId,
-            cognomeNome: name,
-            nomeBreve: name.split(' ').pop() || name,
-            sede: act.sede || SEDES[0],
-            turno: act.turno || ATTENDANCE_GROUPS[0].id,
-            grado: act.grado || '10° Kup (Blanco)',
-            stato: 'Attivo',
-            modalitaPagamento: 'Mensual',
-            dataDiNascita: act.dataDiNascita || '',
-            cellulare: act.cellulare || '',
-            certificatoMedico: 'Da consegnare',
-            tesseramentoUisp: 'In attesa',
-            statoQuota: 'Nuovo iscritto',
-            noteFamiglia: act.noteFamiglia || '',
-            certOk: false,
-            asdSemaforo: { tesseraOk: false, certOk: false, ammissioneOk: false }
-          });
-          logs.push(`✅ Alumno guardado: ${name} (${newId})`);
+        const targetId = String(act.studentId || act.id || '').trim();
+        if (targetId) {
+          const existing = db.students.find((s) => s.id === targetId);
+          if (existing) {
+            if (act.cognomeNome) existing.cognomeNome = String(act.cognomeNome).trim();
+            if (act.sede) existing.sede = act.sede;
+            if (act.turno) existing.turno = act.turno;
+            if (act.grado) existing.grado = act.grado;
+            if (act.cellulare) existing.cellulare = act.cellulare;
+            if (act.dni) existing.dni = act.dni;
+            if (act.dataDiNascita) existing.dataDiNascita = act.dataDiNascita;
+            if (act.noteFamiglia) existing.noteFamiglia = act.noteFamiglia;
+            logs.push(`✅ Alumno actualizado: ${existing.cognomeNome} (${existing.id})`);
+          } else {
+            logs.push(`⚠️ No se encontró el alumno "${targetId}".`);
+          }
+        } else {
+          const name = String(act.cognomeNome || '').trim();
+          if (name) {
+            const maxNum = db.students.reduce((acc, s) => {
+              const n = parseInt(String(s.id).replace('AR-', ''), 10);
+              return Number.isNaN(n) ? acc : Math.max(acc, n);
+            }, 0);
+            const newId = `AR-${String(maxNum + 1).padStart(3, '0')}`;
+            db.students.unshift({
+              id: newId,
+              cognomeNome: name,
+              nomeBreve: name.split(' ').pop() || name,
+              sede: act.sede || SEDES[0],
+              turno: act.turno || ATTENDANCE_GROUPS[0].id,
+              grado: act.grado || '10° Gup (Blanco)',
+              stato: 'Attivo',
+              modalitaPagamento: 'Mensual',
+              dataDiNascita: act.dataDiNascita || '',
+              cellulare: act.cellulare || '',
+              certificatoMedico: 'Da consegnare',
+              tesseramentoUisp: 'In attesa',
+              statoQuota: 'Nuovo iscritto',
+              noteFamiglia: act.noteFamiglia || '',
+              certOk: false,
+              asdSemaforo: { tesseraOk: false, certOk: false, ammissioneOk: false }
+            });
+            logs.push(`✅ Alumno guardado: ${name} (${newId})`);
+          }
         }
+      } else if (act.tool === 'ADD_TRIAL') {
+        const nome = String(act.nomeAllievo || act.nombre || '').trim();
+        if (nome) {
+          db.pendingTrials = db.pendingTrials || [];
+          const provaId = `PRV-DEMO-${Date.now().toString(36).toUpperCase()}`;
+          db.pendingTrials.unshift({
+            provaId,
+            timestamp: new Date().toISOString(),
+            stato: 'Reservada',
+            perChi: act.fasciaEta === 'Adulto' ? 'Adulto' : 'Menor',
+            nomeAllievo: nome,
+            eta: '',
+            fasciaEta: act.fasciaEta || 'Infantil',
+            sedeScelta: act.sedeScelta || act.sede || SEDES[0],
+            turnoOrario: act.turnoOrario || act.turno || '',
+            telefono: act.telefono || '',
+            genitoreTutore: '',
+            note: '',
+            noteInterne: act.noteInterne || ''
+          });
+          logs.push(`✅ Clase de prueba registrada: ${nome}`);
+        }
+      } else if (act.tool === 'UPSERT_STOCK_ITEM') {
+        const art = String(act.articulo || '').trim();
+        if (art) {
+          db.stock = db.stock || [];
+          const existing = db.stock.find((s) => !s.archived && String(s.articulo || '').toLowerCase().includes(art.toLowerCase()));
+          if (existing) {
+            if (act.deltaDisponible !== undefined && act.deltaDisponible !== '') {
+              existing.disponible = Math.max(0, Number(existing.disponible || 0) + Math.round(Number(act.deltaDisponible)));
+            } else if (act.disponible !== undefined && act.disponible !== '') {
+              existing.disponible = Math.max(0, Math.round(Number(act.disponible)));
+            }
+            if (act.deltaEnCamino !== undefined && act.deltaEnCamino !== '') {
+              existing.inArrivo = Math.max(0, Number(existing.inArrivo || 0) + Math.round(Number(act.deltaEnCamino)));
+            } else if (act.inArrivo !== undefined && act.inArrivo !== '') {
+              existing.inArrivo = Math.max(0, Math.round(Number(act.inArrivo)));
+            }
+            logs.push(`✅ Stock actualizado: ${existing.articulo} (disp: ${existing.disponible}, en camino: ${existing.inArrivo})`);
+          } else {
+            const nextRow = db.stock.reduce((acc, s) => Math.max(acc, Number(s.row) || 1), 1) + 1;
+            const disp = Math.max(0, Math.round(Number(act.disponible ?? act.deltaDisponible ?? 0)));
+            const cam = Math.max(0, Math.round(Number(act.inArrivo ?? act.deltaEnCamino ?? 0)));
+            db.stock.push({
+              row: nextRow,
+              articulo: art,
+              categoria: act.categoria || 'Accesorios',
+              disponible: disp,
+              inArrivo: cam,
+              asignadoNota: act.asignadoNota || '',
+              precio: act.precio ? String(act.precio) : ''
+            });
+            logs.push(`✅ Stock agregado: ${art} (disp: ${disp}, en camino: ${cam})`);
+          }
+        }
+      } else if (act.tool === 'CREATE_MATERIAL_ORDER') {
+        db.pedidosMaterial = db.pedidosMaterial || [];
+        const pedidoId = `MAT-DEMO-${Date.now().toString(36).toUpperCase()}`;
+        db.pedidosMaterial.unshift({
+          pedidoId,
+          timestamp: new Date().toISOString(),
+          stato: 'Solicitado',
+          allievo: String(act.allievo || 'Alumno').trim(),
+          sede: String(act.sede || SEDES[0]).trim(),
+          telefono: String(act.telefono || '').trim(),
+          email: '',
+          resumenArticulos: String(act.resumen || 'Material').trim(),
+          detalleTalles: String(act.detalle || '').trim(),
+          quotaIndicativa: Number(act.quotaIndicativa || 0),
+          noteAllievo: '',
+          noteInterne: String(act.noteInterne || '').trim()
+        });
+        logs.push(`✅ Pedido de material creado: ${act.allievo || 'Alumno'} (${act.resumen || ''})`);
+      } else if (act.tool === 'CREATE_SUPERIOR_NOTICE') {
+        if (!Array.isArray(db.superiorNotices)) db.superiorNotices = [];
+        const nowIso = new Date().toISOString();
+        db.superiorNotices.unshift({
+          id: `NOT-DEMO-${Date.now().toString(36).toUpperCase()}`,
+          instructorId: 'demo',
+          tenantId: 'demo',
+          instructorName: 'Sabonim Demo',
+          superiorId: 'pablo',
+          category: String(act.category || 'Novedad'),
+          priority: ['baja', 'normal', 'alta'].includes(String(act.priority || '').toLowerCase()) ? String(act.priority).toLowerCase() : 'normal',
+          title: String(act.title || 'Novedad').trim(),
+          message: String(act.message || act.detail || '').trim(),
+          status: 'Pendiente',
+          reply: '',
+          createdAt: nowIso,
+          updatedAt: nowIso
+        });
+        logs.push(`✅ Aviso enviado al superior: ${act.title || 'Novedad'}`);
       } else if (act.tool === 'CREATE_CALENDAR_EVENT') {
         logs.push(`📅 Evento agendado: ${act.title || 'Evento'}`);
       }
@@ -2893,11 +3331,17 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
     }
     const promotedList = [];
     const stockUpdated = [];
+    const examDateIso = formatDateIso(db.examen.evento.fecha) || todayIsoRome();
     for (const cand of db.examen.candidatos) {
       if (cand.aprobado !== 'SÍ') continue;
       const stu = db.students.find((s) => s.id === cand.idAlumno);
       const prev = stu ? stu.grado : cand.gradoActual;
-      if (stu) stu.grado = cand.gradoAspira;
+      if (stu) {
+        stu.grado = cand.gradoAspira;
+        stu.fechaUltimaGraduacion = examDateIso;
+        stu.mencionEspecial = parseBoolFlag(cand.mencionEspecial);
+        stu.dobleGraduacion = parseBoolFlag(cand.dobleGraduacion);
+      }
       promotedList.push({
         idAlumno: cand.idAlumno,
         alumno: cand.alumno,
@@ -3310,6 +3754,38 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       planesActivos: db.planesActivos,
       cuotaDefault: Number((incoming?.abonos || []).find((a) => a.codigo === 'MENSUAL')?.precioInd || 50)
     });
+  } else if (action === 'PWA_GET_MY_DOJANG_CONFIG') {
+    if (!db.dojangConfig) {
+      db.dojangConfig = {
+        userId: 'demo',
+        displayName: 'Sabonim Demo',
+        danRank: 5,
+        phone: '+39 370 000 0000',
+        email: '',
+        localidad: 'Arezzo',
+        lastDanExamDate: '',
+        cuotaDefault: 50,
+        declaredStudentsKids: 20,
+        declaredStudentsAdults: 18,
+        declaredStudentsTotal: 38,
+        onboardingNotes: '',
+        legalNoticeText: '',
+        currency: 'EUR',
+        currencySymbol: '€',
+        dojangs: [
+          { id: 'DOJ_1', nombre: "Paso Pa'Lante", direccion: 'Via Einstein, 53', localidad: 'Arezzo', condicionSalon: 'Porcentaje / Convenio', contactoSalon: '', notas: '', logoDataUri: '', logoBg: 'auto', turnos: [{ id: 'PPL_KIDS', label: 'Kids', scheduleTime: '17:30', days: [2, 4] }] },
+          { id: 'DOJ_2', nombre: 'Gold Star Gym', direccion: 'Via Gobetti, 23', localidad: 'Arezzo', condicionSalon: 'Alquiler fijo', contactoSalon: '', notas: '', logoDataUri: '', logoBg: 'auto', turnos: [{ id: 'GSG_KIDS', label: 'Kids', scheduleTime: '16:00', days: [2, 4] }] }
+        ]
+      };
+    }
+    res = okResponse(action, reqId, db.dojangConfig);
+  } else if (action === 'PWA_SAVE_MY_DOJANG_CONFIG') {
+    db.dojangConfig = {
+      ...(db.dojangConfig || {}),
+      ...payload,
+      dojangs: Array.isArray(payload?.dojangs) ? payload.dojangs : (db.dojangConfig?.dojangs || [])
+    };
+    res = okResponse(action, reqId, { config: db.dojangConfig });
   } else {
     return errResponse(action, reqId, 'UNKNOWN_ACTION', `Acción no soportada: ${action}`);
   }

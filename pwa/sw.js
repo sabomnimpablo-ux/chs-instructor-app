@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chs-instructor-pwa-v46';
+const CACHE_NAME = 'chs-instructor-pwa-v54';
 
 const APP_SHELL = [
   './',
@@ -18,14 +18,18 @@ const APP_SHELL = [
   './js/whatsapp.js',
   './js/asdBonifico.js',
   './js/catalogAdmin.js',
+  './js/contextualAi.js',
   './js/dojangProfileModal.js',
   './js/examExport.js',
   './js/paymentPlansModal.js',
   './js/photoImport.js',
   './js/quickStudentModal.js',
+  './js/quickStockModal.js',
   './js/spreadsheetParser.js',
+  './js/stockHelpers.js',
   './js/studentDuplicates.js',
   './js/studentImportModal.js',
+  './js/viewFilters.js',
   './js/views/inicio.js',
   './js/views/asistencia.js',
   './js/views/caja.js',

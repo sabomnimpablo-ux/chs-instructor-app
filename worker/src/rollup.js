@@ -1,3 +1,4 @@
+import { parseFlexibleDate } from './studentRules.js';
 import { computeNetworkEventCommissions } from './tariffs.js';
 
 function isAdultByBirthOrAge(fechaNac, turno) {
@@ -5,9 +6,9 @@ function isAdultByBirthOrAge(fechaNac, turno) {
   if (tLow.includes('adult') || tLow.includes('juv') || tLow.includes('agon') || tLow.includes('mix')) {
     return true;
   }
-  const m = String(fechaNac || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (!m) return false;
-  const age = new Date().getFullYear() - parseInt(m[3], 10);
+  const dob = parseFlexibleDate(fechaNac);
+  if (!dob) return false;
+  const age = new Date().getFullYear() - dob.year;
   return age >= 14;
 }
 

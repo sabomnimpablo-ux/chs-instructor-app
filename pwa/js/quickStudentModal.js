@@ -1,47 +1,19 @@
 import { isIt, tr } from './i18n.js';
 import { enqueueAndSync, withSubmitLock } from './offlineQueue.js';
 import { getProfile, isArsProfile, isFeatureEnabled, isUsted } from './profile.js';
-import { renderBeltBadge } from './belts.js';
+import {
+  BELT_LADDER_ES,
+  BELT_LADDER_IT,
+  computeAge,
+  formatDateIso,
+  renderBeltBadge,
+  todayLocalIso
+} from './belts.js';
 import { playError, playSuccess, playTap } from './sound.js';
 import { buildNameKeys } from './spreadsheetParser.js';
 
-const BELT_OPTIONS_ES = [
-  '10° Kup (Blanco)',
-  '9° Kup (Blanco punta amarilla)',
-  '8° Kup (Amarillo)',
-  '7° Kup (Amarillo punta verde)',
-  '6° Kup (Verde)',
-  '5° Kup (Verde punta azul)',
-  '4° Kup (Azul)',
-  '3° Kup (Azul punta roja)',
-  '2° Kup (Rojo)',
-  '1° Kup (Rojo punta negra)',
-  '1° Dan',
-  '2° Dan',
-  '3° Dan',
-  '4° Dan',
-  '5° Dan',
-  '6° Dan'
-];
-
-const BELT_OPTIONS_IT = [
-  { value: '10° Kup (Bianca)', label: '10° Kup (Bianca)' },
-  { value: '9° Kup (Bianca punta gialla)', label: '9° Kup (Bianca punta gialla)' },
-  { value: '8° Kup (Gialla)', label: '8° Kup (Gialla)' },
-  { value: '7° Kup (Gialla punta verde)', label: '7° Kup (Gialla punta verde)' },
-  { value: '6° Kup (Verde)', label: '6° Kup (Verde)' },
-  { value: '5° Kup (Verde punta blu)', label: '5° Kup (Verde punta blu)' },
-  { value: '4° Kup (Blu)', label: '4° Kup (Blu)' },
-  { value: '3° Kup (Blu punta rossa)', label: '3° Kup (Blu punta rossa)' },
-  { value: '2° Kup (Rossa)', label: '2° Kup (Rossa)' },
-  { value: '1° Kup (Rossa punta nera)', label: '1° Kup (Rossa punta nera)' },
-  { value: '1° Dan', label: '1° Dan' },
-  { value: '2° Dan', label: '2° Dan' },
-  { value: '3° Dan', label: '3° Dan' },
-  { value: '4° Dan', label: '4° Dan' },
-  { value: '5° Dan', label: '5° Dan' },
-  { value: '6° Dan', label: '6° Dan' }
-];
+const BELT_OPTIONS_ES = BELT_LADDER_ES;
+const BELT_OPTIONS_IT = BELT_LADDER_IT.map((v) => ({ value: v, label: v }));
 
 function esc(v) {
   return String(v ?? '')
@@ -108,7 +80,8 @@ export function openQuickStudentModal(ctx, { sedes = [], groups = [], existingSt
       ? `<div class="grid-2">
            <div class="field">
              <label for="qs-dob">${tr('Fecha Nac.', 'Data Nascita')}</label>
-             <input id="qs-dob" type="text" placeholder="${tr('dd/MM/yyyy', 'gg/MM/aaaa')}">
+             <input id="qs-dob" type="date">
+             <div id="qs-dob-age" class="hint" style="margin-top:4px;"></div>
            </div>
            <div class="field">
              <label for="qs-notes">${tr('Notas', 'Note')}</label>
@@ -122,12 +95,19 @@ export function openQuickStudentModal(ctx, { sedes = [], groups = [], existingSt
            </div>
            <div class="field">
              <label for="qs-dob">Fecha Nac.</label>
-             <input id="qs-dob" type="text" placeholder="dd/MM/yyyy">
+             <input id="qs-dob" type="date">
+             <div id="qs-dob-age" class="hint" style="margin-top:4px;"></div>
            </div>
          </div>
-         <div class="grid-2">
+         <div id="qs-minor-fallback-wrap" class="field">
+           <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;font-weight:500;">
+             <input id="qs-minor-fallback" type="checkbox">
+             <span>Menor de 18 (sin fecha de nacimiento)</span>
+           </label>
+         </div>
+         <div id="qs-tutor-wrap" class="grid-2" style="display:none;">
            <div class="field">
-             <label for="qs-tutor">Tutor (si es menor)</label>
+             <label for="qs-tutor">Tutor / Responsable</label>
              <input id="qs-tutor" type="text" placeholder="Nombre del responsable">
            </div>
            <div class="field">
@@ -225,7 +205,35 @@ export function openQuickStudentModal(ctx, { sedes = [], groups = [], existingSt
       const turnoEl = modalEl.querySelector('#qs-turno');
       const gradoEl = modalEl.querySelector('#qs-grado');
       const cuotaEl = modalEl.querySelector('#qs-cuota');
+      const dobEl = modalEl.querySelector('#qs-dob');
+      const dobAgeEl = modalEl.querySelector('#qs-dob-age');
+      const minorFallbackWrap = modalEl.querySelector('#qs-minor-fallback-wrap');
+      const minorFallbackChk = modalEl.querySelector('#qs-minor-fallback');
+      const tutorWrap = modalEl.querySelector('#qs-tutor-wrap');
       const saveCloseBtn = modalEl.querySelector('#qs-save-close-btn');
+
+      const syncQsAgeMinor = () => {
+        const rawDob = String(dobEl?.value || '').trim();
+        const hasDob = Boolean(rawDob);
+        const age = hasDob ? computeAge(rawDob) : null;
+        const isMinor = age !== null ? age < 18 : Boolean(minorFallbackChk?.checked);
+        if (dobAgeEl) {
+          dobAgeEl.textContent =
+            age !== null
+              ? `${tr('Edad', 'Età')}: ${age} ${tr('años', 'anni')}${isMinor ? ` · ${tr('Menor de 18', 'Minorenne')}` : ''}`
+              : '';
+        }
+        if (minorFallbackWrap) {
+          minorFallbackWrap.style.display = hasDob ? 'none' : '';
+        }
+        if (tutorWrap) {
+          tutorWrap.style.display = isMinor ? '' : 'none';
+        }
+      };
+      dobEl?.addEventListener('input', syncQsAgeMinor);
+      dobEl?.addEventListener('change', syncQsAgeMinor);
+      minorFallbackChk?.addEventListener('change', syncQsAgeMinor);
+      syncQsAgeMinor();
 
       const updateCloseBtnLabel = () => {
         const hasText = Boolean(nameEl?.value.trim());
@@ -300,12 +308,19 @@ export function openQuickStudentModal(ctx, { sedes = [], groups = [], existingSt
           const turno = String(turnoEl?.value || state.turno || '').trim();
           const grado = gradoEl?.value || state.grado;
           const cellulare = String(modalEl.querySelector('#qs-tel')?.value || '').trim();
-          const dataDiNascita = String(modalEl.querySelector('#qs-dob')?.value || '').trim();
+          const rawDob = String(modalEl.querySelector('#qs-dob')?.value || '').trim();
+          const dataDiNascita = formatDateIso(rawDob) || rawDob;
+          const computedAge = computeAge(dataDiNascita);
+          const derivedMinor =
+            computedAge !== null
+              ? computedAge < 18
+              : Boolean(modalEl.querySelector('#qs-minor-fallback')?.checked);
           const noteFamiglia = String(modalEl.querySelector('#qs-notes')?.value || '').trim();
           const dni = String(modalEl.querySelector('#qs-dni')?.value || '').trim();
-          const tutor = String(modalEl.querySelector('#qs-tutor')?.value || '').trim();
-          const tutorTelefono = String(modalEl.querySelector('#qs-tutor-tel')?.value || '').trim();
+          const tutor = derivedMinor ? String(modalEl.querySelector('#qs-tutor')?.value || '').trim() : '';
+          const tutorTelefono = derivedMinor ? String(modalEl.querySelector('#qs-tutor-tel')?.value || '').trim() : '';
           const cuotaMonto = Number(cuotaEl?.value ?? state.cuotaMonto);
+          const fechaIngreso = todayLocalIso();
 
           state.sede = sede;
           state.turno = turno;
@@ -325,6 +340,9 @@ export function openQuickStudentModal(ctx, { sedes = [], groups = [], existingSt
                   grado,
                   cellulare,
                   dataDiNascita,
+                  fechaIngreso,
+                  mencionEspecial: false,
+                  dobleGraduacion: false,
                   saluteNoteMediche: '',
                   noteFamiglia,
                   contattoEmergenza: '',
@@ -342,9 +360,12 @@ export function openQuickStudentModal(ctx, { sedes = [], groups = [], existingSt
                 cellulare,
                 dni,
                 dataDiNascita,
+                fechaIngreso,
+                mencionEspecial: false,
+                dobleGraduacion: false,
                 tutor,
                 tutorTelefono,
-                esMenor: tutor ? 'Sí' : 'No',
+                esMenor: derivedMinor ? 'Sí' : 'No',
                 cuotaMonto,
                 noteFamiglia,
                 aptoMedico: 'Pendiente',
@@ -364,7 +385,16 @@ export function openQuickStudentModal(ctx, { sedes = [], groups = [], existingSt
             grado,
             cellulare,
             dni,
+            dataDiNascitaIso: dataDiNascita,
+            eta: computedAge,
+            esMenor: derivedMinor,
+            fechaIngreso,
+            mencionEspecial: false,
+            dobleGraduacion: false,
+            listoExamen: false,
+            absStreak: 0,
             cuotaEstado: 'Pendiente',
+            cuotaAlertLevel: 'mes',
             certOk: !isAsd
           };
 

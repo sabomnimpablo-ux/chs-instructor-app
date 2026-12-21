@@ -167,7 +167,7 @@ function historyPriority(s) {
   if (s.cuotaPagadoHasta || s.pagadoHasta) pts += 3;
   if (s.bonificado === 'Sí') pts += 2;
   if (s.aptoMedico === 'OK' || s.certOk) pts += 1;
-  if (s.grado && !/10°\s*kup|blanco|bianca/i.test(s.grado)) pts += 2;
+  if (s.grado && !/10°\s*(?:gup|kup)|blanco|bianca/i.test(s.grado)) pts += 2;
   return pts;
 }
 
@@ -232,6 +232,8 @@ export function mergeStudentObjects(keep, source) {
     certificatoMedico: pick(keep.certificatoMedico, source.certificatoMedico),
     tesseramentoUisp: pick(keep.tesseramentoUisp, source.tesseramentoUisp),
     statoQuota: pick(keep.statoQuota, source.statoQuota),
-    passaportoSportivo: pick(keep.passaportoSportivo, source.passaportoSportivo)
+    passaportoSportivo: pick(keep.passaportoSportivo, source.passaportoSportivo),
+    mencionEspecial: Boolean(keep.mencionEspecial || source.mencionEspecial),
+    dobleGraduacion: Boolean(keep.dobleGraduacion || source.dobleGraduacion)
   };
 }

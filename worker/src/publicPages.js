@@ -4,25 +4,35 @@ import { EXPRESS_TRIAL_DAYS, PLAN_CODE_DEFAULT, SUBSCRIPTION_PRICE_LABEL, SUBSCR
 import { readDojangsWithTurnos, syncInstructorDojangsAndGroups } from './handlers.js';
 import { getDobokCatalogPrice, parsePaymentPlans } from './paymentPlans.js';
 import { refreshTenantRollup, syncExamToNetworkEvents } from './rollup.js';
+import {
+  BELT_LADDER_ES,
+  computeAge,
+  formatDateIso,
+  getNextBelt,
+  isMinorBoolean,
+  isWhiteBelt,
+  normalizeBeltGup
+} from './studentRules.js';
 
 const CREST_URL = 'https://chs-instructor.pages.dev/assets/CHS_web_optimized.png';
 const PWA_PUBLIC_URL = 'https://chs-instructor.pages.dev/';
 
-const GUP_GRADES = [
-  '10° Kup (Blanco)',
-  '9° Kup (Blanco p/Amarillo)',
-  '8° Kup (Amarillo)',
-  '7° Kup (Amarillo p/Verde)',
-  '6° Kup (Verde)',
-  '5° Kup (Verde p/Azul)',
-  '4° Kup (Azul)',
-  '3° Kup (Azul p/Rojo)',
-  '2° Kup (Rojo)',
-  '1° Kup (Rojo p/Negro)',
-  '1° Dan',
-  '2° Dan',
-  '3° Dan'
-];
+const GUP_GRADES = BELT_LADDER_ES;
+
+function todayIsoForTz(timezone = 'America/Argentina/Mendoza') {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date());
+    const m = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    return `${m.year}-${m.month}-${m.day}`;
+  } catch (_) {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
 
 function escHtml(v) {
   return String(v ?? '')
@@ -411,8 +421,65 @@ function renderShell({ title, subtitle, badge, instructorName, usted, bodyHtml, 
       background: linear-gradient(160deg, #080808 0%, #18181B 100%);
       color: #FFFFFF;
       border: 2px solid var(--gold);
+      border-top: 4px solid #ED3237;
+    }
+    .bday-logos {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      margin: 12px auto 10px;
+      flex-wrap: wrap;
+    }
+    .bday-logo-slot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 76px;
+      max-width: 140px;
+    }
+    .bday-logo-slot img {
+      max-height: 72px;
+      max-width: 132px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+    }
+    .bday-logo-pill {
+      background: #FFFFFF;
+      padding: 6px 12px;
+      border-radius: 14px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    }
+    .bday-logo-x {
+      font-size: 1.1rem;
+      font-weight: 800;
+      color: #F59E0B;
+      opacity: 0.9;
+    }
+    .bday-kicker {
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #FDE68A;
+      margin-top: 4px;
     }
     .bday-name { font-size: 1.7rem; font-weight: 900; color: #FDE68A; margin: 10px 0; }
+    .bday-dl-btn {
+      margin-top: 14px;
+      width: 100%;
+      background: #ED3237;
+      color: #FFFFFF;
+    }
+    .bday-dl-btn:hover { background: #C81E23; }
+    .bday-footer {
+      margin-top: 14px;
+      font-size: 0.76rem;
+      color: #94A3B8;
+      letter-spacing: 0.03em;
+    }
     .topbar-wiz { padding: 14px 16px; }
     .wiz-pill {
       display: inline-block;
@@ -997,7 +1064,8 @@ function renderInscripcionPage(user, groups) {
         <div class="grid-2">
           <div class="field">
             <label for="f-dob">Fecha de nacimiento *</label>
-            <input id="f-dob" name="dataDiNascita" type="text" required placeholder="dd/mm/aaaa">
+            <input id="f-dob" name="dataDiNascita" type="date" required>
+            <div id="f-dob-age" class="hint" style="margin-top:4px;"></div>
           </div>
           <div class="field">
             <label for="f-dni">${isEs ? 'DNI / NIE / Pasaporte *' : 'DNI *'}</label>
@@ -1005,14 +1073,7 @@ function renderInscripcionPage(user, groups) {
           </div>
         </div>
 
-        <div class="field">
-          <label>¿El alumno es menor de 18 años? *</label>
-          <input id="f-minor" name="esMenor" type="hidden" value="No">
-          <div class="chip-grid">
-            <button type="button" class="chip-btn active" data-chip-target="esMenor" data-chip-val="No">No (Mayor de edad)</button>
-            <button type="button" class="chip-btn" data-chip-target="esMenor" data-chip-val="Sí">Sí (Menor de 18 años)</button>
-          </div>
-        </div>
+        <input id="f-minor" name="esMenor" type="hidden" value="No">
 
         <div id="minor-section" class="minor-box">
           <p class="minor-title">Datos obligatorios para menores de edad</p>
@@ -1092,6 +1153,11 @@ function renderInscripcionPage(user, groups) {
           </select>
         </div>
 
+        <div id="f-grad-date-wrap" class="field" style="display:none;">
+          <label for="f-grad-date">Fecha de última graduación (opcional)</label>
+          <input id="f-grad-date" name="fechaUltimaGraduacion" type="date">
+        </div>
+
         <div class="field">
           <label for="f-salud">${isEs ? 'Observaciones médicas / Alergias / Lesiones' : 'Observaciones médicas / Alergias / Retiro'}</label>
           <textarea id="f-salud" name="saluteNoteMediche" placeholder="Alergias, asma, medicación o aclaraciones importantes"></textarea>
@@ -1126,20 +1192,52 @@ function renderInscripcionPage(user, groups) {
 
   const scriptJs = `
     (function () {
+      var dob = document.getElementById('f-dob');
+      var dobAge = document.getElementById('f-dob-age');
       var sel = document.getElementById('f-minor');
       var box = document.getElementById('minor-section');
       var tutor = document.getElementById('f-tutor');
       var tutorTel = document.getElementById('f-tutor-tel');
       var retiro = document.getElementById('f-retiro');
+      var gradoSel = document.getElementById('f-grado');
+      var gradWrap = document.getElementById('f-grad-date-wrap');
+      var gradInput = document.getElementById('f-grad-date');
+      function calcAge(val) {
+        var m = String(val || '').trim().match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);
+        if (!m) return null;
+        var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+        var now = new Date();
+        var age = now.getFullYear() - y;
+        var cm = now.getMonth() + 1;
+        var cd = now.getDate();
+        if (cm < mo || (cm === mo && cd < d)) age -= 1;
+        if (age < 0 || age > 120) return null;
+        return age;
+      }
       function syncMinor() {
-        var isMinor = sel && sel.value === 'Sí';
+        var age = calcAge(dob && dob.value);
+        var isMinor = age !== null && age < 18;
+        if (sel) sel.value = isMinor ? 'Sí' : 'No';
+        if (dobAge) {
+          dobAge.textContent = age !== null ? ('Edad: ' + age + ' años' + (isMinor ? ' · Menor de 18' : '')) : '';
+        }
         if (box) box.classList.toggle('open', isMinor);
         [tutor, tutorTel, retiro].forEach(function (el) {
           if (el) el.required = isMinor;
         });
       }
-      if (sel) sel.addEventListener('change', syncMinor);
+      function syncGradDate() {
+        var show = Boolean(gradoSel && gradoSel.selectedIndex > 0);
+        if (gradWrap) gradWrap.style.display = show ? 'block' : 'none';
+        if (!show && gradInput) gradInput.value = '';
+      }
+      if (dob) {
+        dob.addEventListener('input', syncMinor);
+        dob.addEventListener('change', syncMinor);
+      }
+      if (gradoSel) gradoSel.addEventListener('change', syncGradDate);
       syncMinor();
+      syncGradDate();
     })();
     ${wizardFormScript('chs-inscripcion-form', 3, usted)}
     ${ajaxFormScript('chs-inscripcion-form', '__chsValidateWizard', usted)}
@@ -1222,8 +1320,8 @@ function renderPruebaPage(user, groups) {
         </div>
 
         <div class="grid-2">
-          <div class="field">
-            <label for="p-tutor">Madre / Padre / Tutor (si es menor)</label>
+          <div id="p-tutor-wrap" class="field">
+            <label for="p-tutor">Madre / Padre / Tutor responsable</label>
             <input id="p-tutor" name="tutor" type="text" placeholder="Nombre del adulto">
           </div>
           <div class="field">
@@ -1254,6 +1352,19 @@ function renderPruebaPage(user, groups) {
     </form>
   `;
   const scriptJs = `
+    (function () {
+      var edad = document.getElementById('p-edad');
+      var tutorWrap = document.getElementById('p-tutor-wrap');
+      var tutorInput = document.getElementById('p-tutor');
+      function syncTutorByCategory() {
+        var val = edad ? String(edad.value || '').trim() : '';
+        var showTutor = val === 'Infantil' || val === 'Cadete' || val === 'Juvenil';
+        if (tutorWrap) tutorWrap.style.display = showTutor ? '' : 'none';
+        if (!showTutor && tutorInput) tutorInput.value = '';
+      }
+      if (edad) edad.addEventListener('change', syncTutorByCategory);
+      syncTutorByCategory();
+    })();
     ${wizardFormScript('chs-prueba-form', 2, usted)}
     ${ajaxFormScript('chs-prueba-form', '__chsValidateWizard', usted)}
   `;
@@ -1320,6 +1431,7 @@ function renderExamenFormPage(user, exam, groups) {
   const usted = user.formal_address === 'usted';
   const isEs = user.currency === 'EUR';
   const gradeOptions = GUP_GRADES.map((g) => `<option value="${escHtml(g)}">${escHtml(g)}</option>`).join('');
+  const aspiraOptions = GUP_GRADES.map((g, idx) => `<option value="${escHtml(g)}"${idx === 1 ? ' selected' : ''}>${escHtml(g)}</option>`).join('');
   const bodyHtml = `
     <div class="card">
       <div class="hint">Examen activo</div>
@@ -1345,7 +1457,7 @@ function renderExamenFormPage(user, exam, groups) {
         </div>
         <div class="field">
           <label for="ex-gasp">Grado al que aspira</label>
-          <select id="ex-gasp" name="gradoAspira">${gradeOptions}</select>
+          <select id="ex-gasp" name="gradoAspira">${aspiraOptions}</select>
         </div>
       </div>
       <div class="field">
@@ -1360,6 +1472,20 @@ function renderExamenFormPage(user, exam, groups) {
     </form>
   `;
 
+  const scriptJs = `
+    (function () {
+      var gAct = document.getElementById('ex-gact');
+      var gAsp = document.getElementById('ex-gasp');
+      if (gAct && gAsp) {
+        gAct.addEventListener('change', function () {
+          var nextIdx = Math.min(gAsp.options.length - 1, gAct.selectedIndex + 1);
+          if (nextIdx >= 0) gAsp.selectedIndex = nextIdx;
+        });
+      }
+    })();
+    ${ajaxFormScript('chs-examen-form')}
+  `;
+
   return renderShell({
     title: 'Inscripción a Examen',
     subtitle: usted
@@ -1371,7 +1497,7 @@ function renderExamenFormPage(user, exam, groups) {
     instructorName: user.display_name,
     usted,
     bodyHtml,
-    scriptJs: ajaxFormScript('chs-examen-form')
+    scriptJs
   });
 }
 
@@ -1400,8 +1526,9 @@ function renderTorneoFormPage(user, torneo, groups) {
           <input id="t-dni" name="dni" type="text" placeholder="${isEs ? 'Ej. 12345678A' : 'Sin puntos'}">
         </div>
         <div class="field">
-          <label for="t-dob">Fecha nacimiento / Edad *</label>
-          <input id="t-dob" name="edad" type="text" required placeholder="Ej. 12 años (14/05/2014)">
+          <label for="t-dob">Fecha de nacimiento *</label>
+          <input id="t-dob" name="dataDiNascita" type="date" required>
+          <div id="t-dob-age" class="hint" style="margin-top:4px;"></div>
         </div>
       </div>
       <div class="grid-2">
@@ -1414,16 +1541,11 @@ function renderTorneoFormPage(user, torneo, groups) {
           <input id="t-peso" name="pesoKg" type="text" placeholder="Ej. 52 kg">
         </div>
       </div>
-      <div class="grid-2">
+      <input id="t-minor" name="esMenor" type="hidden" value="No">
+      <div id="minor-section" class="minor-box">
+        <p class="minor-title">Datos obligatorios para menores de 18 años</p>
         <div class="field">
-          <label for="t-minor">¿Es menor de 18 años?</label>
-          <select id="t-minor" name="esMenor">
-            <option value="No">No</option>
-            <option value="Sí">Sí</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="t-tutor">Tutor (si es menor)</label>
+          <label for="t-tutor">Madre / Padre / Tutor responsable *</label>
           <input id="t-tutor" name="tutor" type="text" placeholder="Nombre del responsable">
         </div>
       </div>
@@ -1458,6 +1580,44 @@ function renderTorneoFormPage(user, torneo, groups) {
     </form>
   `;
 
+  const scriptJs = `
+    (function () {
+      var dob = document.getElementById('t-dob');
+      var dobAge = document.getElementById('t-dob-age');
+      var minorInput = document.getElementById('t-minor');
+      var minorBox = document.getElementById('minor-section');
+      var tutor = document.getElementById('t-tutor');
+      function calcAge(val) {
+        var m = String(val || '').trim().match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);
+        if (!m) return null;
+        var y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+        var now = new Date();
+        var age = now.getFullYear() - y;
+        var cm = now.getMonth() + 1;
+        var cd = now.getDate();
+        if (cm < mo || (cm === mo && cd < d)) age -= 1;
+        if (age < 0 || age > 120) return null;
+        return age;
+      }
+      function syncMinor() {
+        var age = calcAge(dob && dob.value);
+        var isMinor = age !== null && age < 18;
+        if (minorInput) minorInput.value = isMinor ? 'Sí' : 'No';
+        if (dobAge) {
+          dobAge.textContent = age !== null ? ('Edad: ' + age + ' años' + (isMinor ? ' · Menor de 18' : '')) : '';
+        }
+        if (minorBox) minorBox.classList.toggle('open', isMinor);
+        if (tutor) tutor.required = isMinor;
+      }
+      if (dob) {
+        dob.addEventListener('input', syncMinor);
+        dob.addEventListener('change', syncMinor);
+      }
+      syncMinor();
+    })();
+    ${ajaxFormScript('chs-torneo-form')}
+  `;
+
   return renderShell({
     title: 'Inscripción a Torneo ITFU',
     subtitle: usted
@@ -1469,39 +1629,280 @@ function renderTorneoFormPage(user, torneo, groups) {
     instructorName: user.display_name,
     usted,
     bodyHtml,
-    scriptJs: ajaxFormScript('chs-torneo-form')
+    scriptJs
   });
 }
 
-function renderCumplePage(user, url) {
+function normalizeSedeKey(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isGenericSedeName(s) {
+  const k = normalizeSedeKey(s);
+  return !k || k === 'dojang chul hak san' || k === 'sede principal' || k.startsWith('socio diretto');
+}
+
+function renderCumplePage(user, url, dojangs = []) {
   const usted = user.formal_address === 'usted';
   const isEs = user.currency === 'EUR';
   const name = cleanText(url.searchParams.get('name') || url.searchParams.get('nombre') || 'Practicante');
-  const sede = cleanText(url.searchParams.get('sede') || user.sedes_note || 'Dojang CHUL HAK SAN');
-  const msg = usted
-    ? 'Le deseamos un muy feliz cumpleaños en nombre de toda la escuela Taekwon-Do ITFU Chul Hak San. ¡Que disfrute un excelente día junto a sus seres queridos y nos vemos en el Dojang!'
-    : '¡Muy feliz cumpleaños de parte de todo tu Dojang Taekwon-Do ITFU Chul Hak San! Que tengas un gran día, sigamos entrenando y creciendo juntos dentro y fuera del Dojang.';
+  const rawSede = cleanText(url.searchParams.get('sede') || '');
+  const venueName = isGenericSedeName(rawSede) ? '' : rawSede;
+
+  let matchedDojang = null;
+  if (venueName && Array.isArray(dojangs) && dojangs.length) {
+    const vKey = normalizeSedeKey(venueName);
+    matchedDojang = dojangs.find((d) => normalizeSedeKey(d.nombre) === vKey) || null;
+    if (!matchedDojang) {
+      const partial = dojangs.filter((d) => {
+        const dk = normalizeSedeKey(d.nombre);
+        return dk && (dk.includes(vKey) || vKey.includes(dk));
+      });
+      if (partial.length === 1) matchedDojang = partial[0];
+    }
+  }
+
+  const venueLogoUri = matchedDojang?.logoDataUri || '';
+  const venueNeedsLightPill = Boolean(venueLogoUri && matchedDojang?.logoBg !== 'dark');
+
+  let msg = '';
+  if (venueName) {
+    msg = usted
+      ? `Le deseamos un muy feliz cumpleaños en nombre de Taekwon-Do Chul Hak San y ${venueName}. ¡Que disfrute un excelente día junto a sus seres queridos y nos vemos en el Dojang!`
+      : `¡Muy feliz cumpleaños de parte de toda la familia Taekwon-Do Chul Hak San y ${venueName}! Que tengas un gran día, sigamos entrenando y creciendo juntos dentro y fuera del Dojang.`;
+  } else {
+    msg = usted
+      ? 'Le deseamos un muy feliz cumpleaños en nombre de toda la escuela Taekwon-Do Chul Hak San. ¡Que disfrute un excelente día junto a sus seres queridos y nos vemos en el Dojang!'
+      : '¡Muy feliz cumpleaños de parte de todo el Dojang Taekwon-Do Chul Hak San! Que tengas un gran día, sigamos entrenando y creciendo juntos dentro y fuera del Dojang.';
+  }
+
+  const logosHtml = venueLogoUri
+    ? `<div class="bday-logos">
+         <div class="bday-logo-slot">
+           <img src="${CREST_URL}" alt="Taekwon-Do Chul Hak San" onerror="this.style.display='none'">
+         </div>
+         <span class="bday-logo-x" aria-hidden="true">×</span>
+         <div class="bday-logo-slot ${venueNeedsLightPill ? 'bday-logo-pill' : ''}">
+           <img src="${escHtml(venueLogoUri)}" alt="${escHtml(venueName || 'Sede')}">
+         </div>
+       </div>`
+    : `<div class="bday-logos">
+         <div class="bday-logo-slot">
+           <img src="${CREST_URL}" alt="Taekwon-Do Chul Hak San" style="max-height:84px;" onerror="this.style.display='none'">
+         </div>
+       </div>`;
 
   const bodyHtml = `
     <div class="card bday-card">
       <div class="badge badge-gold">TAEKWON-DO ITFU · CHUL HAK SAN</div>
-      <div style="font-size:2.4rem;margin-top:10px;">🥋🎉</div>
+      ${logosHtml}
+      <div class="bday-kicker">★ FELIZ CUMPLEAÑOS ★</div>
       <h2 style="margin:6px 0 0;color:#FFFFFF;">¡Feliz Cumpleaños!</h2>
       <div class="bday-name">${escHtml(name)}</div>
-      <p style="color:#E2E8F0;margin:0 0 14px;">${escHtml(msg)}</p>
-      <div class="badge" style="background:rgba(255,255,255,0.12);color:#F8FAFC;">${escHtml(sede)}</div>
+      <p style="color:#E2E8F0;margin:0 0 14px;line-height:1.5;">${escHtml(msg)}</p>
+      ${venueName ? `<div class="badge" style="background:rgba(255,255,255,0.12);color:#F8FAFC;">🥋 Dojang ${escHtml(venueName)}</div>` : ''}
+      <div class="bday-footer">${escHtml(user.display_name)} · Taekwon-Do Chul Hak San · ITFU</div>
+      <button type="button" id="bday-download-btn" class="btn bday-dl-btn">📥 Descargar imagen PNG (4:5)</button>
+      <div id="bday-dl-note" class="hint" style="margin-top:6px;display:none;"></div>
     </div>
+  `;
+
+  const canvasCfg = JSON.stringify({
+    name,
+    venueName,
+    msg,
+    instructorName: user.display_name || 'Instructor CHS',
+    crestUrl: CREST_URL,
+    venueLogoUri,
+    venueNeedsLightPill
+  }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+
+  const scriptJs = `
+    (function () {
+      var cfg = ${canvasCfg};
+      var btn = document.getElementById('bday-download-btn');
+      var note = document.getElementById('bday-dl-note');
+      if (!btn) return;
+
+      function loadImg(src, useCors) {
+        return new Promise(function (resolve) {
+          if (!src) return resolve(null);
+          var img = new Image();
+          if (useCors) img.crossOrigin = 'anonymous';
+          img.onload = function () { resolve(img); };
+          img.onerror = function () { resolve(null); };
+          img.src = src;
+        });
+      }
+
+      function roundRect(ctx, x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      }
+
+      function drawContain(ctx, img, cx, cy, maxW, maxH) {
+        if (!img || !img.width || !img.height) return;
+        var ratio = Math.min(maxW / img.width, maxH / img.height);
+        var dw = img.width * ratio;
+        var dh = img.height * ratio;
+        ctx.drawImage(img, cx - dw / 2, cy - dh / 2, dw, dh);
+      }
+
+      function wrapLines(ctx, text, maxW) {
+        var words = String(text || '').split(/\\s+/);
+        var lines = [];
+        var cur = '';
+        for (var i = 0; i < words.length; i++) {
+          var test = cur ? cur + ' ' + words[i] : words[i];
+          if (ctx.measureText(test).width > maxW && cur) {
+            lines.push(cur);
+            cur = words[i];
+          } else {
+            cur = test;
+          }
+        }
+        if (cur) lines.push(cur);
+        return lines;
+      }
+
+      btn.addEventListener('click', async function () {
+        btn.disabled = true;
+        btn.textContent = 'Generando imagen...';
+        try {
+          var imgs = await Promise.all([
+            loadImg(cfg.crestUrl, true),
+            loadImg(cfg.venueLogoUri, false)
+          ]);
+          var crestImg = imgs[0];
+          var venueImg = imgs[1];
+
+          var W = 1080, H = 1350;
+          var canvas = document.createElement('canvas');
+          canvas.width = W;
+          canvas.height = H;
+          var ctx = canvas.getContext('2d');
+
+          var bg = ctx.createLinearGradient(0, 0, W, H);
+          bg.addColorStop(0, '#080808');
+          bg.addColorStop(1, '#141418');
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, W, H);
+
+          // Marco editorial
+          ctx.strokeStyle = '#F59E0B';
+          ctx.lineWidth = 4;
+          roundRect(ctx, 36, 36, W - 72, H - 72, 28);
+          ctx.stroke();
+          ctx.fillStyle = '#ED3237';
+          ctx.fillRect(64, 36, W - 128, 8);
+
+          // Pill superior
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+          roundRect(ctx, W / 2 - 230, 88, 460, 44, 22);
+          ctx.fill();
+          ctx.fillStyle = '#FDE68A';
+          ctx.font = '800 22px system-ui, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('TAEKWON-DO ITFU · CHUL HAK SAN', W / 2, 118);
+
+          // Cabecera logos
+          var logoY = 265;
+          if (venueImg) {
+            drawContain(ctx, crestImg, W / 2 - 170, logoY, 190, 175);
+            ctx.fillStyle = '#F59E0B';
+            ctx.font = '800 42px system-ui, -apple-system, sans-serif';
+            ctx.fillText('×', W / 2, logoY + 14);
+            if (cfg.venueNeedsLightPill) {
+              ctx.fillStyle = '#FFFFFF';
+              roundRect(ctx, W / 2 + 62, logoY - 82, 224, 164, 22);
+              ctx.fill();
+              drawContain(ctx, venueImg, W / 2 + 174, logoY, 194, 138);
+            } else {
+              drawContain(ctx, venueImg, W / 2 + 174, logoY, 210, 165);
+            }
+          } else {
+            drawContain(ctx, crestImg, W / 2, logoY, 200, 190);
+          }
+
+          ctx.fillStyle = '#FDE68A';
+          ctx.font = '800 26px system-ui, -apple-system, sans-serif';
+          ctx.fillText('★ FELIZ CUMPLEAÑOS ★', W / 2, 435);
+
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = '900 58px system-ui, -apple-system, sans-serif';
+          ctx.fillText('¡Feliz Cumpleaños!', W / 2, 515);
+
+          ctx.fillStyle = '#FDE68A';
+          ctx.font = '900 72px system-ui, -apple-system, sans-serif';
+          ctx.fillText(cfg.name, W / 2, 625);
+
+          ctx.fillStyle = '#E2E8F0';
+          ctx.font = '500 32px system-ui, -apple-system, sans-serif';
+          var lines = wrapLines(ctx, cfg.msg, W - 180);
+          var ty = 720;
+          for (var i = 0; i < lines.length; i++) {
+            ctx.fillText(lines[i], W / 2, ty);
+            ty += 48;
+          }
+
+          if (cfg.venueName) {
+            var chipY = Math.max(ty + 30, 960);
+            ctx.fillStyle = 'rgba(255,255,255,0.12)';
+            var chipTxt = '🥋 Dojang ' + cfg.venueName;
+            var chipW = Math.min(W - 140, Math.max(300, ctx.measureText(chipTxt).width + 64));
+            roundRect(ctx, W / 2 - chipW / 2, chipY, chipW, 56, 28);
+            ctx.fill();
+            ctx.fillStyle = '#F8FAFC';
+            ctx.font = '700 26px system-ui, -apple-system, sans-serif';
+            ctx.fillText(chipTxt, W / 2, chipY + 37);
+          }
+
+          ctx.fillStyle = '#94A3B8';
+          ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+          ctx.fillText(cfg.instructorName + ' · TAEKWON-DO CHUL HAK SAN · ITFU', W / 2, H - 96);
+
+          var dataUrl = canvas.toDataURL('image/png');
+          var a = document.createElement('a');
+          a.href = dataUrl;
+          a.download = 'cumpleanos_' + cfg.name.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '.png';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        } catch (err) {
+          if (note) {
+            note.style.display = 'block';
+            note.textContent = 'No se pudo generar la descarga automática en este navegador.';
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '📥 Descargar imagen PNG (4:5)';
+        }
+      });
+    })();
   `;
 
   return renderShell({
     title: 'Saludo de Cumpleaños',
-    subtitle: 'Tarjeta digital oficial del Dojang Chul Hak San.',
+    subtitle: 'Tarjeta digital oficial de Taekwon-Do Chul Hak San.',
     badge: 'Cumpleaños',
-    kicker: isEs ? 'CHUL HAK SAN · ITFU' : 'CHUL HAK SAN · ITFU ARGENTINA',
+    kicker: isEs ? 'TAEKWON-DO CHUL HAK SAN · ITFU' : 'TAEKWON-DO CHUL HAK SAN · ITFU ARGENTINA',
     lang: isEs ? 'es-ES' : 'es-AR',
     instructorName: user.display_name,
     usted,
-    bodyHtml
+    darkPage: true,
+    hideHero: true,
+    bodyHtml,
+    scriptJs
   });
 }
 
@@ -3341,7 +3742,10 @@ export async function handlePublicPageGet(db, tenantId, rawPage, url) {
     const torneo = await db.prepare('SELECT * FROM tournaments WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1').bind(user.id).first();
     return htmlResponse(renderTorneoFormPage(user, torneo, groups));
   }
-  if (page === 'cumple') return htmlResponse(renderCumplePage(user, url));
+  if (page === 'cumple') {
+    const dojangs = await readDojangsWithTurnos(db, user.id);
+    return htmlResponse(renderCumplePage(user, url, dojangs));
+  }
   if (page === 'cuotas') {
     const dojangs = await readDojangsWithTurnos(db, user.id);
     const dobokPrice = user.currency === 'EUR' ? await getDobokCatalogPrice(db, user.id) : null;
@@ -3665,10 +4069,14 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
   }
 
   if (page === 'inscripcion') {
+    const refIso = todayIsoForTz(user.timezone);
     const fullName = cleanText(body?.cognomeNome);
-    const dob = cleanText(body?.dataDiNascita);
+    const rawDob = cleanText(body?.dataDiNascita);
+    const dobIso = formatDateIso(rawDob);
+    const dob = dobIso || rawDob;
     const dni = cleanText(body?.dni);
-    const esMenor = body?.esMenor === 'Sí' ? 'Sí' : 'No';
+    const minorBool = isMinorBoolean(dob, body?.esMenor, refIso);
+    const esMenor = minorBool === true ? 'Sí' : 'No';
     const tutor = cleanText(body?.tutor || '');
     const tutorTel = cleanText(body?.tutorTelefono || '');
     const retiro = cleanText(body?.retiroAutorizados || '');
@@ -3676,6 +4084,8 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
     const email = cleanText(body?.email);
     const dir = cleanText(body?.direccion);
     const emerg = cleanText(body?.contactoEmergencia);
+    const grado = normalizeBeltGup(body?.grado || '10° Gup (Blanco)', { preserveUnknown: true });
+    const fechaUltimaGraduacion = isWhiteBelt(grado) ? '' : formatDateIso(body?.fechaUltimaGraduacion);
     const rgpdOk = body?.rgpdAceptado === 'Sí' || body?.rgpdAceptado === 'on' || body?.rgpdAceptado === true;
     const autorizaImagen =
       user.currency === 'EUR'
@@ -3683,8 +4093,8 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
         : '';
     const rgpdAceptado = user.currency === 'EUR' && rgpdOk ? 'Sí' : '';
 
-    if (!fullName || !dob || !dni || !tel || !email || !dir || !emerg) {
-      return jsonResponse({ ok: false, error: 'Completá todos los campos obligatorios marcados con *.' }, 400);
+    if (!fullName || !dobIso || !dni || !tel || !email || !dir || !emerg) {
+      return jsonResponse({ ok: false, error: 'Completá todos los campos obligatorios marcados con * (verificá la fecha de nacimiento).' }, 400);
     }
     if (user.currency === 'EUR' && !rgpdOk) {
       return jsonResponse({ ok: false, error: 'Debe aceptar la política de protección de datos (RGPD) para continuar.' }, 400);
@@ -3712,8 +4122,9 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
           id, tenant_id, cognome_nome, nome_breve, sede, turno, grado, stato, modalidad_pago,
           fecha_nacimiento, dni, cellulare, tutor, salute_note, obra_social, bonificado,
           cuota_monto, cuota_estado, note_famiglia, email, direccion, es_menor,
-          tutor_telefono, retiro_autorizados, contacto_emergencia, autoriza_imagen, rgpd_aceptado, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Activo', 'Mensual', ?, ?, ?, ?, ?, ?, 'No', ?, 'Pendiente', ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+          tutor_telefono, retiro_autorizados, contacto_emergencia, autoriza_imagen, rgpd_aceptado,
+          fecha_ingreso, fecha_ultima_graduacion, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Activo', 'Mensual', ?, ?, ?, ?, ?, ?, 'No', ?, 'Pendiente', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
       )
       .bind(
         studentId,
@@ -3722,7 +4133,7 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
         nomeBreve,
         grp.sede,
         grp.groupId || grp.label,
-        cleanText(body?.grado || '10° Kup (Blanco)'),
+        grado,
         dob,
         dni,
         tel,
@@ -3738,7 +4149,9 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
         retiro,
         emerg,
         autorizaImagen,
-        rgpdAceptado
+        rgpdAceptado,
+        refIso,
+        fechaUltimaGraduacion
       )
       .run();
 
@@ -3759,6 +4172,8 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
       return jsonResponse({ ok: false, error: 'Nombre y teléfono son obligatorios.' }, 400);
     }
     const grp = parseGroupSelection(body?.grupoSel);
+    const fasciaEta = cleanText(body?.fasciaEta || 'Infantil');
+    const tutorVal = fasciaEta === 'Adulto' ? '' : cleanText(body?.tutor || '');
     const provaId = `PRV-${Date.now().toString(36).toUpperCase()}`;
     await db
       .prepare(
@@ -3772,8 +4187,8 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
         grp.label,
         tel,
         cleanText(body?.email || ''),
-        cleanText(body?.tutor || ''),
-        cleanText(body?.fasciaEta || 'Infantil'),
+        tutorVal,
+        fasciaEta,
         cleanText(body?.noteInterne || '')
       )
       .run();
@@ -3817,6 +4232,10 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
     const studentId = matched?.id || `EXT-${Date.now().toString(36).toUpperCase()}`;
     const grp = parseGroupSelection(body?.grupoSel);
 
+    const gradoActual = normalizeBeltGup(body?.gradoActual || '10° Gup (Blanco)', { preserveUnknown: true });
+    const gradoAspira = cleanText(body?.gradoAspira)
+      ? normalizeBeltGup(body.gradoAspira, { preserveUnknown: true })
+      : getNextBelt(gradoActual, 1, BELT_LADDER_ES);
     await db
       .prepare(
         `INSERT INTO exam_candidates (
@@ -3836,8 +4255,8 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
         alumno,
         grp.sede,
         grp.groupId || grp.label,
-        cleanText(body?.gradoActual || '10° Kup (Blanco)'),
-        cleanText(body?.gradoAspira || '9° Kup (Blanco p/Amarillo)'),
+        gradoActual,
+        gradoAspira,
         Number(exam.tarifa_examen || 80000),
         cleanText(`${body?.notas ? `${body.notas} · ` : ''}Tel: ${tel}`)
       )
@@ -3862,14 +4281,25 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
   }
 
   if (page === 'torneo_form') {
+    const refIso = todayIsoForTz(user.timezone);
     const alumno = cleanText(body?.alumno);
-    const edad = cleanText(body?.edad);
+    const rawDob = cleanText(body?.dataDiNascita || '');
+    const dobIso = formatDateIso(rawDob);
+    const computedAge = computeAge(dobIso || rawDob, refIso);
+    const legacyEdad = cleanText(body?.edad || '');
+    const edad = computedAge !== null ? `${computedAge} años` : legacyEdad;
     const tel = cleanText(body?.telefono);
     const tul = body?.modalidadTul === true || body?.modalidadTul === 'on' || body?.modalidadTul === 'true' ? 1 : 0;
     const lucha = body?.modalidadLucha === true || body?.modalidadLucha === 'on' || body?.modalidadLucha === 'true' ? 1 : 0;
+    const minorBool = isMinorBoolean(dobIso || rawDob, body?.esMenor, refIso);
+    const esMenor = minorBool === true ? 'Sí' : 'No';
+    const tutor = cleanText(body?.tutor || '');
 
-    if (!alumno || !edad || !tel) {
-      return jsonResponse({ ok: false, error: 'Completá nombre, edad/fecha de nacimiento y teléfono.' }, 400);
+    if (!alumno || (!dobIso && !legacyEdad) || !tel) {
+      return jsonResponse({ ok: false, error: 'Completá nombre, fecha de nacimiento y teléfono.' }, 400);
+    }
+    if (esMenor === 'Sí' && !tutor) {
+      return jsonResponse({ ok: false, error: 'Para competidores menores de 18 años es obligatorio indicar Tutor responsable.' }, 400);
     }
     if (!tul && !lucha) {
       return jsonResponse({ ok: false, error: 'Seleccioná al menos una modalidad (Tul o Lucha).' }, 400);
@@ -3886,13 +4316,14 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
         .prepare(
           'INSERT INTO tournaments (id, tenant_id, fecha, nombre, sede, estado) VALUES (?, ?, ?, "Torneo Provincial ITFU", ?, "Abierto")'
         )
-        .bind(tid, user.id, new Date().toISOString().slice(0, 10), defaultTorSede)
+        .bind(tid, user.id, refIso, defaultTorSede)
         .run();
       torneo = await db.prepare('SELECT * FROM tournaments WHERE tenant_id = ? AND id = ?').bind(user.id, tid).first();
     }
 
     const grp = parseGroupSelection(body?.grupoSel);
     const entryId = `TEN-${Date.now().toString(36).toUpperCase()}`;
+    const grado = normalizeBeltGup(body?.grado || '10° Gup (Blanco)', { preserveUnknown: true });
     await db
       .prepare(
         `INSERT INTO tournament_entries (
@@ -3906,15 +4337,15 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
         torneo.id,
         alumno,
         cleanText(body?.dni || ''),
-        cleanText(body?.edad || ''),
+        dobIso || legacyEdad,
         edad,
-        cleanText(body?.grado || '10° Kup (Blanco)'),
+        grado,
         cleanText(body?.pesoKg || ''),
         grp.sede,
         tel,
         cleanText(body?.email || ''),
-        body?.esMenor === 'Sí' ? 'Sí' : 'No',
-        cleanText(body?.tutor || ''),
+        esMenor,
+        tutor,
         tul,
         lucha,
         cleanText(body?.notas || '')

@@ -1,7 +1,8 @@
 import { resolveEffectiveCatalogTier } from './catalog.js';
 import { resolveInternacionalAccess } from './internacional.js';
 
-export const SESSION_DAYS = 30;
+export const SESSION_DAYS = 90;
+const SESSION_RENEW_THRESHOLD_MS = 45 * 24 * 60 * 60 * 1000;
 const PIN_RATE_MAX = 10;
 const PIN_RATE_WINDOW_MS = 5 * 60 * 1000;
 
@@ -428,7 +429,7 @@ export async function handleLogin(db, payload, env = null) {
   const tokenHash = await sha256Hex(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
-  await db.prepare('DELETE FROM sessions WHERE expires_at <= datetime("now")').run();
+  await db.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(new Date().toISOString()).run();
   await db
     .prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
     .bind(tokenHash, user.id, expiresAt)
@@ -465,7 +466,15 @@ export async function requireSession(db, token) {
     return { ok: false, errorCode: 'AUTH_EXPIRED', error: 'Sesión expirada. Ingresá nuevamente.' };
   }
 
-  return { ok: true, user: row, tokenHash };
+  if (new Date(row.expires_at).getTime() - Date.now() < SESSION_RENEW_THRESHOLD_MS) {
+    try {
+      const renewed = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000).toISOString();
+      await db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').bind(renewed, tokenHash).run();
+      row.expires_at = renewed;
+    } catch (_) {}
+  }
+
+  return { ok: true, user: row, tokenHash, expiresAt: row.expires_at };
 }
 
 export async function handleLogout(db, tokenHash) {

@@ -30,7 +30,7 @@ const HEADER_RULES = [
   { key: 'cognomeNome', exact: ['nombre completo', 'apellido y nombre', 'nombre y apellido', 'apellidos y nombres', 'alumno', 'alumnos', 'allievo', 'estudiante', 'cognome e nome', 'nome e cognome', 'full name', 'nombre_completo'], contains: ['apellido y nombre', 'nombre y apellido', 'nombre completo', 'cognome e nome'] },
   { key: 'apellido', exact: ['apellido', 'apellidos', 'cognome', 'last name', 'surname'], contains: ['apellido', 'cognome'] },
   { key: 'nombre', exact: ['nombre', 'nombres', 'nome', 'first name'], contains: ['nombre', 'nome'] },
-  { key: 'grado', exact: ['grado', 'cinturon', 'cinturón', 'cinto', 'faja', 'cintura', 'kup', 'dan', 'graduacion', 'graduación', 'categoria', 'belt'], contains: ['cintur', 'graduac', 'grado', 'belt', 'kup'] },
+  { key: 'grado', exact: ['grado', 'cinturon', 'cinturón', 'cinto', 'faja', 'cintura', 'gup', 'kup', 'dan', 'graduacion', 'graduación', 'categoria', 'belt'], contains: ['cintur', 'graduac', 'grado', 'belt', 'gup', 'kup'] },
   { key: 'tutorTelefono', exact: ['tel tutor', 'telefono tutor', 'celular tutor', 'whatsapp tutor'], contains: ['tel tutor', 'telefono tutor', 'celular tutor', 'whatsapp tutor'] },
   { key: 'cellulare', exact: ['telefono', 'teléfono', 'tel', 'celular', 'cel', 'whatsapp', 'wsp', 'wp', 'movil', 'móvil', 'cellulare', 'phone'], contains: ['whatsapp', 'celular', 'telefono', 'teléfono', 'movil', 'móvil', 'phone'] },
   { key: 'dni', exact: ['dni', 'documento', 'nro documento', 'doc', 'cedula', 'cédula', 'nie', 'nif', 'pasaporte', 'id', 'codice fiscale'], contains: ['dni', 'documento', 'cedula', 'cédula', 'nif', 'nie'] },
@@ -73,7 +73,7 @@ export function buildNameKeys(fullName) {
 
 export function normalizeBeltPreview(raw) {
   const cleaned = String(raw || '').trim();
-  if (!cleaned) return '10° Kup (Blanco)';
+  if (!cleaned) return '10° Gup (Blanco)';
   const s = normHeaderStr(cleaned);
 
   const romanMap = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9 };
@@ -84,41 +84,41 @@ export function normalizeBeltPreview(raw) {
     if (danNum >= 1 && danNum <= 9) return `${danNum}° Dan`;
   }
   if (/\bdan\b/.test(s) || /\bnegr[oa]\b/.test(s) || /\bnera\b/.test(s)) {
-    if (s.includes('roj') || s.includes('ross') || s.includes('punta negr') || s.includes('punta ner') || /\b1\s*[°o]?\s*(?:kup|gup)\b/.test(s)) {
-      return '1° Kup (Rojo punta negra)';
+    if (s.includes('roj') || s.includes('ross') || s.includes('punta negr') || s.includes('punta ner') || /\b1\s*[°o]?\s*(?:gup|kup)\b/.test(s)) {
+      return '1° Gup (Rojo punta negra)';
     }
     return '1° Dan';
   }
 
-  const kupTable = {
-    10: '10° Kup (Blanco)',
-    9: '9° Kup (Blanco punta amarilla)',
-    8: '8° Kup (Amarillo)',
-    7: '7° Kup (Amarillo punta verde)',
-    6: '6° Kup (Verde)',
-    5: '5° Kup (Verde punta azul)',
-    4: '4° Kup (Azul)',
-    3: '3° Kup (Azul punta roja)',
-    2: '2° Kup (Rojo)',
-    1: '1° Kup (Rojo punta negra)'
+  const gupTable = {
+    10: '10° Gup (Blanco)',
+    9: '9° Gup (Blanco punta amarilla)',
+    8: '8° Gup (Amarillo)',
+    7: '7° Gup (Amarillo punta verde)',
+    6: '6° Gup (Verde)',
+    5: '5° Gup (Verde punta azul)',
+    4: '4° Gup (Azul)',
+    3: '3° Gup (Azul punta roja)',
+    2: '2° Gup (Rojo)',
+    1: '1° Gup (Rojo punta negra)'
   };
-  const kupMatch = s.match(/\b(10|1|2|3|4|5|6|7|8|9)\s*(?:o|°)?\s*(?:kup|gup)\b/);
-  if (kupMatch) {
-    const k = Number(kupMatch[1]);
-    if (kupTable[k]) return kupTable[k];
+  const gupMatch = s.match(/\b(10|1|2|3|4|5|6|7|8|9)\s*(?:o|°)?\s*(?:gup|kup)\b/);
+  if (gupMatch) {
+    const k = Number(gupMatch[1]);
+    if (gupTable[k]) return gupTable[k];
   }
 
-  if ((s.includes('roj') || s.includes('ross')) && (s.includes('negr') || s.includes('ner'))) return kupTable[1];
-  if ((s.includes('azul') || s.includes('blu')) && (s.includes('roj') || s.includes('ross'))) return kupTable[3];
-  if (s.includes('verd') && (s.includes('azul') || s.includes('blu'))) return kupTable[5];
-  if ((s.includes('amarill') || s.includes('giall')) && s.includes('verd')) return kupTable[7];
-  if ((s.includes('blanc') || s.includes('bianc')) && (s.includes('amarill') || s.includes('giall'))) return kupTable[9];
+  if ((s.includes('roj') || s.includes('ross')) && (s.includes('negr') || s.includes('ner'))) return gupTable[1];
+  if ((s.includes('azul') || s.includes('blu')) && (s.includes('roj') || s.includes('ross'))) return gupTable[3];
+  if (s.includes('verd') && (s.includes('azul') || s.includes('blu'))) return gupTable[5];
+  if ((s.includes('amarill') || s.includes('giall')) && s.includes('verd')) return gupTable[7];
+  if ((s.includes('blanc') || s.includes('bianc')) && (s.includes('amarill') || s.includes('giall'))) return gupTable[9];
 
-  if (s.includes('roj') || s.includes('ross')) return kupTable[2];
-  if (s.includes('azul') || s.includes('blu')) return kupTable[4];
-  if (s.includes('verd')) return kupTable[6];
-  if (s.includes('amarill') || s.includes('giall')) return kupTable[8];
-  if (s.includes('blanc') || s.includes('bianc')) return kupTable[10];
+  if (s.includes('roj') || s.includes('ross')) return gupTable[2];
+  if (s.includes('azul') || s.includes('blu')) return gupTable[4];
+  if (s.includes('verd')) return gupTable[6];
+  if (s.includes('amarill') || s.includes('giall')) return gupTable[8];
+  if (s.includes('blanc') || s.includes('bianc')) return gupTable[10];
 
   return cleaned;
 }
@@ -697,7 +697,7 @@ export function autoDetectMapping(rows) {
     candidateMap[0] = 'cognomeNome';
     if (colCount >= 2) {
       const sample1 = String(firstRow[1] || '');
-      if (/kup|dan|blanc|amarill|verd|azul|roj|negr/i.test(sample1)) candidateMap[1] = 'grado';
+      if (/gup|kup|dan|blanc|amarill|verd|azul|roj|negr/i.test(sample1)) candidateMap[1] = 'grado';
       else if (/\d{6,}/.test(sample1)) candidateMap[1] = 'cellulare';
     }
   }
@@ -831,8 +831,8 @@ export function generateTemplateCsv(currency = 'ARS') {
   const cuota = currency === 'EUR' ? '50' : '35000';
   const rows = [
     ['Apellido', 'Nombre', 'Grado', 'Telefono', 'DNI', 'Fecha Nacimiento', 'Sede', 'Turno', 'Cuota', 'Tutor', 'Email'],
-    ['Pérez', 'Lucas', '8° Kup (Amarillo)', '+54 9 261 555-1234', '45123456', '15/04/2014', 'Sede Principal', 'Infantil', cuota, 'María Pérez', 'familia.perez@ejemplo.com'],
-    ['Gómez', 'Sofía', '10° Kup (Blanco)', '+54 9 261 555-9876', '38987654', '20/08/1996', 'Sede Principal', 'Adultos', cuota, '', 'sofia.gomez@ejemplo.com']
+    ['Pérez', 'Lucas', '8° Gup (Amarillo)', '+54 9 261 555-1234', '45123456', '15/04/2014', 'Sede Principal', 'Infantil', cuota, 'María Pérez', 'familia.perez@ejemplo.com'],
+    ['Gómez', 'Sofía', '10° Gup (Blanco)', '+54 9 261 555-9876', '38987654', '20/08/1996', 'Sede Principal', 'Adultos', cuota, '', 'sofia.gomez@ejemplo.com']
   ];
   const csvBody = rows
     .map((r) =>

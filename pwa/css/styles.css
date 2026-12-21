@@ -205,6 +205,39 @@ html, body {
   margin-bottom: 16px;
 }
 
+.login-server-details {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+}
+
+.login-server-details > summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+}
+
+.login-server-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.login-server-details > summary::after {
+  content: '▾';
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
+.login-server-details[open] > summary::after {
+  content: '▴';
+}
+
 .mode-btn {
   border: 0;
   background: transparent;
@@ -490,7 +523,7 @@ html, body {
 
 .grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -510,6 +543,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
 }
 
 .field label {
@@ -1108,7 +1142,70 @@ html, body {
   flex-wrap: wrap;
 }
 
-/* VOLANTEO GPS */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.topbar-ia-btn.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(237, 50, 55, 0.12);
+}
+
+.btn-ia {
+  background: rgba(237, 50, 55, 0.08);
+  color: var(--accent);
+  border: 1px solid rgba(237, 50, 55, 0.38);
+  font-weight: 700;
+}
+
+.btn-ia:hover {
+  background: rgba(237, 50, 55, 0.14);
+}
+
+.ai-prefill-banner {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(237, 50, 55, 0.08);
+  border: 1px solid rgba(237, 50, 55, 0.28);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.ai-capture-voice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.ai-batch-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (max-width: 420px) {
+  .topbar-actions {
+    gap: 4px;
+  }
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+}
 .volanteo-map-wrap {
   width: 100%;
   border-radius: var(--radius-md);
@@ -2709,4 +2806,210 @@ html, body {
   .home-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
+}
+
+/* ==========================================================================
+   Mis Alumnos: Header compacto, KPIs Opción B y Cumpleaños del mes
+   ========================================================================== */
+.info-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.info-icon-btn {
+  min-height: 44px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.info-icon-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.info-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #FFFFFF;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.info-filter-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.info-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.info-kpi-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.info-kpi-card strong {
+  font-size: 1.2rem;
+  line-height: 1.1;
+}
+
+.info-kpi-card span {
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.info-kpi-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.info-kpi-card.is-ready.active {
+  border-color: var(--green-solid);
+  background: var(--green-soft);
+}
+
+.info-kpi-card.is-warn.active {
+  border-color: var(--amber-solid);
+  background: var(--amber-soft);
+}
+
+.bday-month-box {
+  border-left: 4px solid var(--accent);
+}
+
+.bday-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.bday-row:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.bday-day-pill {
+  min-width: 40px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.bday-day-pill.is-today {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--accent);
+}
+
+.filter-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.filter-inline-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.filter-inline-bar.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.stock-summary-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.stock-summary-pill {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.stock-summary-pill.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.stock-summary-pill.is-warn {
+  border-color: var(--amber-solid);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.stock-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.stock-exam-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.stock-exam-row:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
 }

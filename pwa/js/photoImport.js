@@ -1,27 +1,8 @@
 import { callApi, isOfflineEffective } from './api.js';
+import { BELT_LADDER_ES } from './belts.js';
 import { normalizeBeltPreview, normalizeDateValue } from './spreadsheetParser.js';
 
-export const ITFU_BELT_OPTIONS = [
-  '10° Kup (Blanco)',
-  '9° Kup (Blanco punta amarilla)',
-  '8° Kup (Amarillo)',
-  '7° Kup (Amarillo punta verde)',
-  '6° Kup (Verde)',
-  '5° Kup (Verde punta azul)',
-  '4° Kup (Azul)',
-  '3° Kup (Azul punta roja)',
-  '2° Kup (Rojo)',
-  '1° Kup (Rojo punta negra)',
-  '1° Dan',
-  '2° Dan',
-  '3° Dan',
-  '4° Dan',
-  '5° Dan',
-  '6° Dan',
-  '7° Dan',
-  '8° Dan',
-  '9° Dan'
-];
+export const ITFU_BELT_OPTIONS = BELT_LADDER_ES;
 
 function loadImageElement(file) {
   return new Promise((resolve, reject) => {
@@ -34,7 +15,7 @@ function loadImageElement(file) {
       };
       img.onerror = () => {
         URL.revokeObjectURL(url);
-        reject(new Error(`No se pudo abrir la imagen ${file?.name || ''}.`));
+        reject(new Error(`No se pudo abrir la imagen ${file?.name || ''}. Probá sacar la foto directo con la cámara o elegir JPG/PNG.`));
       };
       img.src = url;
       return;
@@ -151,7 +132,7 @@ export function parseSpokenStudentsLocal(rawText, { defaultSede = '', defaultTur
       }
     }
 
-    let grado = '10° Kup (Blanco)';
+    let grado = '10° Gup (Blanco)';
     const beltRegex = /\b(?:(?:10|[1-9])\s*[°oº]?\s*(?:kup|gup|dan)|(?:cintur[oó]n|cintura|grado)\s+[a-záéíóúñ]+(?:\s+punta\s+[a-záéíóúñ]+)?|(?:blanco|amarillo|verde|azul|rojo|negro|bianca|gialla|blu|rossa|nera)(?:\s+punta\s+(?:amarill[ao]|verde|azul|roj[ao]|negr[ao]|gialla|blu|rossa|nera))?)\b/i;
     const beltMatch = work.match(beltRegex);
     if (beltMatch) {
@@ -286,7 +267,7 @@ export function aiRowsToWorkbook(rows) {
     matrix.push([
       finalAp,
       finalNom,
-      String(r?.grado || '10° Kup (Blanco)').trim(),
+      String(r?.grado || '10° Gup (Blanco)').trim(),
       String(r?.cellulare || '').trim(),
       String(r?.dni || '').trim(),
       String(r?.dataDiNascita || '').trim(),

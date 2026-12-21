@@ -73,6 +73,13 @@ function isEsLocale(locale) {
   return String(locale || '').toLowerCase().startsWith('es');
 }
 
+function cleanCoBrandingSede(rawSede) {
+  const s = String(rawSede || '').trim();
+  if (!s) return '';
+  if (/^(dojang\s+chul\s+hak\s+san|sede\s+principal|socio\s+diretto)/i.test(s)) return '';
+  return s;
+}
+
 export function firstName(fullName) {
   const clean = String(fullName || '').trim();
   if (!clean) return isEsLocale(getProfile().locale) ? 'hola' : 'ciao';
@@ -116,10 +123,16 @@ function buildEsArMessage(templateKey, opts, first, full, sede, turno, periodo, 
       : `¡Hola! Soy ${sender} de Taekwon-Do ITFU CHUL HAK SAN. Te escribo para confirmar la clase de prueba de ${full || first}${sede ? ` (${sede}${turno ? ` · ${turno}` : ''})` : ''}. ¡Te esperamos en el Dojang! 🥋`;
   }
   if (templateKey === 'cumpleanos') {
-    const cardUrl = buildPublicWebAppUrl('cumple', { name: first, sede });
-    return usted
-      ? `¡Feliz cumpleaños ${first}! 🎉 Le deseamos un excelente día de parte de todo el Dojang CHUL HAK SAN.${cardUrl ? `\n🔗 ${cardUrl}` : ''}\n¡Nos vemos en clase!`
-      : `¡Feliz cumpleaños ${first}! 🎉 ¡Muy feliz día de parte mía y de todo el Dojang CHUL HAK SAN!${cardUrl ? `\n🔗 ${cardUrl}` : ''}\n¡Te esperamos en clase!`;
+    const venue = cleanCoBrandingSede(sede);
+    const cardUrl = buildPublicWebAppUrl('cumple', { name: first, sede: venue });
+    if (usted) {
+      return venue
+        ? `¡Feliz cumpleaños ${first}! 🎉 Le deseamos un excelente día de parte de Taekwon-Do Chul Hak San y ${venue}.${cardUrl ? `\n🔗 ${cardUrl}` : ''}\n¡Nos vemos en clase!`
+        : `¡Feliz cumpleaños ${first}! 🎉 Le deseamos un excelente día de parte de todo el Dojang Taekwon-Do Chul Hak San.${cardUrl ? `\n🔗 ${cardUrl}` : ''}\n¡Nos vemos en clase!`;
+    }
+    return venue
+      ? `¡Feliz cumpleaños ${first}! 🎉 ¡Muy feliz día de parte mía, de Taekwon-Do Chul Hak San y de ${venue}!${cardUrl ? `\n🔗 ${cardUrl}` : ''}\n¡Te esperamos en clase!`
+      : `¡Feliz cumpleaños ${first}! 🎉 ¡Muy feliz día de parte mía y de todo el Dojang Taekwon-Do Chul Hak San!${cardUrl ? `\n🔗 ${cardUrl}` : ''}\n¡Te esperamos en clase!`;
   }
   if (templateKey === 'examen') {
     const cardUrl = buildPublicWebAppUrl('examen');
@@ -174,8 +187,11 @@ export function buildChsMessage(templateKey, opts = {}) {
     return `Ciao! Sono Pablo di Taekwon-Do ITFU CHUL HAK SAN. Ti scrivo per confermare l'incontro conoscitivo di ${full || first}${sede ? ` (${sede}${turno ? ` · ${turno}` : ''})` : ''}. Ti aspetto in palestra! 🥋`;
   }
   if (templateKey === 'cumpleanos') {
-    const cardUrl = buildPublicWebAppUrl('birthday', { name: first, sede });
-    return `Buon compleanno ${first}! 🎉 Tanti auguri da parte mia e di tutto il Dojang CHUL HAK SAN!${cardUrl ? `\n🔗 ${cardUrl}` : ''}\nCi vediamo a lezione, ti aspetto in palestra. Un abbraccio grande!`;
+    const venue = cleanCoBrandingSede(sede);
+    const cardUrl = buildPublicWebAppUrl('birthday', { name: first, sede: venue || sede });
+    return venue
+      ? `Buon compleanno ${first}! 🎉 Tanti auguri da parte mia, di Taekwon-Do Chul Hak San e di ${venue}!${cardUrl ? `\n🔗 ${cardUrl}` : ''}\nCi vediamo a lezione, ti aspetto in palestra. Un abbraccio grande!`
+      : `Buon compleanno ${first}! 🎉 Tanti auguri da parte mia e di tutto il Dojang Taekwon-Do Chul Hak San!${cardUrl ? `\n🔗 ${cardUrl}` : ''}\nCi vediamo a lezione, ti aspetto in palestra. Un abbraccio grande!`;
   }
   if (templateKey === 'examen') {
     const cardUrl = buildPublicWebAppUrl('esame');

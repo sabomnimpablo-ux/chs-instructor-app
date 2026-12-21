@@ -1,4 +1,5 @@
 import { callApi, isOfflineEffective } from '../api.js';
+import { callContextualAi, openQuickRedAiConnectModal } from '../contextualAi.js';
 import { isIt, tr } from '../i18n.js';
 import { withSubmitLock } from '../offlineQueue.js';
 import { ITFU_BELT_OPTIONS, compressImageFile } from '../photoImport.js';
@@ -50,6 +51,26 @@ function saveHistorySafe(list) {
   setAiChatHistory(safe);
 }
 
+function buildHistoryPayload(list, maxTurns = 6, maxChars = 400) {
+  const safe = (Array.isArray(list) ? list : [])
+    .filter((m) => {
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) return false;
+      const id = String(m.id || '');
+      if (id === 'welcome' || id.startsWith('welcome-')) return false;
+      if (m.workbookMeta || m.thumbCount) return false;
+      const txt = String(m.text || '').trim();
+      if (!txt || txt.startsWith('⚠️')) return false;
+      return true;
+    })
+    .slice(-maxTurns)
+    .map((m) => ({
+      id: m.id,
+      role: m.role,
+      text: String(m.text || '').replace(/\s+/g, ' ').trim().slice(0, maxChars)
+    }));
+  return safe;
+}
+
 function describeAction(act) {
   const cur = getCurrencySymbol();
   if (!act || !act.tool) return 'Acción desconocida';
@@ -79,11 +100,43 @@ function describeAction(act) {
     return `Registrar abono: ${act.studentName || ''} (${plan})${amt}`;
   }
   if (act.tool === 'UPSERT_STUDENT') {
+    const sid = act.studentId || act.id || '';
     const extras = [act.grado, act.sede, act.turno, act.cellulare].filter(Boolean).join(' · ');
+    if (sid) {
+      return `Editar alumno (${sid}): ${act.cognomeNome || 'datos'}${extras ? ` (${extras})` : ''}`;
+    }
     return `Alta alumno: ${act.cognomeNome || ''}${extras ? ` (${extras})` : ''}`;
   }
   if (act.tool === 'ADD_EXAM_CANDIDATE') {
     return `Anotar a examen: ${act.alumno || act.studentId || ''} (${act.gradoAspira || ''})`;
+  }
+  if (act.tool === 'ADD_TRIAL') {
+    const extras = [act.sedeScelta || act.sede, act.turnoOrario || act.turno, act.fasciaEta].filter(Boolean).join(' · ');
+    return `Clase de prueba: ${act.nomeAllievo || act.nombre || ''}${extras ? ` (${extras})` : ''}`;
+  }
+  if (act.tool === 'UPSERT_STOCK_ITEM') {
+    const parts = [];
+    if (act.deltaDisponible !== undefined && act.deltaDisponible !== '') {
+      const d = Number(act.deltaDisponible);
+      parts.push(`${d >= 0 ? '+' : ''}${d} disp.`);
+    } else if (act.disponible !== undefined && act.disponible !== '') {
+      parts.push(`disp: ${act.disponible}`);
+    }
+    if (act.deltaEnCamino !== undefined && act.deltaEnCamino !== '') {
+      const d = Number(act.deltaEnCamino);
+      parts.push(`${d >= 0 ? '+' : ''}${d} en camino`);
+    } else if (act.inArrivo !== undefined && act.inArrivo !== '') {
+      parts.push(`en camino: ${act.inArrivo}`);
+    }
+    const cat = act.categoria ? ` · ${act.categoria}` : '';
+    return `Stock: ${act.articulo || ''}${cat}${parts.length ? ` (${parts.join(', ')})` : ''}`;
+  }
+  if (act.tool === 'CREATE_MATERIAL_ORDER') {
+    const sede = act.sede ? ` (${act.sede})` : '';
+    return `Pedido material: ${act.allievo || act.alumno || ''} — ${act.resumen || ''}${sede}`;
+  }
+  if (act.tool === 'CREATE_SUPERIOR_NOTICE') {
+    return `Aviso al superior (${act.category || 'Novedad'} · ${act.priority || 'normal'}): "${act.title || ''}"`;
   }
   if (act.tool === 'SUBMIT_FEEDBACK') {
     return `Enviar al Buzón (${act.category || 'Mejora'}): "${act.title || ''}"`;
@@ -99,7 +152,9 @@ function getQuickPrompts(isRedChs) {
       { label: 'Mis aranceles', text: '¿Cuáles son los aranceles y mi participación para mi graduación?' },
       { label: '+ Gasto rápido', text: 'Registrar gasto 15000 ARS en Efectivo por material de Dojang' },
       { label: '+ Cobro cuota', text: 'Registrar cuota mensual de Gómez Mateo 35000 ARS en Efectivo' },
-      { label: '+ Cargar alumno', text: 'Agregar alumno Lucas Pérez, 8° Kup, turno infantil, tel 2615551234' },
+      { label: '+ Cargar alumno', text: 'Agregar alumno Lucas Pérez, 8° Gup, turno infantil, tel 2615551234' },
+      { label: '+ Prueba', text: 'Anotar clase de prueba para Sofía Ruiz, Infantil, sede principal, tel 2615559876' },
+      { label: '+ Stock', text: 'Sumar 2 Dobok ITFU Talle 160 al stock disponible' },
       { label: '💡 Pedir ajuste', text: 'Quiero enviar una sugerencia o pedido de ajuste para mi cuenta en la app.' }
     ];
   }
@@ -109,7 +164,9 @@ function getQuickPrompts(isRedChs) {
       { label: '¿Quién debe cuota?', text: '¿Qué alumnos tienen la cuota vencida o pendiente?' },
       { label: '+ Gasto rápido', text: 'Registrar gasto 20 EUR en Efectivo por material de Dojang' },
       { label: '+ Cobro cuota', text: 'Registrar cuota mensual 50 EUR en Efectivo' },
-      { label: '+ Cargar alumno', text: 'Agregar alumno Lucas Pérez, 8° Kup, turno infantil, tel 612345678' },
+      { label: '+ Cargar alumno', text: 'Agregar alumno Lucas Pérez, 8° Gup, turno infantil, tel 612345678' },
+      { label: '+ Prueba', text: 'Anotar clase de prueba para Sofía Ruiz, Infantil, sede principal, tel 612345679' },
+      { label: '+ Stock', text: 'Sumar 2 Dobok ITFU Talle 160 al stock disponible' },
       { label: '💡 Pedir ajuste', text: 'Quiero enviar una sugerencia o pedido de ajuste para mi cuenta (catálogo/formularios).' }
     ];
   }
@@ -128,7 +185,7 @@ function getQuickPrompts(isRedChs) {
     { label: '¿Quién debe cuota?', text: '¿Quién debe cuota o tiene abono vencido?' },
     { label: '+ Agregar tarea', text: 'Agregar tarea revisar certificados médicos' },
     { label: '+ Gasto rápido', text: 'Registrar gasto 20 € efectivo material de entrenamiento' },
-    { label: '+ Cargar alumno', text: 'Agregar alumno Lucas Pérez, 8° Kup, tel 612345678' }
+    { label: '+ Cargar alumno', text: 'Agregar alumno Lucas Pérez, 8° Gup, tel 612345678' }
   ];
 }
 
@@ -137,7 +194,7 @@ export async function renderIaView(container, ctx) {
   const usted = isUsted();
   const isAsd = isFeatureEnabled('asdCompliance');
   const isRedChs = !isAsd && (isCloudflareBackendUrl() || isFeatureEnabled('feedbackInbox'));
-  const canAttach = isRedChs || getConfig().mode === 'demo';
+  const canAttach = true;
   const curCode = profile.currency || 'ARS';
 
   let messages = getAiChatHistory();
@@ -345,7 +402,7 @@ export async function renderIaView(container, ctx) {
             return {
               apellido: parts.length > 1 ? parts[0] : '',
               nombre: parts.length > 1 ? parts.slice(1).join(' ') : (parts[0] || ''),
-              grado: a.grado || '10° Kup (Blanco)',
+              grado: a.grado || '10° Gup (Blanco)',
               cellulare: a.cellulare || '',
               dni: a.dni || '',
               dataDiNascita: a.dataDiNascita || '',
@@ -613,14 +670,50 @@ export async function renderIaView(container, ctx) {
       busyLabel = 'Analizando foto con IA...';
       render();
 
-      const res = await callApi(
-        'PWA_AI_ANALYZE_IMAGE',
-        {
-          images: compressed.map((im) => ({ mimeType: im.mimeType, data: im.data })),
-          caption
-        },
-        { timeoutMs: 45000 }
-      );
+      const runAnalyze = async () => {
+        const res = await callContextualAi({
+          context: 'auto',
+          images: compressed,
+          caption,
+          statelessMeta: {
+            sedes: profile.sedes || [],
+            accounts: profile.accounts || [],
+            currency: profile.currency || 'EUR',
+            currencySymbol: getCurrencySymbol(),
+            locale: profile.locale || 'it-IT',
+            formalAddress: profile.formalAddress || 'vos'
+          }
+        });
+        if (res?.needsRedConnect) {
+          busy = false;
+          busyLabel = '';
+          if (!destroyed) render();
+          openQuickRedAiConnectModal(ctx, async () => {
+            busy = true;
+            busyLabel = 'Analizando foto con IA...';
+            if (!destroyed) render();
+            const retryRes = await callContextualAi({
+              context: 'auto',
+              images: compressed,
+              caption,
+              statelessMeta: {
+                sedes: profile.sedes || [],
+                accounts: profile.accounts || [],
+                currency: profile.currency || 'EUR',
+                currencySymbol: getCurrencySymbol(),
+                locale: profile.locale || 'it-IT',
+                formalAddress: profile.formalAddress || 'vos'
+              }
+            });
+            return retryRes;
+          });
+          return null;
+        }
+        return res;
+      };
+
+      const res = await runAnalyze();
+      if (!res) return;
 
       const d = res?.data || {};
       const intent = d.intent || 'unknown';
@@ -639,7 +732,7 @@ export async function renderIaView(container, ctx) {
             cognomeNome: [r.apellido, r.nombre].filter(Boolean).join(' ').trim() || r.cognomeNome || '',
             sede: r.sede || fallbackSede,
             turno: r.turno || '',
-            grado: r.grado || '10° Kup (Blanco)',
+            grado: r.grado || '10° Gup (Blanco)',
             cellulare: r.cellulare || '',
             dni: r.dni || '',
             dataDiNascita: r.dataDiNascita || '',
@@ -786,27 +879,33 @@ export async function renderIaView(container, ctx) {
             ? 'Envíe una foto (lista de alumnos, ficha o ticket/comprobante de Caja) o suba su planilla Excel.'
             : 'Mandá una foto (lista de alumnos, ficha o ticket/comprobante de Caja) o subí tu planilla Excel.'}
         </div>
-        <label class="btn btn-primary btn-lg" style="position:relative;overflow:hidden;cursor:pointer;">
+        <button type="button" id="ia-att-cam-btn" class="btn btn-primary btn-lg">
           📸 Sacar foto (alumnos o ticket)
-          <input id="ia-att-cam" type="file" accept="image/*" capture="environment" style="position:absolute;inset:0;opacity:0;cursor:pointer;">
-        </label>
-        <label class="btn btn-outline btn-lg" style="position:relative;overflow:hidden;cursor:pointer;">
+        </button>
+        <button type="button" id="ia-att-gal-btn" class="btn btn-outline btn-lg">
           🖼️ Elegir foto(s) de galería (máx. 5)
-          <input id="ia-att-gal" type="file" accept="image/*" multiple style="position:absolute;inset:0;opacity:0;cursor:pointer;">
-        </label>
-        <label class="btn btn-outline btn-lg" style="position:relative;overflow:hidden;cursor:pointer;">
+        </button>
+        <button type="button" id="ia-att-xls-btn" class="btn btn-outline btn-lg">
           📄 Subir Excel / CSV de alumnos
-          <input id="ia-att-xls" type="file" accept=".xlsx,.csv,.tsv,.txt" style="position:absolute;inset:0;opacity:0;cursor:pointer;">
-        </label>
+        </button>
+        <input id="ia-att-cam" class="sr-only" type="file" accept="image/*" capture="environment">
+        <input id="ia-att-gal" class="sr-only" type="file" accept="image/*" multiple>
+        <input id="ia-att-xls" class="sr-only" type="file" accept=".xlsx,.csv,.tsv,.txt">
         <button type="button" id="ia-att-paste" class="btn btn-outline btn-sm">
           📋 Pegar filas desde Excel / Google Sheets
         </button>
       </div>
     `;
     ctx.openModal('Adjuntar al Chat IA', html, (modalEl) => {
-      modalEl.querySelector('#ia-att-cam')?.addEventListener('change', (e) => handleAttachPhotos(e.target.files));
-      modalEl.querySelector('#ia-att-gal')?.addEventListener('change', (e) => handleAttachPhotos(e.target.files));
-      modalEl.querySelector('#ia-att-xls')?.addEventListener('change', (e) => handleAttachExcel(e.target.files?.[0]));
+      const camIn = modalEl.querySelector('#ia-att-cam');
+      const galIn = modalEl.querySelector('#ia-att-gal');
+      const xlsIn = modalEl.querySelector('#ia-att-xls');
+      modalEl.querySelector('#ia-att-cam-btn')?.addEventListener('click', () => { if (camIn) { camIn.value = ''; camIn.click(); } });
+      modalEl.querySelector('#ia-att-gal-btn')?.addEventListener('click', () => { if (galIn) { galIn.value = ''; galIn.click(); } });
+      modalEl.querySelector('#ia-att-xls-btn')?.addEventListener('click', () => { if (xlsIn) { xlsIn.value = ''; xlsIn.click(); } });
+      camIn?.addEventListener('change', (e) => handleAttachPhotos(e.target.files));
+      galIn?.addEventListener('change', (e) => handleAttachPhotos(e.target.files));
+      xlsIn?.addEventListener('change', (e) => handleAttachExcel(e.target.files?.[0]));
       modalEl.querySelector('#ia-att-paste')?.addEventListener('click', async () => {
         playTap();
         ctx.closeModal();
@@ -1008,7 +1107,8 @@ export async function renderIaView(container, ctx) {
                     : tr('Conectado a 04_Gemini_IA + pendientes.md', 'Connesso a Gemini IA + Cassa')
               }</p>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end;">
+              ${isRedChs || isDemo ? `<span class="hint" style="margin:0;font-size:0.72rem;white-space:nowrap;">Memoria: últimos 6 turnos</span>` : ''}
               ${isAsd ? `<button type="button" id="ia-lang-btn" class="btn btn-outline btn-sm" title="${tr('Idioma de dictado', 'Lingua dettatura')}">${voiceLang === 'it-IT' ? 'IT' : 'ES'}</button>` : ''}
               <button type="button" id="ia-clear-btn" class="btn btn-outline btn-sm">${tr('Limpiar', 'Pulisci')}</button>
             </div>
@@ -1214,8 +1314,22 @@ export async function renderIaView(container, ctx) {
           if (targetMsg.actions.some((a) => a.tool === 'UPDATE_CAJA' || a.tool === 'RECORD_STUDENT_FEE')) {
             setModuleCache('caja', null);
           }
-          if (targetMsg.actions.some((a) => a.tool === 'SUBMIT_FEEDBACK')) {
-            await loadFeedback();
+          if (targetMsg.actions.some((a) => a.tool === 'UPSERT_STOCK_ITEM' || a.tool === 'CREATE_MATERIAL_ORDER')) {
+            setModuleCache('stock', null);
+          }
+          if (targetMsg.actions.some((a) => a.tool === 'ADD_EXAM_CANDIDATE')) {
+            setModuleCache('examen', null);
+          }
+          if (targetMsg.actions.some((a) => ['ADD_TRIAL', 'RECORD_ATTENDANCE', 'RECORD_STUDENT_FEE', 'UPSERT_STUDENT', 'ADD_EXAM_CANDIDATE'].includes(a.tool))) {
+            setModuleCache('hoy', null);
+          }
+          const reloadFeedback = targetMsg.actions.some((a) => a.tool === 'SUBMIT_FEEDBACK');
+          const reloadNotices = targetMsg.actions.some((a) => a.tool === 'CREATE_SUPERIOR_NOTICE');
+          if (reloadFeedback || reloadNotices) {
+            await Promise.all([
+              reloadFeedback ? loadFeedback() : Promise.resolve(),
+              reloadNotices ? loadSuperiorNotices() : Promise.resolve()
+            ]);
           } else {
             render();
           }
@@ -1252,7 +1366,8 @@ export async function renderIaView(container, ctx) {
         render();
 
         try {
-          const res = await callApi('PWA_AI_CHAT', { message: text });
+          const historyPayload = buildHistoryPayload(messages.slice(0, -1), 6, 400);
+          const res = await callApi('PWA_AI_CHAT', { message: text, history: historyPayload });
           const reply = res?.data?.reply || 'Listo.';
           const actions = Array.isArray(res?.data?.actions) ? res.data.actions : [];
           messages.push({

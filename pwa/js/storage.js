@@ -26,7 +26,24 @@ function readJson(key, fallback) {
 }
 
 function writeJson(key, value) {
-  getBackend().setItem(PREFIX + key, JSON.stringify(value));
+  const serialized = JSON.stringify(value);
+  const backend = getBackend();
+  try {
+    backend.setItem(PREFIX + key, serialized);
+  } catch (_) {
+    // Evict non-critical cache_* keys on QuotaExceededError (iOS Safari) without touching auth/queues
+    try {
+      const toRemove = [];
+      for (let i = 0; i < (backend.length || 0); i++) {
+        const k = backend.key?.(i);
+        if (k && k.startsWith(PREFIX + 'cache_')) toRemove.push(k);
+      }
+      for (const k of toRemove) backend.removeItem?.(k);
+      backend.setItem(PREFIX + key, serialized);
+    } catch (_) {
+      memoryStore.set(PREFIX + key, serialized);
+    }
+  }
 }
 
 function removeKey(key) {

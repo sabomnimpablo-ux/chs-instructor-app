@@ -87,8 +87,7 @@ export function applyShellTranslations(langOverride = null) {
   setText('.nav-item[data-tab="inicio"] .nav-label', 'Inicio', 'Home');
   setText('.nav-item[data-tab="asistencia"] .nav-label', 'Lista', 'Presenze');
   setText('.nav-item[data-tab="caja"] .nav-label', 'Caja', 'Cassa');
-  setText('.nav-item[data-tab="info"] .nav-label', 'Info', 'Allievi');
-  setText('.nav-item[data-tab="ia"] .nav-label', 'IA', 'IA');
+  setText('.nav-item[data-tab="info"] .nav-label', 'Alumnos', 'Allievi');
   setText('.nav-item[data-tab="mas"] .nav-label', 'Más', 'Altro');
   setAttr('.bottom-nav', 'aria-label', 'Navegación principal', 'Navigazione principale');
 
@@ -96,6 +95,8 @@ export function applyShellTranslations(langOverride = null) {
   setText('#hoy-btn', 'Hoy', 'Oggi');
   setAttr('#hoy-btn', 'title', 'Resumen ejecutivo de Hoy', 'Riepilogo operativo di Oggi');
   setAttr('#status-pill', 'title', 'Estado de red y cola offline', 'Stato rete e coda offline');
+  setAttr('#topbar-ia-btn', 'aria-label', 'Asistente IA', 'Assistente IA');
+  setAttr('#topbar-ia-btn', 'title', 'Asistente IA', 'Assistente IA');
   setAttr('#refresh-btn', 'aria-label', 'Actualizar datos', 'Aggiorna dati');
   setAttr('#refresh-btn', 'title', 'Actualizar', 'Aggiorna');
   setAttr('#settings-btn', 'aria-label', 'Ajustes', 'Impostazioni');

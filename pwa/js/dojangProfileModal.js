@@ -10,6 +10,86 @@ function esc(v) {
     .replace(/"/g, '&quot;');
 }
 
+async function processDojangLogoFile(file) {
+  if (!file) throw new Error('No se seleccionó ningún archivo.');
+  const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+  if (!allowed.includes(file.type)) {
+    throw new Error('Formato no soportado. Usá PNG, JPG o WebP.');
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error('La imagen supera los 8 MB.');
+  }
+
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise((resolve, reject) => {
+    const i = new Image();
+    i.onload = () => resolve(i);
+    i.onerror = () => reject(new Error('Imagen inválida o dañada.'));
+    i.src = dataUrl;
+  });
+
+  function renderScaled(maxDim) {
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const w = Math.max(1, Math.round((img.width || 1) * scale));
+    const h = Math.max(1, Math.round((img.height || 1) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+    return { canvas, ctx, w, h };
+  }
+
+  const { canvas, ctx, w, h } = renderScaled(320);
+  const pixels = ctx.getImageData(0, 0, w, h).data;
+  let hasAlpha = false;
+  let lumSum = 0;
+  let opaqueCount = 0;
+  for (let p = 0; p < pixels.length; p += 4) {
+    const a = pixels[p + 3];
+    if (a < 245) hasAlpha = true;
+    if (a > 40) {
+      lumSum += 0.299 * pixels[p] + 0.587 * pixels[p + 1] + 0.114 * pixels[p + 2];
+      opaqueCount++;
+    }
+  }
+  const avgLum = opaqueCount ? lumSum / opaqueCount : 200;
+  const logoBg = avgLum < 145 ? 'light' : 'dark';
+
+  const attempts = hasAlpha
+    ? [
+        () => canvas.toDataURL('image/png'),
+        () => canvas.toDataURL('image/webp', 0.86),
+        () => renderScaled(240).canvas.toDataURL('image/png'),
+        () => renderScaled(240).canvas.toDataURL('image/webp', 0.8)
+      ]
+    : [
+        () => canvas.toDataURL('image/webp', 0.86),
+        () => canvas.toDataURL('image/jpeg', 0.84),
+        () => renderScaled(240).canvas.toDataURL('image/webp', 0.8),
+        () => renderScaled(240).canvas.toDataURL('image/jpeg', 0.78)
+      ];
+
+  let outUri = '';
+  for (const fn of attempts) {
+    const candidate = fn();
+    if (candidate && candidate.length <= 95000) {
+      outUri = candidate;
+      break;
+    }
+  }
+  if (!outUri) {
+    throw new Error('El logo sigue siendo muy pesado. Probá con una imagen más simple.');
+  }
+  return { logoDataUri: outUri, logoBg };
+}
+
 const DAYS = [
   { d: 1, l: 'Lun' },
   { d: 2, l: 'Mar' },
@@ -189,6 +269,31 @@ export async function openDojangProfileModal(ctx, onSaved) {
                 <label>Notas del salón</label>
                 <input type="text" data-dp-d-notas="${di}" value="${esc(d.notas)}" placeholder="Alquiler, convenio, etc.">
               </div>
+              <div class="field" style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <small class="hint" style="font-weight:700;">Logo del salón / gimnasio (opcional · tarjetas)</small>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <input type="file" accept="image/png,image/jpeg,image/webp" hidden data-dp-logo-file="${di}">
+                    <button type="button" class="btn btn-outline btn-sm" data-dp-logo-pick="${di}">📷 ${d.logoDataUri ? 'Cambiar' : 'Subir logo'}</button>
+                    ${d.logoDataUri ? `<button type="button" class="btn btn-outline btn-sm" data-dp-logo-del="${di}">Quitar</button>` : ''}
+                  </div>
+                </div>
+                ${
+                  d.logoDataUri
+                    ? `<div style="display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap;">
+                         <div style="background:#080808;padding:8px 10px;border-radius:10px;border:1px solid #334155;display:inline-flex;align-items:center;justify-content:center;">
+                           <div style="${d.logoBg !== 'dark' ? 'background:#FFFFFF;padding:4px 8px;border-radius:8px;' : ''}display:inline-flex;">
+                             <img src="${esc(d.logoDataUri)}" alt="Logo" style="max-height:42px;max-width:96px;object-fit:contain;display:block;">
+                           </div>
+                         </div>
+                         <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.8rem;cursor:pointer;">
+                           <input type="checkbox" data-dp-logo-bg="${di}" ${d.logoBg !== 'dark' ? 'checked' : ''}>
+                           <span>Fondo claro detrás del logo</span>
+                         </label>
+                       </div>`
+                    : ''
+                }
+              </div>
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                 <small class="hint" style="font-weight:700;">Turnos</small>
                 <button type="button" class="btn btn-outline btn-sm" data-dp-add-t="${di}">+ Turno</button>
@@ -213,6 +318,50 @@ export async function openDojangProfileModal(ctx, onSaved) {
       });
       listWrap.querySelectorAll('[data-dp-d-notas]').forEach((el) => {
         el.addEventListener('input', () => { dojangs[Number(el.dataset.dpDNotas)].notas = el.value; });
+      });
+
+      listWrap.querySelectorAll('[data-dp-logo-pick]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playTap();
+          const di = Number(btn.dataset.dpLogoPick);
+          listWrap.querySelector(`[data-dp-logo-file="${di}"]`)?.click();
+        });
+      });
+
+      listWrap.querySelectorAll('[data-dp-logo-file]').forEach((input) => {
+        input.addEventListener('change', async () => {
+          const di = Number(input.dataset.dpLogoFile);
+          const file = input.files?.[0];
+          if (!file) return;
+          try {
+            const { logoDataUri, logoBg } = await processDojangLogoFile(file);
+            dojangs[di].logoDataUri = logoDataUri;
+            dojangs[di].logoBg = logoBg;
+            playSuccess();
+            renderDojangs();
+          } catch (err) {
+            playError();
+            ctx.toast(err.message || 'No se pudo procesar el logo.', 'err');
+          }
+        });
+      });
+
+      listWrap.querySelectorAll('[data-dp-logo-del]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          playTap();
+          const di = Number(btn.dataset.dpLogoDel);
+          dojangs[di].logoDataUri = '';
+          dojangs[di].logoBg = 'auto';
+          renderDojangs();
+        });
+      });
+
+      listWrap.querySelectorAll('[data-dp-logo-bg]').forEach((chk) => {
+        chk.addEventListener('change', () => {
+          const di = Number(chk.dataset.dpLogoBg);
+          dojangs[di].logoBg = chk.checked ? 'light' : 'dark';
+          renderDojangs();
+        });
       });
 
       listWrap.querySelectorAll('[data-dp-t-lbl]').forEach((el) => {
@@ -274,6 +423,8 @@ export async function openDojangProfileModal(ctx, onSaved) {
         condicionSalon: 'Alquiler fijo',
         contactoSalon: '',
         notas: '',
+        logoDataUri: '',
+        logoBg: 'auto',
         turnos: [{ id: '', label: 'Turno Único', scheduleTime: '19:00', days: [2, 4] }]
       });
       renderDojangs();

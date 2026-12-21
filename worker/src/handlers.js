@@ -3,6 +3,21 @@ import { EXPRESS_TRIAL_DAYS, PLAN_CODE_DEFAULT, SUBSCRIPTION_PRICE_CENTS } from 
 import { resolveEffectiveCatalogTier } from './catalog.js';
 import { buildCajaPlanesList, getDobokCatalogPrice, normalizePaymentPlansInput, parsePaymentPlans } from './paymentPlans.js';
 import { refreshTenantRollup, syncExamToNetworkEvents } from './rollup.js';
+import {
+  BELT_LADDER_ES,
+  buildBirthdaysMonth,
+  computeAge,
+  computeCuotaAlertLevel,
+  computeExamReadiness,
+  formatDateDisplay,
+  formatDateIso,
+  getNextBelt,
+  isMinorBoolean,
+  isWhiteBelt,
+  normalizeBeltGup,
+  parseBoolFlag,
+  parseFlexibleDate
+} from './studentRules.js';
 import { computeExamParticipation, getVisibleTariffsForUser } from './tariffs.js';
 
 function cleanText(v) {
@@ -833,15 +848,108 @@ export async function deleteCajaMovement(db, user, payload) {
   return getCajaData(db, user);
 }
 
+function buildAbsStreaksMap(attRows) {
+  const bySt = new Map();
+  for (const r of attRows || []) {
+    if (r.status !== 'SÍ' && r.status !== 'NO') continue;
+    if (!bySt.has(r.student_id)) bySt.set(r.student_id, []);
+    bySt.get(r.student_id).push(r.status);
+  }
+  const streaks = {};
+  for (const [sid, list] of bySt.entries()) {
+    let absStreak = 0;
+    for (const st of list) {
+      if (st === 'NO') absStreak++;
+      else break;
+    }
+    streaks[sid] = absStreak;
+  }
+  return streaks;
+}
+
+function serializeStudentContract(s, { refIso, absStreak = 0 }) {
+  const dobIso = formatDateIso(s.fecha_nacimiento);
+  const dobDisplay = dobIso ? formatDateDisplay(dobIso) : String(s.fecha_nacimiento || '').trim();
+  const eta = computeAge(dobIso || s.fecha_nacimiento, refIso);
+  const esMenor = isMinorBoolean(dobIso || s.fecha_nacimiento, s.es_menor, refIso);
+  const fechaIngreso = formatDateIso(s.fecha_ingreso);
+  const fechaUltimaGraduacion = formatDateIso(s.fecha_ultima_graduacion);
+  const mencionEspecial = Number(s.mencion_especial || 0) === 1;
+  const dobleGraduacion = Number(s.doble_graduacion || 0) === 1;
+  const readiness = computeExamReadiness(
+    {
+      grado: s.grado,
+      fechaIngreso,
+      fechaUltimaGraduacion,
+      mencionEspecial
+    },
+    refIso
+  );
+  const cuotaAlertLevel = computeCuotaAlertLevel(s.cuota_estado, s.proximo_cobro, refIso);
+
+  return {
+    id: s.id,
+    cognomeNome: s.cognome_nome,
+    nomeBreve: s.nome_breve,
+    sede: s.sede,
+    turno: s.turno,
+    grado: s.grado,
+    stato: s.stato,
+    modalitaPagamento: s.modalidad_pago,
+    dataDiNascita: dobDisplay,
+    dataDiNascitaIso: dobIso,
+    eta,
+    dni: s.dni,
+    cellulare: s.cellulare,
+    tutor: s.tutor,
+    saluteNoteMediche: s.salute_note,
+    obraSocial: s.obra_social,
+    bonificado: s.bonificado,
+    cuotaMonto: Number(s.cuota_monto || 0),
+    cuotaEstado: s.cuota_estado,
+    cuotaPagadoHasta: s.pagado_hasta,
+    cuotaProximoCobro: s.proximo_cobro,
+    cuotaAlertLevel,
+    noteFamiglia: s.note_famiglia,
+    email: s.email || '',
+    direccion: s.direccion || '',
+    esMenor,
+    tutorTelefono: s.tutor_telefono || '',
+    retiroAutorizados: s.retiro_autorizados || '',
+    contactoEmergencia: s.contacto_emergencia || '',
+    autorizaImagen: s.autoriza_imagen || '',
+    rgpdAceptado: s.rgpd_aceptado || '',
+    aptoMedico: s.apto_medico || 'Pendiente',
+    libretaEstado: s.libreta_estado || 'Falta traer',
+    certOk: (s.apto_medico || 'Pendiente') === 'OK',
+    fechaIngreso,
+    fechaUltimaGraduacion,
+    mencionEspecial,
+    dobleGraduacion,
+    listoExamen: readiness.listoExamen,
+    examRequiredMonths: readiness.examRequiredMonths,
+    absStreak: Number(absStreak || 0)
+  };
+}
+
 export async function getStudentsData(db, user, payload) {
   const includeInactive = payload?.includeInactive === true;
+  const refIso = todayIso(user.timezone);
   const groups = await getTenantGroups(db, user.id);
   const sedes = [...new Set(groups.map((g) => g.sede).filter(Boolean))];
   const query = includeInactive
     ? 'SELECT * FROM students WHERE tenant_id = ? ORDER BY cognome_nome ASC'
-    : 'SELECT * FROM students WHERE tenant_id = ? AND LOWER(stato) NOT IN ("baja", "inactivo", "inattivo") ORDER BY cognome_nome ASC';
+    : "SELECT * FROM students WHERE tenant_id = ? AND LOWER(stato) NOT IN ('baja', 'inactivo', 'inattivo') ORDER BY cognome_nome ASC";
 
   const rows = (await db.prepare(query).bind(user.id).all())?.results || [];
+  const attRows = (
+    await db
+      .prepare("SELECT student_id, status FROM attendance WHERE tenant_id = ? AND status IN ('SÍ', 'NO') ORDER BY date_str DESC")
+      .bind(user.id)
+      .all()
+  )?.results || [];
+  const streaks = buildAbsStreaksMap(attRows);
+
   const trials = (
     await db
       .prepare('SELECT * FROM trials WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 40')
@@ -849,44 +957,17 @@ export async function getStudentsData(db, user, payload) {
       .all()
   )?.results || [];
 
+  const allActiveForBdays = includeInactive ? rows : rows;
+  const birthdaysMonth = buildBirthdaysMonth(allActiveForBdays, refIso);
+
   return {
     ok: true,
     data: {
       sedes: sedes.length ? sedes : ['Sede Principal'],
       groups,
-      students: rows.map((s) => ({
-        id: s.id,
-        cognomeNome: s.cognome_nome,
-        nomeBreve: s.nome_breve,
-        sede: s.sede,
-        turno: s.turno,
-        grado: s.grado,
-        stato: s.stato,
-        modalitaPagamento: s.modalidad_pago,
-        dataDiNascita: s.fecha_nacimiento,
-        dni: s.dni,
-        cellulare: s.cellulare,
-        tutor: s.tutor,
-        saluteNoteMediche: s.salute_note,
-        obraSocial: s.obra_social,
-        bonificado: s.bonificado,
-        cuotaMonto: Number(s.cuota_monto || 0),
-        cuotaEstado: s.cuota_estado,
-        cuotaPagadoHasta: s.pagado_hasta,
-        cuotaProximoCobro: s.proximo_cobro,
-        noteFamiglia: s.note_famiglia,
-        email: s.email || '',
-        direccion: s.direccion || '',
-        esMenor: s.es_menor || 'No',
-        tutorTelefono: s.tutor_telefono || '',
-        retiroAutorizados: s.retiro_autorizados || '',
-        contactoEmergencia: s.contacto_emergencia || '',
-        autorizaImagen: s.autoriza_imagen || '',
-        rgpdAceptado: s.rgpd_aceptado || '',
-        aptoMedico: s.apto_medico || 'Pendiente',
-        libretaEstado: s.libreta_estado || 'Falta traer',
-        certOk: (s.apto_medico || 'Pendiente') === 'OK'
-      })),
+      beltLadder: BELT_LADDER_ES,
+      birthdaysMonth,
+      students: rows.map((s) => serializeStudentContract(s, { refIso, absStreak: streaks[s.id] || 0 })),
       pendingTrials: trials.map((t) => ({
         provaId: t.prova_id,
         nomeAllievo: t.nome_allievo,
@@ -906,6 +987,7 @@ export async function getStudentsData(db, user, payload) {
 
 export async function getStudentDetail(db, user, payload) {
   const id = cleanText(payload?.id);
+  const refIso = todayIso(user.timezone);
   const s = await db.prepare('SELECT * FROM students WHERE tenant_id = ? AND id = ?').bind(user.id, id).first();
   if (!s) return { ok: false, errorCode: 'NOT_FOUND', error: 'Alumno no encontrado.' };
 
@@ -915,6 +997,8 @@ export async function getStudentDetail(db, user, payload) {
       .bind(user.id, id)
       .all()
   )?.results || [];
+  const streaks = buildAbsStreaksMap(att.map((a) => ({ student_id: id, status: a.status })));
+  const absStreak = Number(streaks[id] || 0);
 
   const movs = (
     await db
@@ -923,41 +1007,23 @@ export async function getStudentDetail(db, user, payload) {
       .all()
   )?.results || [];
 
+  const student = serializeStudentContract(s, { refIso, absStreak });
+
   return {
     ok: true,
     data: {
-      student: {
-        id: s.id,
-        cognomeNome: s.cognome_nome,
-        nomeBreve: s.nome_breve,
-        sede: s.sede,
-        turno: s.turno,
-        grado: s.grado,
-        stato: s.stato,
-        modalitaPagamento: s.modalidad_pago,
-        dataDiNascita: s.fecha_nacimiento,
-        dni: s.dni,
-        cellulare: s.cellulare,
-        tutor: s.tutor,
-        saluteNoteMediche: s.salute_note,
-        obraSocial: s.obra_social,
-        bonificado: s.bonificado,
-        cuotaMonto: Number(s.cuota_monto || 0),
-        cuotaEstado: s.cuota_estado,
-        cuotaPagadoHasta: s.pagado_hasta,
-        cuotaProximoCobro: s.proximo_cobro,
-        noteFamiglia: s.note_famiglia,
-        email: s.email || '',
-        direccion: s.direccion || '',
-        esMenor: s.es_menor || 'No',
-        tutorTelefono: s.tutor_telefono || '',
-        retiroAutorizados: s.retiro_autorizados || '',
-        contactoEmergencia: s.contacto_emergencia || '',
-        autorizaImagen: s.autoriza_imagen || '',
-        rgpdAceptado: s.rgpd_aceptado || '',
-        aptoMedico: s.apto_medico || 'Pendiente',
-        libretaEstado: s.libreta_estado || 'Falta traer'
-      },
+      student,
+      dataDiNascitaIso: student.dataDiNascitaIso,
+      eta: student.eta,
+      esMenor: student.esMenor,
+      fechaIngreso: student.fechaIngreso,
+      fechaUltimaGraduacion: student.fechaUltimaGraduacion,
+      mencionEspecial: student.mencionEspecial,
+      dobleGraduacion: student.dobleGraduacion,
+      listoExamen: student.listoExamen,
+      examRequiredMonths: student.examRequiredMonths,
+      cuotaAlertLevel: student.cuotaAlertLevel,
+      absStreak,
       recentAttendance: att.map((a) => ({ dateStr: a.date_str, groupId: a.group_id, status: a.status, note: a.note })),
       recentMovements: movs.map((m) => ({ fecha: m.fecha, tipo: m.tipo, importe: Number(m.importe), metodo: m.metodo, detalle: m.detalle }))
     }
@@ -965,12 +1031,14 @@ export async function getStudentDetail(db, user, payload) {
 }
 
 export async function upsertStudent(db, user, payload) {
-  const fullName = cleanText(payload?.cognomeNome || payload?.nombre);
+  const src = payload?.fields && typeof payload.fields === 'object' ? { ...payload, ...payload.fields } : payload || {};
+  const fullName = cleanText(src?.cognomeNome || src?.nombre);
   if (!fullName) {
     return { ok: false, errorCode: 'VALIDATION_ERROR', error: 'El nombre del alumno es obligatorio.' };
   }
 
-  let id = cleanText(payload?.id);
+  const refIso = todayIso(user.timezone);
+  let id = cleanText(src?.id);
   const isNew = !id;
   if (isNew) {
     const countRow = await db.prepare('SELECT COUNT(*) AS cnt FROM students WHERE tenant_id = ?').bind(user.id).first();
@@ -980,43 +1048,63 @@ export async function upsertStudent(db, user, payload) {
     if (exists) id = `${user.student_id_prefix || 'AR01-'}${Date.now().toString(36).slice(-4).toUpperCase()}`;
   }
 
-  const parts = fullName.split(/\s+/).filter(Boolean);
-  const nomeBreve = cleanText(payload?.nomeBreve || (parts.length >= 2 ? parts[parts.length - 1] : parts[0]));
-  const sede = cleanText(payload?.sede || 'Sede Principal');
-  const turno = cleanText(payload?.turno || '');
-  const grado = cleanText(payload?.grado || '10° Kup (Blanco)');
-  const stato = cleanText(payload?.stato || 'Activo');
-  const modalidad = cleanText(payload?.modalitaPagamento || 'Mensual');
-  const nac = cleanText(payload?.dataDiNascita || '');
-  const dni = cleanText(payload?.dni || '');
-  const tel = cleanText(payload?.cellulare || '');
-  const tutor = cleanText(payload?.tutor || '');
-  const salud = cleanText(payload?.saluteNoteMediche || '');
-  const obra = cleanText(payload?.obraSocial || '');
-  const bonif = cleanText(payload?.bonificado || 'No');
-  const cuotaMonto = Number(payload?.cuotaMonto || user.cuota_default_ars || 35000);
-  const noteFam = cleanText(payload?.noteFamiglia || '');
-  const email = cleanText(payload?.email || '');
-  const direccion = cleanText(payload?.direccion || '');
-  const esMenor = cleanText(payload?.esMenor || 'No') === 'Sí' ? 'Sí' : 'No';
-  const tutorTelefono = cleanText(payload?.tutorTelefono || '');
-  const retiroAutorizados = cleanText(payload?.retiroAutorizados || '');
-  const contactoEmergencia = cleanText(payload?.contactoEmergencia || '');
-  const rawApto = payload?.aptoMedico;
-  const rawLibreta = payload?.libretaEstado;
   let existingRow = null;
-  if (!isNew && (rawApto === undefined || rawLibreta === undefined)) {
+  if (!isNew) {
     existingRow = await db
-      .prepare('SELECT apto_medico, libreta_estado FROM students WHERE tenant_id = ? AND id = ?')
+      .prepare('SELECT * FROM students WHERE tenant_id = ? AND id = ?')
       .bind(user.id, id)
       .first();
   }
+
+  const parts = fullName.split(/\s+/).filter(Boolean);
+  const nomeBreve = cleanText(src?.nomeBreve || existingRow?.nome_breve || (parts.length >= 2 ? parts[parts.length - 1] : parts[0]));
+  const sede = cleanText(src?.sede || existingRow?.sede || 'Sede Principal');
+  const turno = cleanText(src?.turno ?? existingRow?.turno ?? '');
+  const grado = src?.grado !== undefined
+    ? normalizeBeltGup(src.grado, { preserveUnknown: true })
+    : (existingRow?.grado || '10° Gup (Blanco)');
+  const stato = cleanText(src?.stato || existingRow?.stato || 'Activo');
+  const modalidad = cleanText(src?.modalitaPagamento || existingRow?.modalidad_pago || 'Mensual');
+  const rawDob = src?.dataDiNascita !== undefined ? cleanText(src.dataDiNascita) : (existingRow?.fecha_nacimiento || '');
+  const dobIso = formatDateIso(rawDob);
+  const nac = dobIso || rawDob;
+  const dni = cleanText(src?.dni ?? existingRow?.dni ?? '');
+  const tel = cleanText(src?.cellulare ?? existingRow?.cellulare ?? '');
+  const tutor = cleanText(src?.tutor ?? existingRow?.tutor ?? '');
+  const salud = cleanText(src?.saluteNoteMediche ?? existingRow?.salute_note ?? '');
+  const obra = cleanText(src?.obraSocial ?? existingRow?.obra_social ?? '');
+  const bonif = cleanText(src?.bonificado ?? existingRow?.bonificado ?? 'No');
+  const cuotaMonto = Number(src?.cuotaMonto ?? existingRow?.cuota_monto ?? user.cuota_default_ars ?? 35000);
+  const noteFam = cleanText(src?.noteFamiglia ?? existingRow?.note_famiglia ?? '');
+  const email = cleanText(src?.email ?? existingRow?.email ?? '');
+  const direccion = cleanText(src?.direccion ?? existingRow?.direccion ?? '');
+  const derivedMinor = isMinorBoolean(nac, src?.esMenor !== undefined ? src.esMenor : existingRow?.es_menor, refIso);
+  const esMenor = derivedMinor === true ? 'Sí' : 'No';
+  const tutorTelefono = cleanText(src?.tutorTelefono ?? existingRow?.tutor_telefono ?? '');
+  const retiroAutorizados = cleanText(src?.retiroAutorizados ?? existingRow?.retiro_autorizados ?? '');
+  const contactoEmergencia = cleanText(src?.contactoEmergencia ?? existingRow?.contacto_emergencia ?? '');
+  const rawApto = src?.aptoMedico;
+  const rawLibreta = src?.libretaEstado;
   const aptoMedico = rawApto !== undefined
     ? (rawApto === 'OK' || rawApto === true || rawApto === 'SÍ' ? 'OK' : 'Pendiente')
     : (existingRow?.apto_medico || 'Pendiente');
   const libretaEstado = rawLibreta !== undefined
     ? (cleanText(rawLibreta) || 'Falta traer')
     : (existingRow?.libreta_estado || 'Falta traer');
+  const fechaIngreso = src?.fechaIngreso !== undefined
+    ? (formatDateIso(src.fechaIngreso) || (isNew ? refIso : ''))
+    : (existingRow?.fecha_ingreso || (isNew ? refIso : ''));
+  const rawGrad = src?.fechaUltimaGraduacion !== undefined
+    ? formatDateIso(src.fechaUltimaGraduacion)
+    : (existingRow?.fecha_ultima_graduacion || '');
+  const fechaUltimaGraduacion = isWhiteBelt(grado) ? '' : rawGrad;
+  const mencionEspecial = src?.mencionEspecial !== undefined
+    ? (parseBoolFlag(src.mencionEspecial) ? 1 : 0)
+    : Number(existingRow?.mencion_especial || 0);
+  const dobleGraduacion = src?.dobleGraduacion !== undefined
+    ? (parseBoolFlag(src.dobleGraduacion) ? 1 : 0)
+    : Number(existingRow?.doble_graduacion || 0);
+  const cuotaEstado = existingRow?.cuota_estado || (bonif.toLowerCase() === 'sí' ? 'Bonificado' : 'Pendiente');
 
   await db
     .prepare(
@@ -1024,8 +1112,9 @@ export async function upsertStudent(db, user, payload) {
         id, tenant_id, cognome_nome, nome_breve, sede, turno, grado, stato, modalidad_pago,
         fecha_nacimiento, dni, cellulare, tutor, salute_note, obra_social, bonificado,
         cuota_monto, cuota_estado, note_famiglia, email, direccion, es_menor,
-        tutor_telefono, retiro_autorizados, contacto_emergencia, apto_medico, libreta_estado, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        tutor_telefono, retiro_autorizados, contacto_emergencia, apto_medico, libreta_estado,
+        fecha_ingreso, fecha_ultima_graduacion, mencion_especial, doble_graduacion, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(tenant_id, id) DO UPDATE SET
         cognome_nome = excluded.cognome_nome,
         nome_breve = excluded.nome_breve,
@@ -1051,6 +1140,10 @@ export async function upsertStudent(db, user, payload) {
         contacto_emergencia = excluded.contacto_emergencia,
         apto_medico = excluded.apto_medico,
         libreta_estado = excluded.libreta_estado,
+        fecha_ingreso = excluded.fecha_ingreso,
+        fecha_ultima_graduacion = excluded.fecha_ultima_graduacion,
+        mencion_especial = excluded.mencion_especial,
+        doble_graduacion = excluded.doble_graduacion,
         updated_at = datetime('now')`
     )
     .bind(
@@ -1071,7 +1164,7 @@ export async function upsertStudent(db, user, payload) {
       obra,
       bonif,
       cuotaMonto,
-      bonif.toLowerCase() === 'sí' ? 'Bonificado' : 'Pendiente',
+      cuotaEstado,
       noteFam,
       email,
       direccion,
@@ -1080,7 +1173,11 @@ export async function upsertStudent(db, user, payload) {
       retiroAutorizados,
       contactoEmergencia,
       aptoMedico,
-      libretaEstado
+      libretaEstado,
+      fechaIngreso,
+      fechaUltimaGraduacion,
+      mencionEspecial,
+      dobleGraduacion
     )
     .run();
 
@@ -1108,55 +1205,7 @@ function buildNameKeys(fullName) {
 }
 
 function normalizeBeltLabel(raw) {
-  const cleaned = cleanText(raw);
-  if (!cleaned) return '10° Kup (Blanco)';
-  const s = normImportKey(cleaned);
-
-  const romanMap = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9 };
-  const danNumMatch = s.match(/\b(\d|i{1,3}|iv|vi{0,3}|ix)\s*(?:o|°|er|do|to|mo)?\s*dan\b/);
-  if (danNumMatch) {
-    const rawNum = danNumMatch[1];
-    const danNum = romanMap[rawNum] || Number(rawNum);
-    if (danNum >= 1 && danNum <= 9) return `${danNum}° Dan`;
-  }
-  if (/\bdan\b/.test(s) || /\bnegr[oa]\b/.test(s) || /\bnera\b/.test(s)) {
-    if (s.includes('roj') || s.includes('ross') || s.includes('punta negr') || s.includes('punta ner') || /\b1\s*[°o]?\s*(?:kup|gup)\b/.test(s)) {
-      return '1° Kup (Rojo punta negra)';
-    }
-    return '1° Dan';
-  }
-
-  const kupMatch = s.match(/\b(10|1|2|3|4|5|6|7|8|9)\s*(?:o|°)?\s*(?:kup|gup)\b/);
-  const kupTable = {
-    10: '10° Kup (Blanco)',
-    9: '9° Kup (Blanco punta amarilla)',
-    8: '8° Kup (Amarillo)',
-    7: '7° Kup (Amarillo punta verde)',
-    6: '6° Kup (Verde)',
-    5: '5° Kup (Verde punta azul)',
-    4: '4° Kup (Azul)',
-    3: '3° Kup (Azul punta roja)',
-    2: '2° Kup (Rojo)',
-    1: '1° Kup (Rojo punta negra)'
-  };
-  if (kupMatch) {
-    const k = Number(kupMatch[1]);
-    if (kupTable[k]) return kupTable[k];
-  }
-
-  if ((s.includes('roj') || s.includes('ross')) && (s.includes('negr') || s.includes('ner'))) return kupTable[1];
-  if ((s.includes('azul') || s.includes('blu')) && (s.includes('roj') || s.includes('ross'))) return kupTable[3];
-  if (s.includes('verd') && (s.includes('azul') || s.includes('blu'))) return kupTable[5];
-  if ((s.includes('amarill') || s.includes('giall')) && s.includes('verd')) return kupTable[7];
-  if ((s.includes('blanc') || s.includes('bianc')) && (s.includes('amarill') || s.includes('giall'))) return kupTable[9];
-
-  if (s.includes('roj') || s.includes('ross')) return kupTable[2];
-  if (s.includes('azul') || s.includes('blu')) return kupTable[4];
-  if (s.includes('verd')) return kupTable[6];
-  if (s.includes('amarill') || s.includes('giall')) return kupTable[8];
-  if (s.includes('blanc') || s.includes('bianc')) return kupTable[10];
-
-  return cleaned;
+  return normalizeBeltGup(raw, { preserveUnknown: true });
 }
 
 function parseImportMoney(raw, fallback) {
@@ -1232,21 +1281,7 @@ function normalizeImportStato(raw) {
 }
 
 function normalizeImportEsMenor(raw, dobStr) {
-  const s = normImportKey(raw);
-  if (s === 'si' || s === 'yes' || s === 'true' || s === '1' || s === 'menor') return 'Sí';
-  if (s === 'no' || s === 'false' || s === '0' || s === 'mayor') return 'No';
-  const m = String(dobStr || '').match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
-  if (m) {
-    const birth = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
-    if (!Number.isNaN(birth.getTime())) {
-      const now = new Date();
-      let age = now.getFullYear() - birth.getFullYear();
-      const monthDiff = now.getMonth() - birth.getMonth();
-      if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < birth.getDate())) age--;
-      if (age >= 0 && age < 18) return 'Sí';
-    }
-  }
-  return 'No';
+  return isMinorBoolean(dobStr, raw, todayIso()) === true ? 'Sí' : 'No';
 }
 
 export async function importStudentsBatch(db, user, payload) {
@@ -1294,8 +1329,9 @@ export async function importStudentsBatch(db, user, payload) {
       id, tenant_id, cognome_nome, nome_breve, sede, turno, grado, stato, modalidad_pago,
       fecha_nacimiento, dni, cellulare, tutor, salute_note, obra_social, bonificado,
       cuota_monto, cuota_estado, note_famiglia, email, direccion, es_menor,
-      tutor_telefono, retiro_autorizados, contacto_emergencia, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+      tutor_telefono, retiro_autorizados, contacto_emergencia, fecha_ingreso,
+      mencion_especial, doble_graduacion, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
   );
 
   const statements = [];
@@ -1357,6 +1393,10 @@ export async function importStudentsBatch(db, user, payload) {
     const retiroAutorizados = cleanText(item.retiroAutorizados || '');
     const contactoEmergencia = cleanText(item.contactoEmergencia || '');
 
+    const refIso = todayIso(user.timezone);
+    const fechaIngreso = formatDateIso(item.fechaIngreso) || refIso;
+    const mencionEspecial = parseBoolFlag(item.mencionEspecial) ? 1 : 0;
+    const dobleGraduacion = parseBoolFlag(item.dobleGraduacion) ? 1 : 0;
     statements.push(
       stmt.bind(
         nextId,
@@ -1383,7 +1423,10 @@ export async function importStudentsBatch(db, user, payload) {
         esMenor,
         tutorTelefono,
         retiroAutorizados,
-        contactoEmergencia
+        contactoEmergencia,
+        fechaIngreso,
+        mencionEspecial,
+        dobleGraduacion
       )
     );
     imported.push({ id: nextId, cognomeNome: combinedName, sede, turno, grado });
@@ -1443,6 +1486,15 @@ export async function mergeStudents(db, user, payload) {
     keepNote && srcNote && !keepNote.toLowerCase().includes(srcNote.toLowerCase())
       ? `${keepNote} · ${srcNote}`
       : keepNote || srcNote;
+  const srcFields = payload?.fields && typeof payload.fields === 'object' ? payload.fields : payload;
+  const finalMencionEspecial =
+    srcFields?.mencionEspecial !== undefined
+      ? (parseBoolFlag(srcFields.mencionEspecial) ? 1 : 0)
+      : (Number(keep.mencion_especial || 0) === 1 || Number(source.mencion_especial || 0) === 1 ? 1 : 0);
+  const finalDobleGraduacion =
+    srcFields?.dobleGraduacion !== undefined
+      ? (parseBoolFlag(srcFields.dobleGraduacion) ? 1 : 0)
+      : (Number(keep.doble_graduacion || 0) === 1 || Number(source.doble_graduacion || 0) === 1 ? 1 : 0);
 
   await db
     .prepare(
@@ -1450,7 +1502,8 @@ export async function mergeStudents(db, user, payload) {
         cognome_nome = ?, nome_breve = ?, fecha_nacimiento = ?, dni = ?, cellulare = ?,
         email = ?, direccion = ?, es_menor = ?, tutor = ?, tutor_telefono = ?,
         retiro_autorizados = ?, contacto_emergencia = ?, obra_social = ?, salute_note = ?,
-        autoriza_imagen = ?, rgpd_aceptado = ?, note_famiglia = ?, updated_at = datetime('now')
+        autoriza_imagen = ?, rgpd_aceptado = ?, note_famiglia = ?,
+        mencion_especial = ?, doble_graduacion = ?, updated_at = datetime('now')
        WHERE tenant_id = ? AND id = ?`
     )
     .bind(
@@ -1471,6 +1524,8 @@ export async function mergeStudents(db, user, payload) {
       pick(source.autoriza_imagen, keep.autoriza_imagen),
       pick(source.rgpd_aceptado, keep.rgpd_aceptado),
       finalNote,
+      finalMencionEspecial,
+      finalDobleGraduacion,
       user.id,
       keepId
     )
@@ -1587,7 +1642,7 @@ export async function getExamenData(db, user) {
 
   const studentRows = (
     await db
-      .prepare('SELECT id, dni, obra_social, cuota_estado, apto_medico, libreta_estado FROM students WHERE tenant_id = ?')
+      .prepare('SELECT id, dni, obra_social, cuota_estado, apto_medico, libreta_estado, mencion_especial, doble_graduacion, fecha_ultima_graduacion FROM students WHERE tenant_id = ?')
       .bind(user.id)
       .all()
   )?.results || [];
@@ -1612,6 +1667,7 @@ export async function getExamenData(db, user) {
   return {
     ok: true,
     data: {
+      beltLadder: BELT_LADDER_ES,
       evento: {
         id: exam.id,
         fecha: exam.fecha,
@@ -1643,10 +1699,16 @@ export async function getExamenData(db, user) {
           grupo: c.grupo,
           gradoActual: c.grado_actual,
           gradoAspira: c.grado_aspira,
+          gradoAspiraDoble: getNextBelt(c.grado_actual, 2, BELT_LADDER_ES),
           planilla: c.planilla,
           pagado: c.pagado,
           total: Number(c.total || 0),
           aprobado: c.aprobado,
+          mencionEspecial: Number(c.mencion_especial || 0) === 1,
+          dobleGraduacion: Number(c.doble_graduacion || 0) === 1,
+          studentMencionEspecial: Number(st?.mencion_especial || 0) === 1,
+          studentDobleGraduacion: Number(st?.doble_graduacion || 0) === 1,
+          fechaUltimaGraduacion: formatDateIso(st?.fecha_ultima_graduacion || ''),
           notas: c.notas,
           clases: Number(attMap.get(c.student_id) || 0),
           cuotaEstado: st?.cuota_estado || '',
@@ -1682,14 +1744,25 @@ export async function examAddCandidate(db, user, payload) {
 
   const idAlumno = st?.id || stId || `EXT-${Date.now().toString(36).slice(-4).toUpperCase()}`;
   const total = Number(payload?.total || exam.tarifaExamen || 80000);
+  const gradoActual = normalizeBeltGup(payload?.gradoActual || st?.grado || '10° Gup (Blanco)', { preserveUnknown: true });
+  const dobleGraduacion = parseBoolFlag(payload?.dobleGraduacion) ? 1 : 0;
+  const mencionEspecial = parseBoolFlag(payload?.mencionEspecial) ? 1 : 0;
+  const gradoAspira = cleanText(payload?.gradoAspira)
+    ? normalizeBeltGup(payload.gradoAspira, { preserveUnknown: true })
+    : getNextBelt(gradoActual, dobleGraduacion ? 2 : 1, BELT_LADDER_ES);
+
   await db
     .prepare(
       `INSERT INTO exam_candidates (
-        tenant_id, exam_id, student_id, alumno, sede, grupo, grado_actual, grado_aspira, planilla, pagado, total, aprobado, notas
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pendiente', ?)
+        tenant_id, exam_id, student_id, alumno, sede, grupo, grado_actual, grado_aspira,
+        planilla, pagado, total, aprobado, mencion_especial, doble_graduacion, notas
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pendiente', ?, ?, ?)
       ON CONFLICT(tenant_id, exam_id, student_id) DO UPDATE SET
         grupo = excluded.grupo,
+        grado_actual = excluded.grado_actual,
         grado_aspira = excluded.grado_aspira,
+        mencion_especial = excluded.mencion_especial,
+        doble_graduacion = excluded.doble_graduacion,
         total = excluded.total`
     )
     .bind(
@@ -1699,11 +1772,13 @@ export async function examAddCandidate(db, user, payload) {
       alumno,
       cleanText(payload?.sede || st?.sede || exam.sede),
       cleanText(payload?.grupo || ''),
-      cleanText(payload?.gradoActual || st?.grado || '10° Kup'),
-      cleanText(payload?.gradoAspira || '9° Kup'),
+      gradoActual,
+      gradoAspira,
       payload?.planilla === 'SÍ' ? 'SÍ' : 'NO',
       payload?.pagado === 'SÍ' ? 'SÍ' : 'NO',
       total,
+      mencionEspecial,
+      dobleGraduacion,
       cleanText(payload?.notas || '')
     )
     .run();
@@ -1728,13 +1803,30 @@ export async function examUpdateCandidate(db, user, payload) {
   const pagado = f.pagado !== undefined ? (f.pagado === true || f.pagado === 'SÍ' ? 'SÍ' : 'NO') : existing.pagado;
   const aprobado = f.aprobado !== undefined ? cleanText(f.aprobado) : existing.aprobado;
   const grupo = f.grupo !== undefined ? cleanText(f.grupo) : existing.grupo;
-  const gradoAspira = f.gradoAspira !== undefined ? cleanText(f.gradoAspira) : existing.grado_aspira;
+  const prevDoble = Number(existing.doble_graduacion || 0) === 1;
+  let mencionEspecial = f.mencionEspecial !== undefined ? (parseBoolFlag(f.mencionEspecial) ? 1 : 0) : Number(existing.mencion_especial || 0);
+  let dobleGraduacion = f.dobleGraduacion !== undefined ? (parseBoolFlag(f.dobleGraduacion) ? 1 : 0) : Number(existing.doble_graduacion || 0);
+  let gradoAspira = f.gradoAspira !== undefined && cleanText(f.gradoAspira)
+    ? normalizeBeltGup(f.gradoAspira, { preserveUnknown: true })
+    : existing.grado_aspira;
+
+  if (aprobado === 'NO') {
+    mencionEspecial = 0;
+    dobleGraduacion = 0;
+    if (f.gradoAspira === undefined || !cleanText(f.gradoAspira)) {
+      gradoAspira = getNextBelt(existing.grado_actual, 1, BELT_LADDER_ES);
+    }
+  } else if (dobleGraduacion === 1 && !prevDoble && (f.gradoAspira === undefined || !cleanText(f.gradoAspira))) {
+    gradoAspira = getNextBelt(existing.grado_actual, 2, BELT_LADDER_ES);
+  } else if (dobleGraduacion === 0 && prevDoble && (f.gradoAspira === undefined || !cleanText(f.gradoAspira))) {
+    gradoAspira = getNextBelt(existing.grado_actual, 1, BELT_LADDER_ES);
+  }
 
   await db
     .prepare(
-      'UPDATE exam_candidates SET planilla = ?, pagado = ?, aprobado = ?, grupo = ?, grado_aspira = ? WHERE tenant_id = ? AND exam_id = ? AND student_id = ?'
+      'UPDATE exam_candidates SET planilla = ?, pagado = ?, aprobado = ?, grupo = ?, grado_aspira = ?, mencion_especial = ?, doble_graduacion = ? WHERE tenant_id = ? AND exam_id = ? AND student_id = ?'
     )
-    .bind(planilla, pagado, aprobado, grupo, gradoAspira, user.id, exam.id, idAlumno)
+    .bind(planilla, pagado, aprobado, grupo, gradoAspira, mencionEspecial, dobleGraduacion, user.id, exam.id, idAlumno)
     .run();
 
   if (f.aptoMedico !== undefined) {
@@ -1812,11 +1904,14 @@ export async function examCloseAndPromote(db, user, payload) {
 
   let promotedCount = 0;
   const promotedList = [];
+  const examDateIso = formatDateIso(exam.fecha) || todayIso(user.timezone);
   for (const c of cur.data.candidatos) {
     if (c.aprobado === 'SÍ') {
+      const nextMencion = c.mencionEspecial === true ? 1 : 0;
+      const nextDoble = c.dobleGraduacion === true ? 1 : 0;
       await db
-        .prepare('UPDATE students SET grado = ?, updated_at = datetime("now") WHERE tenant_id = ? AND id = ?')
-        .bind(c.gradoAspira, user.id, c.idAlumno)
+        .prepare("UPDATE students SET grado = ?, fecha_ultima_graduacion = ?, mencion_especial = ?, doble_graduacion = ?, updated_at = datetime('now') WHERE tenant_id = ? AND id = ?")
+        .bind(c.gradoAspira, examDateIso, nextMencion, nextDoble, user.id, c.idAlumno)
         .run();
       promotedCount++;
       promotedList.push(`${c.alumno} → ${c.gradoAspira}`);
@@ -1869,7 +1964,8 @@ export async function getStockData(db, user, payload) {
         inArrivo: Number(i.en_camino || 0),
         asignado: i.asignado_notas,
         asignadoNota: i.asignado_notas,
-        precio: Number(i.precio_indicativo || 0)
+        precio: Number(i.precio_indicativo || 0),
+        archived: Number(i.archived || 0) === 1
       })),
       pedidos: pedidos.map((p) => {
         let parsedItems = [];
@@ -1905,6 +2001,11 @@ export async function getStockData(db, user, payload) {
 }
 
 export async function stockUpdate(db, user, payload) {
+  const parsePrice = (raw, fallback = 0) => {
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const n = Number(String(raw).replace(',', '.'));
+    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : fallback;
+  };
   if (payload?.mode === 'CREATE') {
     await db
       .prepare('INSERT INTO stock_items (tenant_id, articulo, categoria, disponible, en_camino, asignado_notas, precio_indicativo) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -1915,7 +2016,7 @@ export async function stockUpdate(db, user, payload) {
         Math.max(0, Math.round(Number(payload.disponible || 0))),
         Math.max(0, Math.round(Number(payload.inArrivo || 0))),
         cleanText(payload.asignadoNota ?? payload.asignado ?? ''),
-        Math.max(0, Math.round(Number(payload.precio || 0)))
+        parsePrice(payload.precio, 0)
       )
       .run();
   } else {
@@ -1927,6 +2028,8 @@ export async function stockUpdate(db, user, payload) {
     if (!existing) {
       return { ok: false, errorCode: 'NOT_FOUND', error: 'Artículo no encontrado.' };
     }
+    const nextArticulo = payload?.articulo !== undefined ? (cleanText(payload.articulo) || existing.articulo) : existing.articulo;
+    const nextCategoria = payload?.categoria !== undefined ? (cleanText(payload.categoria) || existing.categoria) : existing.categoria;
     const nextDisp = payload?.disponible !== undefined
       ? Math.max(0, Math.round(Number(payload.disponible)))
       : Number(existing.disponible || 0);
@@ -1936,13 +2039,19 @@ export async function stockUpdate(db, user, payload) {
     const nextNota = payload?.asignadoNota !== undefined || payload?.asignado !== undefined
       ? cleanText(payload.asignadoNota ?? payload.asignado ?? '')
       : existing.asignado_notas;
+    const nextPrecio = payload?.precio !== undefined
+      ? parsePrice(payload.precio, Number(existing.precio_indicativo || 0))
+      : Number(existing.precio_indicativo || 0);
+    const nextArchived = payload?.archived !== undefined
+      ? (parseBoolFlag(payload.archived) ? 1 : 0)
+      : Number(existing.archived || 0);
 
     await db
-      .prepare('UPDATE stock_items SET disponible = ?, en_camino = ?, asignado_notas = ? WHERE tenant_id = ? AND id = ?')
-      .bind(nextDisp, nextArrivo, nextNota, user.id, rowId)
+      .prepare('UPDATE stock_items SET articulo = ?, categoria = ?, disponible = ?, en_camino = ?, asignado_notas = ?, precio_indicativo = ?, archived = ? WHERE tenant_id = ? AND id = ?')
+      .bind(nextArticulo, nextCategoria, nextDisp, nextArrivo, nextNota, nextPrecio, nextArchived, user.id, rowId)
       .run();
   }
-  return getStockData(db, user, {});
+  return getStockData(db, user, { includeArchived: payload?.includeArchived === true });
 }
 
 export async function materialUpdateStatus(db, user, payload) {
@@ -1966,9 +2075,19 @@ export async function materialUpdateStatus(db, user, payload) {
       )
       .run();
   } else {
+    const pedidoId = cleanText(payload.pedidoId);
+    const existing = await db
+      .prepare('SELECT * FROM material_orders WHERE tenant_id = ? AND pedido_id = ?')
+      .bind(user.id, pedidoId)
+      .first();
+    if (!existing) {
+      return { ok: false, errorCode: 'NOT_FOUND', error: 'Pedido no encontrado.' };
+    }
+    const nextStato = payload?.stato !== undefined ? (cleanText(payload.stato) || existing.stato) : existing.stato;
+    const nextNota = payload?.noteInterne !== undefined ? cleanText(payload.noteInterne) : (existing.note_interne || '');
     await db
       .prepare('UPDATE material_orders SET stato = ?, note_interne = ? WHERE tenant_id = ? AND pedido_id = ?')
-      .bind(cleanText(payload.stato || 'Solicitado'), cleanText(payload.noteInterne || ''), user.id, cleanText(payload.pedidoId))
+      .bind(nextStato, nextNota, user.id, pedidoId)
       .run();
   }
   return getStockData(db, user, {});
@@ -2076,18 +2195,17 @@ export async function getHoyData(db, user) {
   const trialsRow = await db.prepare('SELECT COUNT(*) AS cnt FROM trials WHERE tenant_id = ? AND LOWER(stato) IN ("reservada", "prenotata")').bind(user.id).first();
 
   const today = todayIso(user.timezone);
-  const [, mm, dd] = today.split('-');
-  const todayDdMm = `${dd}/${mm}`;
   const students = (
     await db
-      .prepare('SELECT id, cognome_nome, sede, fecha_nacimiento, cellulare FROM students WHERE tenant_id = ? AND LOWER(stato) NOT IN ("baja", "inactivo")')
+      .prepare("SELECT id, cognome_nome, sede, stato, fecha_nacimiento, cellulare FROM students WHERE tenant_id = ? AND LOWER(stato) NOT IN ('baja', 'inactivo', 'inattivo')")
       .bind(user.id)
       .all()
   )?.results || [];
 
-  const birthdaysToday = students
-    .filter((s) => String(s.fecha_nacimiento || '').startsWith(todayDdMm))
-    .map((s) => ({ id: s.id, nome: s.cognome_nome, sede: s.sede, cellulare: s.cellulare }));
+  const birthdaysMonth = buildBirthdaysMonth(students, today);
+  const birthdaysToday = birthdaysMonth
+    .filter((b) => b.isToday)
+    .map((b) => ({ id: b.id, nome: b.nome, sede: b.sede, eta: b.eta, cellulare: b.cellulare }));
 
   return {
     ok: true,
@@ -2095,6 +2213,7 @@ export async function getHoyData(db, user) {
       serverDate: today,
       suggestedGroup: grp ? { id: grp.id, label: grp.label, sede: grp.sede } : null,
       birthdaysToday,
+      birthdaysMonth,
       calendarToday: [],
       cajaResumen: {
         totalDisponible: caja.totalDisponible,
@@ -2688,8 +2807,32 @@ function buildTurnoLabel(dojangNombre, rawLabel, scheduleTime) {
   return base;
 }
 
+function sanitizeDojangLogoUri(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.length > 120000 || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) {
+    throw new Error('El logo del salón debe ser PNG, JPG o WebP liviano (máx. 80 KB).');
+  }
+  return s;
+}
+
+function sanitizeDojangLogoBg(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  return v === 'light' || v === 'dark' ? v : 'auto';
+}
+
 export async function syncInstructorDojangsAndGroups(db, userId, dojangsInput) {
   const list = Array.isArray(dojangsInput) ? dojangsInput : [];
+  const existingRows = (
+    await db
+      .prepare('SELECT id, logo_data_uri, logo_bg FROM dojangs WHERE tenant_id = ?')
+      .bind(userId)
+      .all()
+  )?.results || [];
+  const existingLogos = new Map(
+    existingRows.map((r) => [r.id, { logoDataUri: r.logo_data_uri || '', logoBg: r.logo_bg || 'auto' }])
+  );
+
   const normalized = [];
   for (const d of list) {
     const nombre = cleanText(d?.nombre);
@@ -2706,14 +2849,24 @@ export async function syncInstructorDojangsAndGroups(db, userId, dojangsInput) {
     if (!turnos.length) {
       turnos.push({ id: '', label: 'Turno Único', scheduleTime: '19:00', days: [1, 3] });
     }
+    const dojId = cleanText(d?.id || '');
+    const prevLogo = dojId ? existingLogos.get(dojId) : null;
+    const logoDataUri = d?.logoDataUri === undefined
+      ? (prevLogo?.logoDataUri || '')
+      : sanitizeDojangLogoUri(d.logoDataUri);
+    const logoBg = d?.logoBg === undefined
+      ? (prevLogo?.logoBg || 'auto')
+      : sanitizeDojangLogoBg(d.logoBg);
     normalized.push({
-      id: cleanText(d?.id || ''),
+      id: dojId,
       nombre,
       direccion: cleanText(d?.direccion || ''),
       localidad: cleanText(d?.localidad || ''),
       condicionSalon: cleanText(d?.condicionSalon || ''),
       contactoSalon: cleanText(d?.contactoSalon || ''),
       notas: cleanText(d?.notas || ''),
+      logoDataUri,
+      logoBg,
       turnos
     });
   }
@@ -2734,8 +2887,8 @@ export async function syncInstructorDojangsAndGroups(db, userId, dojangsInput) {
     sedes.push(d.nombre);
     await db
       .prepare(
-        `INSERT INTO dojangs (id, tenant_id, nombre, direccion, localidad, condicion_salon, contacto_salon, notas, active, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
+        `INSERT INTO dojangs (id, tenant_id, nombre, direccion, localidad, condicion_salon, contacto_salon, notas, logo_data_uri, logo_bg, active, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
          ON CONFLICT(tenant_id, id) DO UPDATE SET
            nombre = excluded.nombre,
            direccion = excluded.direccion,
@@ -2743,10 +2896,12 @@ export async function syncInstructorDojangsAndGroups(db, userId, dojangsInput) {
            condicion_salon = excluded.condicion_salon,
            contacto_salon = excluded.contacto_salon,
            notas = excluded.notas,
+           logo_data_uri = excluded.logo_data_uri,
+           logo_bg = excluded.logo_bg,
            active = 1,
            updated_at = datetime('now')`
       )
-      .bind(dojangId, userId, d.nombre, d.direccion, d.localidad, d.condicionSalon, d.contactoSalon, d.notas)
+      .bind(dojangId, userId, d.nombre, d.direccion, d.localidad, d.condicionSalon, d.contactoSalon, d.notas, d.logoDataUri, d.logoBg)
       .run();
 
     for (let j = 0; j < d.turnos.length; j++) {
@@ -2808,6 +2963,8 @@ export async function readDojangsWithTurnos(db, tenantId) {
       condicionSalon: d.condicion_salon || '',
       contactoSalon: d.contacto_salon || '',
       notas: d.notas || '',
+      logoDataUri: d.logo_data_uri || '',
+      logoBg: d.logo_bg || 'auto',
       turnos: []
     };
     list.push(item);
@@ -2849,7 +3006,7 @@ export async function readDojangsWithTurnos(db, tenantId) {
 export async function getProfileFresh(db, user, env = null) {
   const fresh = (await db.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first()) || user;
   const profile = await buildUserProfile(db, fresh, env);
-  return { ok: true, data: { profile } };
+  return { ok: true, data: { profile, ...(user?.expires_at ? { expiresAt: user.expires_at } : {}) } };
 }
 
 export async function getMyDojangConfig(db, user) {

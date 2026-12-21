@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#080808">
   <meta name="referrer" content="no-referrer">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CHS Dojang">
@@ -33,14 +34,18 @@
       </div>
 
       <form id="login-form" class="form-stack">
-        <div id="live-url-group" class="field">
-          <label for="login-api-url">URL Backend (/exec o Red CHS Workers)</label>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input id="login-api-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" style="flex:1;">
-            <button type="button" id="login-test-url" class="btn btn-outline btn-sm" style="white-space:nowrap;">Probar</button>
+        <details id="login-server-details" class="login-server-details">
+          <summary id="login-server-summary">Servidor: Red CHS (cambiar / Arezzo)</summary>
+          <div id="live-url-group" class="field" style="margin-top:10px;">
+            <label for="login-api-url">URL Backend (/exec o Red CHS Workers)</label>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input id="login-api-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" style="flex:1;">
+              <button type="button" id="login-test-url" class="btn btn-outline btn-sm" style="white-space:nowrap;">Probar</button>
+            </div>
+            <small id="login-url-status" class="hint">Pegá tu URL /exec de Arezzo o la URL de Red CHS (Workers).</small>
+            <button type="button" id="login-use-red-btn" class="btn btn-ghost btn-sm" style="margin-top:6px;">Usar servidor Red CHS</button>
           </div>
-          <small id="login-url-status" class="hint">Pegá tu URL /exec de Arezzo o la URL de Red CHS (Workers).</small>
-        </div>
+        </details>
 
         <div id="login-user-group" class="field hidden">
           <label for="login-user-id">Usuario / ID (Red CHS)</label>
@@ -73,6 +78,9 @@
           <span class="status-dot"></span>
           <span id="status-text">En Vivo</span>
           <span id="queue-badge" class="queue-badge hidden">0</span>
+        </button>
+        <button type="button" id="topbar-ia-btn" class="icon-btn topbar-ia-btn" aria-label="Asistente IA" title="Asistente IA">
+          <svg class="topbar-svg" viewBox="0 0 24 24"><path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg>
         </button>
         <button type="button" id="refresh-btn" class="icon-btn" aria-label="Actualizar datos" title="Actualizar">
           <svg class="topbar-svg" viewBox="0 0 24 24"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
@@ -113,9 +121,9 @@
         <svg class="nav-svg" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
         <span class="nav-label">Caja</span>
       </button>
-      <button type="button" class="nav-item" data-tab="ia">
-        <svg class="nav-svg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h.01"/><path d="M12 10h.01"/><path d="M16 10h.01"/></svg>
-        <span class="nav-label">IA</span>
+      <button type="button" class="nav-item" data-tab="info">
+        <svg class="nav-svg" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span class="nav-label">Alumnos</span>
       </button>
       <button type="button" class="nav-item" data-tab="mas">
         <svg class="nav-svg" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>

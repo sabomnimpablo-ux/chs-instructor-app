@@ -8,7 +8,7 @@ import {
   extractStudentsFromPhotos,
   extractStudentsFromVoice
 } from './photoImport.js';
-import { getProfile, isArsProfile, isUsted } from './profile.js';
+import { getProfile, isArsProfile, isFeatureEnabled, isUsted } from './profile.js';
 import { playError, playSuccess, playTap } from './sound.js';
 import {
   IMPORT_FIELDS,
@@ -209,7 +209,7 @@ export function openStudentImportModal(
 
           <div class="field">
             <label for="import-voice-text">Texto dictado (editable)</label>
-            <textarea id="import-voice-text" rows="5" placeholder="Ej: Lucas Pérez, 8° Kup, tel 2615551234, turno infantil. Siguiente: Sofía Gómez, cinturón blanco, tel 2614449876.">${esc(state.voiceText)}</textarea>
+            <textarea id="import-voice-text" rows="5" placeholder="Ej: Lucas Pérez, 8° Gup, tel 2615551234, turno infantil. Siguiente: Sofía Gómez, cinturón blanco, tel 2614449876.">${esc(state.voiceText)}</textarea>
           </div>
 
           <button type="button" id="import-voice-parse-btn" class="btn btn-primary btn-lg" ${Boolean(state.busyText) ? 'disabled' : ''}>
@@ -244,7 +244,7 @@ export function openStudentImportModal(
 
         <div class="field">
           <label for="import-paste-area">${esc(pasteHint)}</label>
-          <textarea id="import-paste-area" rows="4" placeholder="Apellido&#9;Nombre&#9;Grado&#9;Teléfono&#9;DNI&#10;Pérez&#9;Lucas&#9;8° Kup&#9;2615551234&#9;45123456">${esc(state.pasteValue)}</textarea>
+          <textarea id="import-paste-area" rows="4" placeholder="Apellido&#9;Nombre&#9;Grado&#9;Teléfono&#9;DNI&#10;Pérez&#9;Lucas&#9;8° Gup&#9;2615551234&#9;45123456">${esc(state.pasteValue)}</textarea>
         </div>
 
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -274,7 +274,7 @@ export function openStudentImportModal(
                 <div class="ai-review-head">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     <strong>#${idx + 1}</strong>
-                    <span class="ai-review-belt">${renderBeltBadge(row.grado || '10° Kup (Blanco)')}</span>
+                    <span class="ai-review-belt">${renderBeltBadge(row.grado || '10° Gup (Blanco)')}</span>
                   </div>
                   <button type="button" class="btn btn-outline btn-sm" data-del-ai-row="${idx}" aria-label="Quitar alumno">🗑️</button>
                 </div>
@@ -294,7 +294,7 @@ export function openStudentImportModal(
                   <div class="field">
                     <label>Grado ${doubtTag('grado')}</label>
                     <select class="${doubtInputCls('grado')}" data-ai-field="grado" data-row-idx="${idx}">
-                      ${beltSelectList(row.grado || '10° Kup (Blanco)')}
+                      ${beltSelectList(row.grado || '10° Gup (Blanco)')}
                     </select>
                   </div>
                   <div class="field">
@@ -825,7 +825,7 @@ export function openStudentImportModal(
           if (field === 'grado') {
             const cardEl = inputEl.closest('.ai-review-card');
             const beltHolder = cardEl?.querySelector('.ai-review-belt');
-            if (beltHolder) beltHolder.innerHTML = renderBeltBadge(row.grado || '10° Kup (Blanco)');
+            if (beltHolder) beltHolder.innerHTML = renderBeltBadge(row.grado || '10° Gup (Blanco)');
           }
         });
       });
@@ -844,7 +844,7 @@ export function openStudentImportModal(
         state.aiRows.push({
           apellido: '',
           nombre: '',
-          grado: '10° Kup (Blanco)',
+          grado: '10° Gup (Blanco)',
           cellulare: '',
           dni: '',
           dataDiNascita: '',
@@ -1011,28 +1011,70 @@ export function openStudentImportModal(
           imported: []
         };
 
-        try {
-          for (let idx = 0; idx < chunks.length; idx++) {
-            state.progressText =
-              chunks.length > 1 ? `Importando lote ${idx + 1}/${chunks.length}...` : `Importando ${chunks[idx].length} alumnos...`;
+        const isAsd = isFeatureEnabled('asdCompliance');
+        const saveSequentialArezzo = async (list) => {
+          for (let i = 0; i < list.length; i++) {
+            const st = list[i];
+            state.progressText = `Guardando alumno ${i + 1}/${list.length}...`;
             renderModal();
-
             const res = await callApi(
-              'PWA_IMPORT_STUDENTS',
+              'PWA_UPSERT_STUDENT',
               {
-                students: chunks[idx],
-                defaultSede: state.defaultSede,
-                defaultTurno: state.defaultTurno,
-                defaultCuota: state.defaultCuota,
-                skipDuplicates: state.skipDuplicates
+                cognomeNome: st.cognomeNome || [st.apellido, st.nombre].filter(Boolean).join(' ').trim(),
+                sede: st.sede || state.defaultSede,
+                turno: st.turno || state.defaultTurno,
+                grado: st.grado || '10° Gup (Blanco)',
+                cellulare: st.cellulare || '',
+                dni: st.dni || '',
+                dataDiNascita: st.dataDiNascita || '',
+                tutor: st.tutor || '',
+                tutorTelefono: st.tutorTelefono || '',
+                email: st.email || '',
+                noteFamiglia: st.noteFamiglia || '',
+                stato: isAsd ? 'Attivo' : 'Activo',
+                cuotaMonto: state.defaultCuota
               },
               { reqId: generateReqId() }
             );
-            const d = res?.data || {};
-            totalSummary.importedCount += Number(d.importedCount || 0);
-            totalSummary.skippedCount += Number(d.skippedCount || 0);
-            totalSummary.invalidCount += Number(d.invalidCount || 0);
-            if (Array.isArray(d.imported)) totalSummary.imported.push(...d.imported);
+            totalSummary.importedCount += 1;
+            if (res?.data) totalSummary.imported.push(res.data);
+          }
+        };
+
+        try {
+          if (isAsd && !isFeatureEnabled('bulkImportStudents')) {
+            await saveSequentialArezzo(preview.toImport);
+          } else {
+            for (let idx = 0; idx < chunks.length; idx++) {
+              state.progressText =
+                chunks.length > 1 ? `Importando lote ${idx + 1}/${chunks.length}...` : `Importando ${chunks[idx].length} alumnos...`;
+              renderModal();
+
+              try {
+                const res = await callApi(
+                  'PWA_IMPORT_STUDENTS',
+                  {
+                    students: chunks[idx],
+                    defaultSede: state.defaultSede,
+                    defaultTurno: state.defaultTurno,
+                    defaultCuota: state.defaultCuota,
+                    skipDuplicates: state.skipDuplicates
+                  },
+                  { reqId: generateReqId() }
+                );
+                const d = res?.data || {};
+                totalSummary.importedCount += Number(d.importedCount || 0);
+                totalSummary.skippedCount += Number(d.skippedCount || 0);
+                totalSummary.invalidCount += Number(d.invalidCount || 0);
+                if (Array.isArray(d.imported)) totalSummary.imported.push(...d.imported);
+              } catch (batchErr) {
+                if (batchErr?.errorCode === 'UNKNOWN_ACTION' && idx === 0) {
+                  await saveSequentialArezzo(preview.toImport);
+                  break;
+                }
+                throw batchErr;
+              }
+            }
           }
 
           state.importing = false;

@@ -6,6 +6,7 @@ import {
   hasNativePrompt,
   initInstallPrompt,
   shouldShowInstallBanner,
+  shouldShowLoginInstallBtn,
   triggerInstallApp
 } from './installPrompt.js';
 import { getProfile, isCloudflareBackendUrl, isFeatureEnabled, isUsted } from './profile.js';
@@ -44,8 +45,9 @@ import { renderEnlacesView, renderReportesView } from './views/herramientas.js';
 import { openHoyModal } from './views/hoy.js';
 import { openDojangProfileModal } from './dojangProfileModal.js';
 
-const PWA_VERSION = 'v46';
-const BACKEND_VERSION = 'gas_bot v8.35 / Red CHS D1 v1.21.0';
+const PWA_VERSION = 'v54';
+const BACKEND_VERSION = 'gas_bot v8.39 / Red CHS D1 v1.28.0';
+const DEFAULT_RED_CHS_URL = 'https://chs-red-api.chs-red-api.workers.dev';
 
 let profileRefreshInFlight = null;
 let lastProfileRefreshAt = 0;
@@ -186,14 +188,15 @@ async function switchTab(tab) {
   topbarTitle.textContent = tabTitle;
 
   const masChildren = new Set(['mas', 'volanteo', 'examen', 'stock', 'mendoza', 'internacional', 'enlaces', 'reportes']);
-  const navHighlight = tab === 'info'
-    ? (previousTab === 'mas' ? 'mas' : 'inicio')
+  const navHighlight = tab === 'ia'
+    ? (previousTab === 'mas' ? 'mas' : '')
     : masChildren.has(tab)
       ? 'mas'
       : tab;
   document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-tab') === navHighlight);
+    btn.classList.toggle('active', Boolean(navHighlight) && btn.getAttribute('data-tab') === navHighlight);
   });
+  document.getElementById('topbar-ia-btn')?.classList.toggle('is-active', tab === 'ia');
 
   viewContainer.classList.remove('view-fade');
   void viewContainer.offsetWidth;
@@ -239,9 +242,9 @@ async function switchTab(tab) {
 
   const subBannerHtml = needsSubBanner ? buildSubscriptionBannerHtml(sub) : '';
 
-  if (tab === 'info') {
-    const backTarget = previousTab === 'mas' ? 'mas' : 'inicio';
-    const backLabel = backTarget === 'mas' ? tr('← Más', '← Altro') : tr('← Inicio', '← Home');
+  if (tab === 'ia') {
+    const backTarget = previousTab && previousTab !== 'ia' ? previousTab : 'inicio';
+    const backLabel = backTarget === 'mas' ? tr('← Más', '← Altro') : tr('← Volver', '← Indietro');
     viewContainer.innerHTML = `
       ${subBannerHtml}
       <div class="subview-backbar">
@@ -344,8 +347,11 @@ function showLogin() {
   const cfg = getConfig();
   const demoBtn = document.getElementById('login-mode-demo');
   const liveBtn = document.getElementById('login-mode-live');
+  const serverDetails = document.getElementById('login-server-details');
+  const serverSummary = document.getElementById('login-server-summary');
   const urlGroup = document.getElementById('live-url-group');
   const urlInput = document.getElementById('login-api-url');
+  const useRedBtn = document.getElementById('login-use-red-btn');
   const userGroup = document.getElementById('login-user-group');
   const userInput = document.getElementById('login-user-id');
   const testUrlBtn = document.getElementById('login-test-url');
@@ -353,7 +359,9 @@ function showLogin() {
   const pinHint = document.getElementById('login-pin-hint');
   const quickDemoBtn = document.getElementById('quick-demo-btn');
 
-  urlInput.value = cfg.apiUrl || '';
+  urlInput.value = (cfg.mode === 'live' && !String(cfg.apiUrl || '').trim())
+    ? DEFAULT_RED_CHS_URL
+    : (cfg.apiUrl || '');
   if (userInput) userInput.value = cfg.userId || '';
 
   function syncUserFieldVisibility(mode, urlVal) {
@@ -363,11 +371,28 @@ function showLogin() {
   }
 
   function syncModeUi(mode) {
-    const langHint = isCloudflareBackendUrl(urlInput.value) && getConfig().language === 'auto' ? 'es' : null;
+    const isCf = isCloudflareBackendUrl(urlInput.value);
+    const langHint = isCf && getConfig().language === 'auto' ? 'es' : null;
     applyShellTranslations(langHint);
     demoBtn.classList.toggle('active', mode === 'demo');
     liveBtn.classList.toggle('active', mode === 'live');
-    urlGroup.classList.toggle('hidden', mode !== 'live');
+    if (serverDetails) {
+      serverDetails.classList.toggle('hidden', mode !== 'live');
+      if (mode === 'live') {
+        serverDetails.open = !isCf;
+        if (serverSummary) {
+          serverSummary.textContent = isCf
+            ? tr('Servidor: Red CHS (cambiar / Arezzo)', 'Server: Red CHS (cambia / Arezzo)', langHint)
+            : tr('Servidor: Arezzo / personalizado', 'Server: Arezzo / personalizzato', langHint);
+        }
+      }
+    } else {
+      urlGroup.classList.toggle('hidden', mode !== 'live');
+    }
+    if (useRedBtn) {
+      const normalizedUrl = String(urlInput.value || '').trim().replace(/\/+$/, '');
+      useRedBtn.classList.toggle('hidden', normalizedUrl === DEFAULT_RED_CHS_URL);
+    }
     syncUserFieldVisibility(mode, urlInput.value);
     if (testUrlBtn) testUrlBtn.textContent = tr('Probar', 'Testa', langHint);
     if (urlStatus) {
@@ -407,6 +432,16 @@ function showLogin() {
     setConfig({ mode: 'live' });
     syncModeUi('live');
   };
+
+  if (useRedBtn) {
+    useRedBtn.onclick = () => {
+      playTap();
+      urlInput.value = DEFAULT_RED_CHS_URL;
+      setConfig({ apiUrl: DEFAULT_RED_CHS_URL, mode: 'live' });
+      syncModeUi('live');
+      toast(tr('Servidor Red CHS seleccionado.', 'Server Red CHS selezionato.'), 'ok');
+    };
+  }
 
   if (testUrlBtn) {
     testUrlBtn.onclick = async () => {
@@ -484,7 +519,7 @@ function syncInstallUi() {
   const banner = document.getElementById('install-banner');
   const bannerTxt = document.getElementById('install-banner-text');
   const bannerBtn = document.getElementById('install-banner-btn');
-  const offer = canOfferInstall();
+  const offer = shouldShowLoginInstallBtn();
   const nativeReady = hasNativePrompt();
 
   if (loginBtn) {
@@ -535,7 +570,11 @@ async function refreshRemoteProfile({ force = false, rerender = true } = {}) {
       const curSess = getSession();
       if (!curSess?.token) return false;
       const changed = JSON.stringify(curSess.profile || null) !== JSON.stringify(nextProfile);
-      setSession({ ...curSess, profile: nextProfile });
+      setSession({
+        ...curSess,
+        profile: nextProfile,
+        ...(res?.data?.expiresAt ? { expiresAt: res.data.expiresAt } : {})
+      });
       if (changed) {
         applyShellTranslations();
         syncSidebarProfileMeta();
@@ -1178,6 +1217,16 @@ function registerEvents() {
     toast(next ? tr('Sonidos activados', 'Suoni attivati') : tr('Sonidos silenciados', 'Suoni disattivati'), 'ok');
   });
 
+  document.getElementById('topbar-ia-btn')?.addEventListener('click', () => {
+    playTap();
+    if (currentTab === 'ia') {
+      const backTarget = previousTab && previousTab !== 'ia' ? previousTab : 'inicio';
+      switchTab(backTarget);
+    } else {
+      switchTab('ia');
+    }
+  });
+
   document.getElementById('refresh-btn').addEventListener('click', async () => {
     playTap();
     await refreshRemoteProfile({ force: true, rerender: false });
@@ -1300,8 +1349,11 @@ function applyUrlBootstrapFromLocation() {
     const rawUser = (hashParams.get('u') || queryParams.get('u') || '').trim().toLowerCase();
     if (rawUrl && /^https:\/\/(script\.google\.com|[a-z0-9.-]+\.workers\.dev)(?:\/|$)/i.test(rawUrl.trim())) {
       const prevCfg = getConfig();
-      const nextUrl = rawUrl.trim();
-      const changedTarget = prevCfg.apiUrl !== nextUrl || (rawUser && prevCfg.userId !== rawUser);
+      const nextUrl = rawUrl.trim().replace(/\/+$/, '');
+      const prevUrlNorm = String(prevCfg.apiUrl || '').trim().replace(/\/+$/, '');
+      const curSess = getSession();
+      const prevUser = String(prevCfg.userId || curSess?.profile?.loginHandle || curSess?.profile?.userId || '').trim().toLowerCase();
+      const changedTarget = prevUrlNorm !== nextUrl || (rawUser && prevUser !== rawUser);
       setConfig({
         apiUrl: nextUrl,
         mode: 'live',

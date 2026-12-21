@@ -4,10 +4,21 @@ import { formatMoney, getCurrencySymbol, getProfile, isFeatureEnabled } from '..
 import { enqueueAndSync, executeOrQueue, subscribeSyncComplete, withSubmitLock } from '../offlineQueue.js';
 import { getModuleCache, setModuleCache } from '../storage.js';
 import { playTap, playToggle, playCash, playSuccess, playError } from '../sound.js';
-import { renderBeltBadge } from '../belts.js';
+import { getBeltLadder, getNextBelt, normalizeBeltForScale, parseBoolFlag, renderBeltBadge } from '../belts.js';
 import { LIBRETA_ITFU_OPTIONS, PASSAPORTO_OPTIONS } from '../mockData.js';
 import { buildPublicWebAppUrl, waHref } from '../whatsapp.js';
 import { openExamSummaryModal } from '../examExport.js';
+import {
+  bindSearchInputWithFocus,
+  collectUniqueSorted,
+  filterAndSortCandidates,
+  filterAndSortGastos,
+  filterAndSortTorneo,
+  getCandidateGradeOptions,
+  getCandidateGroupOptions,
+  renderFilterMetaBar,
+  renderOptionBBar
+} from '../viewFilters.js';
 
 function esc(v) {
   return String(v ?? '')
@@ -99,6 +110,52 @@ export async function renderExamenView(container, ctx) {
   let showGastos = false;
   let backendPending = false;
 
+  // Filtros y ordenamiento: Candidatos
+  let candSearch = '';
+  let candGrupoFilter = 'all';
+  let candSedeFilter = 'all';
+  let candPagoFilter = 'all';
+  let candResFilter = 'all';
+  let candDocsFilter = 'all';
+  let candGradoFilter = 'all';
+  let candSortBy = 'name_asc';
+  let showCandFilters = false;
+
+  // Filtros y ordenamiento: Gastos del Examen
+  let gastosCatFilter = 'all';
+  let gastosSortBy = 'sheet';
+
+  // Filtros y ordenamiento: Torneo
+  let torSearch = '';
+  let torSedeFilter = 'all';
+  let torPagoFilter = 'all';
+  let torModFilter = 'all';
+  let torEdadFilter = 'all';
+  let torSortBy = 'name_asc';
+  let showTorFilters = false;
+
+  function countActiveCandFilters() {
+    let cnt = 0;
+    if (candGrupoFilter !== 'all') cnt++;
+    if (candSedeFilter !== 'all') cnt++;
+    if (candPagoFilter !== 'all') cnt++;
+    if (candResFilter !== 'all') cnt++;
+    if (candDocsFilter !== 'all') cnt++;
+    if (candGradoFilter !== 'all') cnt++;
+    if (candSortBy !== 'name_asc') cnt++;
+    return cnt;
+  }
+
+  function countActiveTorFilters() {
+    let cnt = 0;
+    if (torSedeFilter !== 'all') cnt++;
+    if (torPagoFilter !== 'all') cnt++;
+    if (torModFilter !== 'all') cnt++;
+    if (torEdadFilter !== 'all') cnt++;
+    if (torSortBy !== 'name_asc') cnt++;
+    return cnt;
+  }
+
   function render() {
     if (!isAlive()) return;
     if (backendPending) {
@@ -155,6 +212,19 @@ export async function renderExamenView(container, ctx) {
       const tTot = torneoData?.totales || {};
       const tList = torneoData?.inscriptos || [];
       const torUrl = buildPublicWebAppUrl('torneo_form');
+      const torSedes = collectUniqueSorted(tList, (i) => i?.sede);
+      if (torSedeFilter !== 'all' && !torSedes.includes(torSedeFilter)) torSedeFilter = 'all';
+      const activeTorCount = countActiveTorFilters();
+      const hasTorActive = activeTorCount > 0 || torSearch.trim() !== '';
+      const filteredTor = filterAndSortTorneo(tList, {
+        search: torSearch,
+        sede: torSedeFilter,
+        pago: torPagoFilter,
+        modalidad: torModFilter,
+        edad: torEdadFilter,
+        sortBy: torSortBy
+      });
+
       container.innerHTML = `
         ${subTabSwitcher}
         ${
@@ -192,9 +262,82 @@ export async function renderExamenView(container, ctx) {
               <span class="badge badge-amber">${tTot.pendientes || 0} pendientes</span>
             </div>
             ${
+              tList.length
+                ? `<div style="margin-bottom:10px;">
+                    ${renderOptionBBar({
+                      inputId: 'tor-search',
+                      btnId: 'tor-filters-btn',
+                      placeholder: 'Buscar competidor, sede, grado...',
+                      searchValue: torSearch,
+                      showFilters: showTorFilters,
+                      activeCount: activeTorCount,
+                      filterLabel: 'Filtros'
+                    })}
+                    ${
+                      showTorFilters
+                        ? `<div class="info-filter-panel">
+                            <div class="grid-2">
+                              <div class="field" style="margin:0;">
+                                <label for="tor-sede-sel">Sede</label>
+                                <select id="tor-sede-sel">
+                                  <option value="all" ${torSedeFilter === 'all' ? 'selected' : ''}>Todas</option>
+                                  ${torSedes.map((s) => `<option value="${esc(s)}" ${torSedeFilter === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                                </select>
+                              </div>
+                              <div class="field" style="margin:0;">
+                                <label for="tor-pago-sel">Pago</label>
+                                <select id="tor-pago-sel">
+                                  <option value="all" ${torPagoFilter === 'all' ? 'selected' : ''}>Todos</option>
+                                  <option value="paid" ${torPagoFilter === 'paid' ? 'selected' : ''}>Pagado</option>
+                                  <option value="pending" ${torPagoFilter === 'pending' ? 'selected' : ''}>Pendiente</option>
+                                </select>
+                              </div>
+                            </div>
+                            <div class="grid-2">
+                              <div class="field" style="margin:0;">
+                                <label for="tor-mod-sel">Modalidad</label>
+                                <select id="tor-mod-sel">
+                                  <option value="all" ${torModFilter === 'all' ? 'selected' : ''}>Todas</option>
+                                  <option value="tul" ${torModFilter === 'tul' ? 'selected' : ''}>Tul</option>
+                                  <option value="lucha" ${torModFilter === 'lucha' ? 'selected' : ''}>Lucha</option>
+                                </select>
+                              </div>
+                              <div class="field" style="margin:0;">
+                                <label for="tor-edad-sel">Edad</label>
+                                <select id="tor-edad-sel">
+                                  <option value="all" ${torEdadFilter === 'all' ? 'selected' : ''}>Todos</option>
+                                  <option value="minor" ${torEdadFilter === 'minor' ? 'selected' : ''}>Menor</option>
+                                  <option value="adult" ${torEdadFilter === 'adult' ? 'selected' : ''}>Mayor</option>
+                                </select>
+                              </div>
+                            </div>
+                            <div class="field" style="margin:0;">
+                              <label for="tor-sort-sel">Ordenar por</label>
+                              <select id="tor-sort-sel">
+                                <option value="name_asc" ${torSortBy === 'name_asc' ? 'selected' : ''}>Nombre (A–Z)</option>
+                                <option value="unpaid_first" ${torSortBy === 'unpaid_first' ? 'selected' : ''}>Pendientes de pago primero</option>
+                                <option value="belt_asc" ${torSortBy === 'belt_asc' ? 'selected' : ''}>Grado</option>
+                                <option value="sede_name" ${torSortBy === 'sede_name' ? 'selected' : ''}>Sede</option>
+                              </select>
+                            </div>
+                          </div>`
+                        : ''
+                    }
+                    ${renderFilterMetaBar({
+                      shownCount: filteredTor.length,
+                      totalCount: tList.length,
+                      hasActive: hasTorActive,
+                      resetBtnId: 'tor-reset-filters'
+                    })}
+                  </div>`
+                : ''
+            }
+            ${
               !tList.length
                 ? `<div class="empty-state">Todavía no hay competidores anotados. Compartí el link público para recibir inscripciones.</div>`
-                : tList
+                : !filteredTor.length
+                  ? `<p class="hint" style="margin:0;">No hay competidores que coincidan con los filtros actuales.</p>`
+                  : filteredTor
                     .map((item) => {
                       const isPaid = item.pagado === 'SÍ';
                       const wa = waHref(item.telefono, `¡Hola ${item.alumno}! Te confirmo tu inscripción al ${tor.nombre || 'Torneo ITFU'}.`);
@@ -232,6 +375,35 @@ export async function renderExamenView(container, ctx) {
       bindEvents();
       return;
     }
+
+    const gastosCats = collectUniqueSorted(gastos, (g) => g?.categoria);
+    if (gastosCatFilter !== 'all' && !gastosCats.includes(gastosCatFilter)) gastosCatFilter = 'all';
+    const visibleGastos = filterAndSortGastos(gastos, { catFilter: gastosCatFilter, sortBy: gastosSortBy });
+
+    const { groups: candGrupos, hasNoGroup: candHasNoGroup } = getCandidateGroupOptions(cands);
+    const candSedes = collectUniqueSorted(cands, (c) => c?.sede);
+    const candGrados = getCandidateGradeOptions(cands, isAsd, data?.beltLadder);
+    if (candGrupoFilter !== 'all' && candGrupoFilter !== '__none__' && !candGrupos.includes(candGrupoFilter)) candGrupoFilter = 'all';
+    if (candGrupoFilter === '__none__' && !candHasNoGroup) candGrupoFilter = 'all';
+    if (candSedeFilter !== 'all' && !candSedes.includes(candSedeFilter)) candSedeFilter = 'all';
+    if (candGradoFilter !== 'all' && !candGrados.includes(candGradoFilter)) candGradoFilter = 'all';
+
+    const activeCandCount = countActiveCandFilters();
+    const hasCandActive = activeCandCount > 0 || candSearch.trim() !== '';
+    const filteredCands = filterAndSortCandidates(
+      cands,
+      {
+        search: candSearch,
+        grupo: candGrupoFilter,
+        sede: candSedeFilter,
+        pago: candPagoFilter,
+        resultado: candResFilter,
+        docs: candDocsFilter,
+        grado: candGradoFilter,
+        sortBy: candSortBy
+      },
+      { isAsd }
+    );
 
     container.innerHTML = `
       ${subTabSwitcher}
@@ -332,7 +504,34 @@ export async function renderExamenView(container, ctx) {
         ${
           showGastos
             ? gastos.length
-              ? gastos
+              ? `
+                ${
+                  gastos.length >= 2
+                    ? `<div class="filter-inline-bar ${gastosCats.length > 1 ? '' : 'is-single'}" style="margin-top:0;margin-bottom:8px;">
+                        ${
+                          gastosCats.length > 1
+                            ? `<div class="field" style="margin:0;">
+                                <label for="ex-gastos-cat-sel">${tr('Categoría', 'Categoria')}</label>
+                                <select id="ex-gastos-cat-sel">
+                                  <option value="all" ${gastosCatFilter === 'all' ? 'selected' : ''}>${tr('Todas', 'Tutte')}</option>
+                                  ${gastosCats.map((cat) => `<option value="${esc(cat)}" ${gastosCatFilter === cat ? 'selected' : ''}>${esc(cat)}</option>`).join('')}
+                                </select>
+                              </div>`
+                            : ''
+                        }
+                        <div class="field" style="margin:0;">
+                          <label for="ex-gastos-sort-sel">${tr('Ordenar gastos', 'Ordina spese')}</label>
+                          <select id="ex-gastos-sort-sel">
+                            <option value="sheet" ${gastosSortBy === 'sheet' ? 'selected' : ''}>${tr('Orden hoja', 'Ordine foglio')}</option>
+                            <option value="cost_desc" ${gastosSortBy === 'cost_desc' ? 'selected' : ''}>${tr('Mayor costo', 'Costo maggiore')}</option>
+                            <option value="cost_asc" ${gastosSortBy === 'cost_asc' ? 'selected' : ''}>${tr('Menor costo', 'Costo minore')}</option>
+                            <option value="cat_asc" ${gastosSortBy === 'cat_asc' ? 'selected' : ''}>${tr('Categoría', 'Categoria')}</option>
+                          </select>
+                        </div>
+                      </div>`
+                    : ''
+                }
+                ${visibleGastos
                   .map(
                     (g) => `
                     <div class="list-item">
@@ -346,7 +545,7 @@ export async function renderExamenView(container, ctx) {
                       </div>
                     </div>`
                   )
-                  .join('')
+                  .join('')}`
               : `<p class="hint" style="margin:0;">${tr('Sin gastos cargados.', 'Nessuna spesa registrata.')}</p>`
             : `<p class="hint" style="margin:0;">${tr('Total gastos:', 'Totale spese:')} ${fmtEur(tot.totalGastos)}</p>`
         }
@@ -363,9 +562,124 @@ export async function renderExamenView(container, ctx) {
           </div>
         </div>
         ${
+          cands.length
+            ? `<div style="margin-bottom:8px;">
+                ${renderOptionBBar({
+                  inputId: 'ex-cand-search',
+                  btnId: 'ex-cand-filters-btn',
+                  placeholder: tr('Buscar alumno, ID, sede, grupo, nota...', 'Cerca allievo, ID, sede, gruppo, note...'),
+                  searchValue: candSearch,
+                  showFilters: showCandFilters,
+                  activeCount: activeCandCount,
+                  filterLabel: tr('Filtros', 'Filtri')
+                })}
+                ${
+                  showCandFilters
+                    ? `<div class="info-filter-panel">
+                        <div class="grid-2">
+                          <div class="field" style="margin:0;">
+                            <label for="ex-cand-grupo-sel">${tr('Grupo', 'Gruppo')}</label>
+                            <select id="ex-cand-grupo-sel">
+                              <option value="all" ${candGrupoFilter === 'all' ? 'selected' : ''}>${tr('Todos', 'Tutti')}</option>
+                              ${candGrupos.map((g) => `<option value="${esc(g)}" ${candGrupoFilter === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+                              ${candHasNoGroup ? `<option value="__none__" ${candGrupoFilter === '__none__' ? 'selected' : ''}>${tr('Sin grupo', 'Senza gruppo')}</option>` : ''}
+                            </select>
+                          </div>
+                          <div class="field" style="margin:0;">
+                            <label for="ex-cand-sede-sel">Sede</label>
+                            <select id="ex-cand-sede-sel">
+                              <option value="all" ${candSedeFilter === 'all' ? 'selected' : ''}>${tr('Todas', 'Tutte')}</option>
+                              ${candSedes.map((s) => `<option value="${esc(s)}" ${candSedeFilter === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div class="grid-2">
+                          <div class="field" style="margin:0;">
+                            <label for="ex-cand-pago-sel">${tr('Pago', 'Pagamento')}</label>
+                            <select id="ex-cand-pago-sel">
+                              <option value="all" ${candPagoFilter === 'all' ? 'selected' : ''}>${tr('Todos', 'Tutti')}</option>
+                              <option value="paid" ${candPagoFilter === 'paid' ? 'selected' : ''}>${tr('Pagado', 'Pagato')}</option>
+                              <option value="unpaid" ${candPagoFilter === 'unpaid' ? 'selected' : ''}>${tr('Sin pagar', 'Da pagare')}</option>
+                            </select>
+                          </div>
+                          <div class="field" style="margin:0;">
+                            <label for="ex-cand-res-sel">${tr('Resultado', 'Esito')}</label>
+                            <select id="ex-cand-res-sel">
+                              <option value="all" ${candResFilter === 'all' ? 'selected' : ''}>${tr('Todos', 'Tutti')}</option>
+                              <option value="approved" ${candResFilter === 'approved' ? 'selected' : ''}>${tr('Aprobado (SÍ)', 'Promosso (SÌ)')}</option>
+                              <option value="pending" ${candResFilter === 'pending' ? 'selected' : ''}>${tr('Pendiente', 'In attesa')}</option>
+                              <option value="rejected" ${candResFilter === 'rejected' ? 'selected' : ''}>${tr('No aprobado (NO)', 'Non promosso (NO)')}</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div class="grid-2">
+                          <div class="field" style="margin:0;">
+                            <label for="ex-cand-docs-sel">${tr('Docs / Alertas', 'Doc. / Avvisi')}</label>
+                            <select id="ex-cand-docs-sel">
+                              <option value="all" ${candDocsFilter === 'all' ? 'selected' : ''}>${tr('Todos', 'Tutti')}</option>
+                              <option value="alerts" ${candDocsFilter === 'alerts' ? 'selected' : ''}>${tr('Con faltantes / alertas', 'Con mancanti / avvisi')}</option>
+                              <option value="ok" ${candDocsFilter === 'ok' ? 'selected' : ''}>${tr('Todo OK', 'Tutto OK')}</option>
+                              ${
+                                isAsd
+                                  ? `<option value="missing_firma" ${candDocsFilter === 'missing_firma' ? 'selected' : ''}>${tr('Falta Firma Papel', 'Manca Firma Cartacea')}</option>
+                                     <option value="missing_cert" ${candDocsFilter === 'missing_cert' ? 'selected' : ''}>${tr('Falta Cert. Médico', 'Manca Cert. Medico')}</option>
+                                     <option value="no_domanda" ${candDocsFilter === 'no_domanda' ? 'selected' : ''}>${tr('Sin Domanda', 'Senza Domanda')}</option>
+                                     <option value="pending_seguro" ${candDocsFilter === 'pending_seguro' ? 'selected' : ''}>${tr('Seguro ASD pend.', 'Assic. ASD in att.')}</option>
+                                     <option value="gia_uisp" ${candDocsFilter === 'gia_uisp' ? 'selected' : ''}>GIÀ UISP</option>
+                                     <option value="with_passaporto_fee" ${candDocsFilter === 'with_passaporto_fee' ? 'selected' : ''}>Con +30 € Quota/UISP</option>`
+                                  : `<option value="missing_apto" ${candDocsFilter === 'missing_apto' ? 'selected' : ''}>Falta Apto médico</option>
+                                     <option value="pending_cuota" ${candDocsFilter === 'pending_cuota' ? 'selected' : ''}>Cuota pendiente</option>
+                                     <option value="incomplete_ficha" ${candDocsFilter === 'incomplete_ficha' ? 'selected' : ''}>Ficha incompleta</option>
+                                     <option value="missing_libreta" ${candDocsFilter === 'missing_libreta' ? 'selected' : ''}>Falta Libreta</option>`
+                              }
+                            </select>
+                          </div>
+                          <div class="field" style="margin:0;">
+                            <label for="ex-cand-grado-sel">${tr('Grado', 'Grado')}</label>
+                            <select id="ex-cand-grado-sel">
+                              <option value="all" ${candGradoFilter === 'all' ? 'selected' : ''}>${tr('Todos', 'Tutti')}</option>
+                              ${candGrados.map((g) => `<option value="${esc(g)}" ${candGradoFilter === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div class="field" style="margin:0;">
+                          <label for="ex-cand-sort-sel">${tr('Ordenar por', 'Ordina per')}</label>
+                          <select id="ex-cand-sort-sel">
+                            <option value="name_asc" ${candSortBy === 'name_asc' ? 'selected' : ''}>${tr('Nombre (A–Z)', 'Nome (A–Z)')}</option>
+                            <option value="name_desc" ${candSortBy === 'name_desc' ? 'selected' : ''}>${tr('Nombre (Z–A)', 'Nome (Z–A)')}</option>
+                            <option value="group_name" ${candSortBy === 'group_name' ? 'selected' : ''}>${tr('Grupo y Nombre', 'Gruppo e Nome')}</option>
+                            <option value="belt_asc" ${candSortBy === 'belt_asc' ? 'selected' : ''}>${tr('Grado (menor → mayor)', 'Grado (basso → alto)')}</option>
+                            <option value="belt_desc" ${candSortBy === 'belt_desc' ? 'selected' : ''}>${tr('Grado (mayor → menor)', 'Grado (alto → basso)')}</option>
+                            <option value="unpaid_first" ${candSortBy === 'unpaid_first' ? 'selected' : ''}>${tr('Sin pagar primero', 'Da pagare prima')}</option>
+                            <option value="alerts_first" ${candSortBy === 'alerts_first' ? 'selected' : ''}>${tr('Alertas / faltantes primero', 'Avvisi / mancanti prima')}</option>
+                            <option value="result_order" ${candSortBy === 'result_order' ? 'selected' : ''}>${tr('Resultado (Pendiente → Aprobado → No)', 'Esito (In attesa → Promosso → No)')}</option>
+                            <option value="classes_desc" ${candSortBy === 'classes_desc' ? 'selected' : ''}>${tr('Clases (mayor → menor)', 'Lezioni (alto → basso)')}</option>
+                          </select>
+                        </div>
+                      </div>`
+                    : ''
+                }
+                ${renderFilterMetaBar({
+                  shownCount: filteredCands.length,
+                  totalCount: cands.length,
+                  hasActive: hasCandActive,
+                  resetBtnId: 'ex-cand-reset-filters',
+                  mostrandoLabel: tr('Mostrando', 'Visualizzati'),
+                  deLabel: tr('de', 'su'),
+                  resetLabel: tr('Limpiar filtros', 'Azzera filtri')
+                })}
+              </div>`
+            : ''
+        }
+        ${
           !cands.length
             ? `<p class="hint">${tr('No hay candidatos inscriptos.', 'Nessun candidato iscritto.')}</p>`
-            : cands
+            : !filteredCands.length
+              ? `<p class="hint">${tr('No hay candidatos que coincidan con los filtros actuales.', 'Nessun candidato corrisponde ai filtri selezionati.')}</p>`
+              : filteredCands
                 .map((c) => {
                   const isEs = getProfile().currency === 'EUR';
                   const isPaid = c.pagado === 'SÍ';
@@ -382,6 +696,8 @@ export async function renderExamenView(container, ctx) {
                     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:6px;">
                       <div style="min-width:0;">
                         <strong>${esc(c.alumno)}</strong> <span class="hint">(${esc(c.idAlumno)})</span>
+                        ${c.dobleGraduacion ? `<span class="badge badge-amber" title="${tr('Doble Graduación en este examen', 'Doppia Graduazione in questo esame')}">⬆️⬆️</span>` : c.studentDobleGraduacion ? `<span class="badge badge-gray" title="${tr('Doble Graduación vigente del examen anterior', 'Doppia Graduazione precedente')}">⬆️⬆️ prev.</span>` : ''}
+                        ${c.mencionEspecial ? `<span class="badge badge-gold" title="${tr('Mención Especial en este examen', 'Menzione Speciale in questo esame')}">⭐</span>` : c.studentMencionEspecial ? `<span class="badge badge-gray" title="${tr('Mención Especial vigente del examen anterior', 'Menzione Speciale precedente')}">⭐ prev.</span>` : ''}
                         <div class="student-meta" style="margin:4px 0;">
                           ${renderBeltBadge(c.gradoActual)}
                           <span class="hint">→</span>
@@ -495,7 +811,137 @@ export async function renderExamenView(container, ctx) {
     container.querySelector('#ex-toggle-gastos')?.addEventListener('click', () => {
       playTap();
       showGastos = !showGastos;
-        render();
+      render();
+    });
+
+    container.querySelector('#ex-gastos-cat-sel')?.addEventListener('change', (e) => {
+      playTap();
+      gastosCatFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#ex-gastos-sort-sel')?.addEventListener('change', (e) => {
+      playTap();
+      gastosSortBy = e.target.value;
+      render();
+    });
+
+    bindSearchInputWithFocus(container, '#ex-cand-search', (val) => {
+      candSearch = val;
+      render();
+    });
+
+    container.querySelector('#ex-cand-filters-btn')?.addEventListener('click', () => {
+      playTap();
+      showCandFilters = !showCandFilters;
+      render();
+    });
+
+    container.querySelector('#ex-cand-reset-filters')?.addEventListener('click', () => {
+      playTap();
+      candSearch = '';
+      candGrupoFilter = 'all';
+      candSedeFilter = 'all';
+      candPagoFilter = 'all';
+      candResFilter = 'all';
+      candDocsFilter = 'all';
+      candGradoFilter = 'all';
+      candSortBy = 'name_asc';
+      render();
+    });
+
+    container.querySelector('#ex-cand-grupo-sel')?.addEventListener('change', (e) => {
+      playTap();
+      candGrupoFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#ex-cand-sede-sel')?.addEventListener('change', (e) => {
+      playTap();
+      candSedeFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#ex-cand-pago-sel')?.addEventListener('change', (e) => {
+      playTap();
+      candPagoFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#ex-cand-res-sel')?.addEventListener('change', (e) => {
+      playTap();
+      candResFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#ex-cand-docs-sel')?.addEventListener('change', (e) => {
+      playTap();
+      candDocsFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#ex-cand-grado-sel')?.addEventListener('change', (e) => {
+      playTap();
+      candGradoFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#ex-cand-sort-sel')?.addEventListener('change', (e) => {
+      playTap();
+      candSortBy = e.target.value;
+      render();
+    });
+
+    bindSearchInputWithFocus(container, '#tor-search', (val) => {
+      torSearch = val;
+      render();
+    });
+
+    container.querySelector('#tor-filters-btn')?.addEventListener('click', () => {
+      playTap();
+      showTorFilters = !showTorFilters;
+      render();
+    });
+
+    container.querySelector('#tor-reset-filters')?.addEventListener('click', () => {
+      playTap();
+      torSearch = '';
+      torSedeFilter = 'all';
+      torPagoFilter = 'all';
+      torModFilter = 'all';
+      torEdadFilter = 'all';
+      torSortBy = 'name_asc';
+      render();
+    });
+
+    container.querySelector('#tor-sede-sel')?.addEventListener('change', (e) => {
+      playTap();
+      torSedeFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#tor-pago-sel')?.addEventListener('change', (e) => {
+      playTap();
+      torPagoFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#tor-mod-sel')?.addEventListener('change', (e) => {
+      playTap();
+      torModFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#tor-edad-sel')?.addEventListener('change', (e) => {
+      playTap();
+      torEdadFilter = e.target.value;
+      render();
+    });
+
+    container.querySelector('#tor-sort-sel')?.addEventListener('change', (e) => {
+      playTap();
+      torSortBy = e.target.value;
+      render();
     });
 
     container.querySelector('#ex-add-gasto')?.addEventListener('click', () => {
@@ -616,13 +1062,37 @@ export async function renderExamenView(container, ctx) {
     container.querySelectorAll('[data-ex-approve]').forEach((btn) => {
       btn.addEventListener('click', () => {
         playTap();
+        const isAsd = isFeatureEnabled('asdCompliance');
         const idAlumno = btn.getAttribute('data-ex-approve');
         const cand = (data?.candidatos || []).find((c) => c.idAlumno === idAlumno);
         if (!cand) return;
         const fechaExamen = data?.evento?.fecha || '';
+        const ladder = getBeltLadder(isAsd, data?.beltLadder);
+        const normAspira = normalizeBeltForScale(cand.gradoAspira, isAsd, data?.beltLadder);
+        const aspiraOpts = ladder.includes(normAspira) ? ladder : [cand.gradoAspira, ...ladder].filter(Boolean);
+        const next1 = getNextBelt(cand.gradoActual, 1, isAsd, data?.beltLadder);
+        const next2 = cand.gradoAspiraDoble || getNextBelt(cand.gradoActual, 2, isAsd, data?.beltLadder);
         const html = `
           <div class="form-stack">
-            <p style="margin:0;"><strong>${esc(cand.alumno)}</strong> → ${esc(cand.gradoAspira)}</p>
+            <p style="margin:0;"><strong>${esc(cand.alumno)}</strong> · ${esc(cand.gradoActual)} → <strong id="ex-res-aspira-lbl">${esc(cand.gradoAspira)}</strong></p>
+
+            <div class="field">
+              <label for="ex-res-grado">${tr('Grado al que promueve (editable)', 'Grado di destinazione (modificabile)')}</label>
+              <select id="ex-res-grado">
+                ${aspiraOpts.map((g) => `<option value="${esc(g)}" ${g === normAspira || g === cand.gradoAspira ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+              </select>
+            </div>
+
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.9rem;font-weight:600;">
+              <input type="checkbox" id="ex-res-mencion" ${parseBoolFlag(cand.mencionEspecial) ? 'checked' : ''}>
+              <span>⭐ ${tr('Mención Especial (acorta próximo tramo 4°–1° Gup a 2m)', 'Menzione Speciale (riduce 4°–1° Gup a 2m)')}</span>
+            </label>
+
+            <label style="display:flex;align-items:center;gap:8px;font-size:0.9rem;font-weight:600;">
+              <input type="checkbox" id="ex-res-doble" ${parseBoolFlag(cand.dobleGraduacion) ? 'checked' : ''}>
+              <span>⬆️⬆️ ${tr('Doble Graduación (+2 grados automático)', 'Doppia Graduazione (+2 gradi automatico)')}</span>
+            </label>
+
             <div class="grid-3">
               <button type="button" class="btn btn-success" data-res="SÍ">${tr('Aprobado (SÍ)', 'Promosso (SÌ)')}</button>
               <button type="button" class="btn btn-danger" data-res="NO">${tr('No Aprob. (NO)', 'Non Prom. (NO)')}</button>
@@ -631,15 +1101,41 @@ export async function renderExamenView(container, ctx) {
           </div>
         `;
         ctx.openModal(tr('Resultado de Examen', 'Esito Esame'), html, (modalEl) => {
+          const gradoSel = modalEl.querySelector('#ex-res-grado');
+          const aspLbl = modalEl.querySelector('#ex-res-aspira-lbl');
+          const mencionChk = modalEl.querySelector('#ex-res-mencion');
+          const dobleChk = modalEl.querySelector('#ex-res-doble');
+
+          const syncAspLbl = () => {
+            if (aspLbl && gradoSel) aspLbl.textContent = gradoSel.value;
+          };
+          gradoSel?.addEventListener('change', syncAspLbl);
+
+          dobleChk?.addEventListener('change', () => {
+            const targetBelt = dobleChk.checked ? next2 : next1;
+            if (gradoSel) {
+              const hasOpt = Array.from(gradoSel.options).some((o) => o.value === targetBelt);
+              if (hasOpt) gradoSel.value = targetBelt;
+              syncAspLbl();
+            }
+          });
+
           modalEl.querySelectorAll('[data-res]').forEach((rBtn) => {
             rBtn.addEventListener('click', async () => {
               await withSubmitLock(rBtn, async () => {
                 const aprobado = rBtn.getAttribute('data-res');
+                const isNo = aprobado === 'NO';
+                const mencionEspecial = isNo ? false : Boolean(mencionChk?.checked);
+                const dobleGraduacion = isNo ? false : Boolean(dobleChk?.checked);
+                const gradoAspira = isNo ? next1 : (gradoSel?.value || cand.gradoAspira);
                 cand.aprobado = aprobado;
+                cand.mencionEspecial = mencionEspecial;
+                cand.dobleGraduacion = dobleGraduacion;
+                cand.gradoAspira = gradoAspira;
                 setModuleCache('examen', data);
                 enqueueAndSync(
                   'PWA_EXAM_UPDATE_CANDIDATE',
-                  { idAlumno, fechaExamen, fields: { aprobado } },
+                  { idAlumno, fechaExamen, fields: { aprobado, mencionEspecial, dobleGraduacion, gradoAspira } },
                   `Resultado ${cand.alumno}: ${aprobado}`,
                   { module: 'examen', coalesceKey: `exam_cand:${idAlumno}:aprobado` }
                 );
@@ -806,6 +1302,8 @@ export async function renderExamenView(container, ctx) {
                     <div class="list-item" style="padding:7px 0;">
                       <div>
                         <strong>${esc(c.alumno)}</strong>
+                        ${c.dobleGraduacion ? '<span class="badge badge-amber">⬆️⬆️</span>' : ''}
+                        ${c.mencionEspecial ? '<span class="badge badge-gold">⭐</span>' : ''}
                         <div class="student-meta" style="margin-top:4px;">
                           ${renderBeltBadge(c.gradoActual)}
                           <span class="hint">→</span>
@@ -888,6 +1386,7 @@ export async function renderExamenView(container, ctx) {
     const available = students.filter((s) => !existingIds.has(s.id));
     const firstGroup = String(data?.evento?.gruppiOrari || '').split(',')[0].trim();
     const isAsd = isFeatureEnabled('asdCompliance');
+    const ladder = getBeltLadder(isAsd, data?.beltLadder);
 
     const html = `
       <form id="ex-cand-form" class="form-stack">
@@ -895,7 +1394,7 @@ export async function renderExamenView(container, ctx) {
           <label for="ex-c-id">${tr('Alumno', 'Allievo')}</label>
           <select id="ex-c-id" required>
             <option value="">${tr('Seleccionar alumno...', 'Seleziona allievo...')}</option>
-            ${available.map((s) => `<option value="${esc(s.id)}">${esc(s.cognomeNome)} (${esc(s.grado)})</option>`).join('')}
+            ${available.map((s) => `<option value="${esc(s.id)}" data-grado="${esc(s.grado || '')}">${esc(s.cognomeNome)} (${esc(s.grado)})</option>`).join('')}
           </select>
         </div>
         <div class="grid-2">
@@ -917,8 +1416,20 @@ export async function renderExamenView(container, ctx) {
           }
         </div>
         <div class="field">
-          <label for="ex-c-grado">${tr('Grado al que aspira (opcional)', 'Grado successivo (opzionale)')}</label>
-          <input id="ex-c-grado" type="text" placeholder="${tr('Ej. 7° Kup (Amarillo/Verde)', 'Es. 7° Kup (Gialla/Verde)')}">
+          <label for="ex-c-grado">${tr('Grado al que aspira', 'Grado successivo')}</label>
+          <select id="ex-c-grado">
+            ${ladder.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:0.86rem;">
+            <input id="ex-c-mencion" type="checkbox">
+            <span>⭐ ${tr('Mención Especial', 'Menzione Speciale')}</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:0.86rem;">
+            <input id="ex-c-doble" type="checkbox">
+            <span>⬆️⬆️ ${tr('Doble Graduación (+2)', 'Doppia Graduazione (+2)')}</span>
+          </label>
         </div>
         <button type="submit" class="btn btn-primary btn-lg">${tr('Sumar al Examen', 'Aggiungi all\'Esame')}</button>
       </form>
@@ -926,6 +1437,20 @@ export async function renderExamenView(container, ctx) {
 
     ctx.openModal(tr('Sumar Candidato al Examen', 'Aggiungi Candidato all\'Esame'), html, (modalEl) => {
       const formEl = modalEl.querySelector('#ex-cand-form');
+      const idSel = modalEl.querySelector('#ex-c-id');
+      const gradoSel = modalEl.querySelector('#ex-c-grado');
+      const dobleChk = modalEl.querySelector('#ex-c-doble');
+
+      const syncSuggestedBelt = () => {
+        const opt = idSel?.options[idSel.selectedIndex];
+        const currBelt = opt?.getAttribute('data-grado') || '';
+        if (!currBelt || !gradoSel) return;
+        const target = getNextBelt(currBelt, dobleChk?.checked ? 2 : 1, isAsd, data?.beltLadder);
+        if (ladder.includes(target)) gradoSel.value = target;
+      };
+      idSel?.addEventListener('change', syncSuggestedBelt);
+      dobleChk?.addEventListener('change', syncSuggestedBelt);
+
       formEl?.addEventListener('submit', async (e) => {
         e.preventDefault();
         await withSubmitLock(formEl, async () => {
@@ -933,8 +1458,10 @@ export async function renderExamenView(container, ctx) {
           const grupo = modalEl.querySelector('#ex-c-grupo').value.trim();
           const passaporto = modalEl.querySelector('#ex-c-pass')?.value || 'NO';
           const gradoAspira = modalEl.querySelector('#ex-c-grado').value.trim();
+          const mencionEspecial = Boolean(modalEl.querySelector('#ex-c-mencion')?.checked);
+          const dobleGraduacion = Boolean(modalEl.querySelector('#ex-c-doble')?.checked);
 
-          const payload = { idAlumno, studentId: idAlumno };
+          const payload = { idAlumno, studentId: idAlumno, mencionEspecial, dobleGraduacion };
           if (isAsd && passaporto !== 'AUTO') payload.passaporto = passaporto;
           if (grupo) payload.grupo = grupo;
           if (gradoAspira) payload.gradoAspira = gradoAspira;
