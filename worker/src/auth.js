@@ -76,10 +76,49 @@ export function timingSafeEqualHex(a, b) {
   return diff === 0;
 }
 
+const PBKDF2_PREFIX = 'pbkdf2_sha256';
+const PBKDF2_ITERATIONS = 100_000;
+const PBKDF2_KEY_BITS = 256;
+
+async function derivePbkdf2Hex(pin, salt, iterations = PBKDF2_ITERATIONS) {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(String(pin ?? '').trim()),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: new TextEncoder().encode(String(salt ?? '')), iterations, hash: 'SHA-256' },
+    keyMaterial,
+    PBKDF2_KEY_BITS
+  );
+  return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function hashPinWithSalt(pin, saltOpt) {
-  const salt = saltOpt || randomHex(12);
-  const hash = await sha256Hex(`${salt}:${String(pin || '').trim()}`);
-  return { salt, hash };
+  const salt = saltOpt || randomHex(16);
+  const derived = await derivePbkdf2Hex(pin, salt, PBKDF2_ITERATIONS);
+  return { salt, hash: `${PBKDF2_PREFIX}$${PBKDF2_ITERATIONS}$${derived}` };
+}
+
+export async function verifyPin(pin, salt, storedHash) {
+  const cleanPin = String(pin ?? '').trim();
+  const stored = String(storedHash ?? '').trim();
+  if (!cleanPin || !salt || !stored) return { valid: false, needsUpgrade: false };
+  if (stored.startsWith(`${PBKDF2_PREFIX}$`)) {
+    const [, iterStr, expectedHex] = stored.split('$');
+    const iter = Number(iterStr);
+    if (!Number.isFinite(iter) || iter < 10_000 || iter > 500_000 || !expectedHex) {
+      return { valid: false, needsUpgrade: false };
+    }
+    const computed = await derivePbkdf2Hex(cleanPin, salt, iter);
+    const valid = timingSafeEqualHex(computed, expectedHex);
+    return { valid, needsUpgrade: valid && iter < PBKDF2_ITERATIONS };
+  }
+  const legacy = await sha256Hex(`${salt}:${cleanPin}`);
+  const valid = timingSafeEqualHex(legacy, stored);
+  return { valid, needsUpgrade: valid };
 }
 
 export async function checkRateLimit(db, bucketKey, maxCount, windowMs) {
@@ -258,7 +297,7 @@ export async function ensureInviteCode(db, user) {
   if (current) return current;
   const generated = randomHex(8);
   await db
-    .prepare('UPDATE users SET invite_code = ?, updated_at = datetime("now") WHERE id = ?')
+    .prepare("UPDATE users SET invite_code = ?, updated_at = datetime('now') WHERE id = ?")
     .bind(generated, user.id)
     .run();
   user.invite_code = generated;
@@ -420,9 +459,20 @@ export async function handleLogin(db, payload, env = null) {
     return { ok: false, errorCode: 'INVALID_PIN', error: 'Usuario o PIN inválido.' };
   }
 
-  const computed = await sha256Hex(`${user.pin_salt}:${pin}`);
-  if (!timingSafeEqualHex(computed, user.pin_hash)) {
+  const pinCheck = await verifyPin(pin, user.pin_salt, user.pin_hash);
+  if (!pinCheck.valid) {
     return { ok: false, errorCode: 'INVALID_PIN', error: 'PIN incorrecto.' };
+  }
+  if (pinCheck.needsUpgrade) {
+    try {
+      const upgraded = await hashPinWithSalt(pin);
+      await db
+        .prepare("UPDATE users SET pin_salt = ?, pin_hash = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(upgraded.salt, upgraded.hash, user.id)
+        .run();
+      user.pin_salt = upgraded.salt;
+      user.pin_hash = upgraded.hash;
+    } catch (_) {}
   }
 
   const rawToken = randomHex(24);
@@ -485,6 +535,13 @@ export async function handleLogout(db, tokenHash) {
 export async function handleChangePin(db, user, payload) {
   const currentPin = String(payload?.currentPin || '').trim();
   const newPin = String(payload?.newPin || '').trim();
+  if (!currentPin) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_PIN',
+      error: 'Ingresá tu PIN actual para confirmar el cambio.'
+    };
+  }
   if (!/^\d{4,6}$/.test(newPin)) {
     return {
       ok: false,
@@ -492,8 +549,16 @@ export async function handleChangePin(db, user, payload) {
       error: 'El nuevo PIN debe tener entre 4 y 6 dígitos numéricos.'
     };
   }
-  const computed = await sha256Hex(`${user.pin_salt}:${currentPin}`);
-  if (!timingSafeEqualHex(computed, user.pin_hash)) {
+  const rl = await checkRateLimit(db, `pin_change:${user.id}`, PIN_RATE_MAX, PIN_RATE_WINDOW_MS);
+  if (!rl.allowed) {
+    return {
+      ok: false,
+      errorCode: 'RATE_LIMITED',
+      error: 'Demasiados intentos de PIN. Esperá 5 minutos antes de reintentar.'
+    };
+  }
+  const pinCheck = await verifyPin(currentPin, user.pin_salt, user.pin_hash);
+  if (!pinCheck.valid) {
     return {
       ok: false,
       errorCode: 'INVALID_PIN',
@@ -502,7 +567,7 @@ export async function handleChangePin(db, user, payload) {
   }
   const { salt, hash } = await hashPinWithSalt(newPin);
   await db
-    .prepare('UPDATE users SET pin_salt = ?, pin_hash = ?, updated_at = datetime("now") WHERE id = ?')
+    .prepare("UPDATE users SET pin_salt = ?, pin_hash = ?, updated_at = datetime('now') WHERE id = ?")
     .bind(salt, hash, user.id)
     .run();
   return {
@@ -532,9 +597,20 @@ export async function handleChangeHandle(db, user, payload, env = null) {
     };
   }
 
-  const computed = await sha256Hex(`${user.pin_salt}:${currentPin}`);
-  if (!timingSafeEqualHex(computed, user.pin_hash)) {
+  const pinCheck = await verifyPin(currentPin, user.pin_salt, user.pin_hash);
+  if (!pinCheck.valid) {
     return { ok: false, errorCode: 'INVALID_PIN', error: 'El PIN actual no coincide.' };
+  }
+  if (pinCheck.needsUpgrade) {
+    try {
+      const upgraded = await hashPinWithSalt(currentPin);
+      await db
+        .prepare("UPDATE users SET pin_salt = ?, pin_hash = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(upgraded.salt, upgraded.hash, user.id)
+        .run();
+      user.pin_salt = upgraded.salt;
+      user.pin_hash = upgraded.hash;
+    } catch (_) {}
   }
 
   const currentLogin = user.login_handle || user.id;
@@ -582,7 +658,7 @@ export async function handleChangeHandle(db, user, payload, env = null) {
 
   if (nextSlug !== currentSlug) {
     await db
-      .prepare('INSERT OR REPLACE INTO slug_redirects (old_slug, tenant_id, created_at) VALUES (?, ?, datetime("now"))')
+      .prepare("INSERT OR REPLACE INTO slug_redirects (old_slug, tenant_id, created_at) VALUES (?, ?, datetime('now'))")
       .bind(currentSlug, user.id)
       .run();
     await db
@@ -592,7 +668,7 @@ export async function handleChangeHandle(db, user, payload, env = null) {
   }
 
   await db
-    .prepare('UPDATE users SET login_handle = ?, public_slug = ?, updated_at = datetime("now") WHERE id = ?')
+    .prepare("UPDATE users SET login_handle = ?, public_slug = ?, updated_at = datetime('now') WHERE id = ?")
     .bind(nextLogin, nextSlug, user.id)
     .run();
 

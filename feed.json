@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "workspace": "App",
-  "updated_at": "2026-12-22T16:31:30.000Z",
+  "updated_at": "2026-12-23T23:42:00.000Z",
   "privacy": "0_PII",
   "status": "ok",
-  "summary": "En vivo en producción: PWA v55 (d9523403, reparación integral de carga de fotos con <label> nativo, compresión adaptativa y soporte Workers AI items[]), chs-red-api v1.28.1 (e25ae1ef), D1 0017 (doble_graduacion) y puente CHS Internacional en vivo.",
+  "summary": "En vivo en producción: PWA v55a (a855d7aa, CSP + HSTS), chs-red-api v1.28.2 (f1d44591, PBKDF2 100k, backup sin pin_salt/pin_hash + AES-256-GCM dormido, retiro PWA_DELETE_STUDENT_TEST, rate limits 6 forms + portal_verify y headers HTTP/CSP), D1 0017 y puente CHS Internacional en vivo.",
   "metrics": {
-    "pwa_version": "v55",
-    "worker_version": "1.28.1",
+    "pwa_version": "v55a",
+    "worker_version": "1.28.2",
     "d1_migration": "0017_students_doble_graduacion",
     "hub_d1_flows_ready": 4,
     "bridge_hub_summary": "BRIDGE_PULL_HUB_SUMMARY",

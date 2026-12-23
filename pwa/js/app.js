@@ -46,7 +46,7 @@ import { openHoyModal } from './views/hoy.js';
 import { openDojangProfileModal } from './dojangProfileModal.js';
 
 const PWA_VERSION = 'v55';
-const BACKEND_VERSION = 'gas_bot v8.39 / Red CHS D1 v1.28.1';
+const BACKEND_VERSION = 'gas_bot v8.39 / Red CHS D1 v1.28.2';
 const DEFAULT_RED_CHS_URL = 'https://chs-red-api.chs-red-api.workers.dev';
 
 let profileRefreshInFlight = null;

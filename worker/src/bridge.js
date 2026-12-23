@@ -169,11 +169,40 @@ export async function handleBridgeDeleteTestEvent(db, payload) {
 }
 
 const BACKUP_EXCLUDED_TABLES = new Set(['sessions', 'idempotency_keys', 'd1_migrations', 'stripe_events']);
+const BACKUP_REDACTED_COLUMNS = {
+  users: new Set(['pin_salt', 'pin_hash'])
+};
+
+function redactBackupRows(tableName, rows) {
+  const cols = BACKUP_REDACTED_COLUMNS[tableName];
+  if (!cols || !Array.isArray(rows)) return rows;
+  return rows.map((row) => {
+    const clean = {};
+    for (const [k, v] of Object.entries(row || {})) {
+      if (!cols.has(k)) clean[k] = v;
+    }
+    return clean;
+  });
+}
+
+async function encryptBackupPayload(payloadObj, rawKey) {
+  const keyDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawKey));
+  const cryptoKey = await crypto.subtle.importKey('raw', keyDigest, { name: 'AES-GCM' }, false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plainBytes = new TextEncoder().encode(JSON.stringify(payloadObj));
+  const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, plainBytes);
+  return {
+    alg: 'AES-256-GCM',
+    iv: uint8ArrayToBase64(iv),
+    ciphertext: uint8ArrayToBase64(new Uint8Array(cipherBuf))
+  };
+}
 
 /**
- * Exporta todas las tablas de negocio de D1 para respaldo semanal, excluyendo sesiones e idempotencia.
+ * Exporta todas las tablas de negocio de D1 para respaldo semanal, excluyendo sesiones,
+ * idempotencia y hashes/salts de PIN; cifra con AES-256-GCM cuando BACKUP_ENCRYPTION_KEY está activa.
  */
-export async function handleBridgeExportBackup(db) {
+export async function handleBridgeExportBackup(db, env = null) {
   let schemaVersion = 'unknown';
   try {
     const migRow = await db.prepare('SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1').first();
@@ -200,18 +229,39 @@ export async function handleBridgeExportBackup(db) {
     }
     const res = await db.prepare(`SELECT * FROM "${name}"`).all();
     const rows = Array.isArray(res?.results) ? res.results : [];
-    tableCounts[name] = rows.length;
-    tables[name] = rows;
+    const cleanRows = redactBackupRows(name, rows);
+    tableCounts[name] = cleanRows.length;
+    tables[name] = cleanRows;
+  }
+
+  const exportedAt = new Date().toISOString();
+  const backupData = {
+    exportedAt,
+    schemaVersion,
+    tableCounts,
+    tables
+  };
+
+  const encryptionKey = String(env?.BACKUP_ENCRYPTION_KEY || '').trim();
+  if (encryptionKey.length >= 16) {
+    const sealed = await encryptBackupPayload(backupData, encryptionKey);
+    return {
+      ok: true,
+      data: {
+        exportedAt,
+        schemaVersion,
+        tableCounts,
+        encrypted: true,
+        alg: sealed.alg,
+        iv: sealed.iv,
+        ciphertext: sealed.ciphertext
+      }
+    };
   }
 
   return {
     ok: true,
-    data: {
-      exportedAt: new Date().toISOString(),
-      schemaVersion,
-      tableCounts,
-      tables
-    }
+    data: backupData
   };
 }
 

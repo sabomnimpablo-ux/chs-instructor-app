@@ -1,4 +1,4 @@
-import { checkRateLimit, computeSubscriptionState, hashPinWithSalt, normalizeHandle, randomHex, resolveFormalAddress, resolveRegionPreset, timingSafeEqualHex } from './auth.js';
+import { checkRateLimit, computeSubscriptionState, hashPinWithSalt, normalizeHandle, randomHex, resolveFormalAddress, resolveRegionPreset, timingSafeEqualHex, verifyPin } from './auth.js';
 import { createCatalogOrder, getPublicCatalogForTenant } from './catalog.js';
 import { EXPRESS_TRIAL_DAYS, PLAN_CODE_DEFAULT, SUBSCRIPTION_PRICE_LABEL, SUBSCRIPTION_TRIAL_DAYS } from './billing.js';
 import { readDojangsWithTurnos, syncInstructorDojangsAndGroups } from './handlers.js';
@@ -161,7 +161,7 @@ async function resolveActiveTenant(db, rawSlug) {
   if (!cleanSlug) return null;
 
   const direct = await db
-    .prepare('SELECT * FROM users WHERE (public_slug = ? OR id = ?) AND status = "Activo" LIMIT 1')
+    .prepare("SELECT * FROM users WHERE (public_slug = ? OR id = ?) AND status = 'Activo' LIMIT 1")
     .bind(cleanSlug, cleanSlug)
     .first();
   if (direct) {
@@ -171,7 +171,7 @@ async function resolveActiveTenant(db, rawSlug) {
 
   try {
     const redir = await db
-      .prepare('SELECT u.* FROM slug_redirects sr JOIN users u ON u.id = sr.tenant_id WHERE sr.old_slug = ? AND u.status = "Activo" LIMIT 1')
+      .prepare("SELECT u.* FROM slug_redirects sr JOIN users u ON u.id = sr.tenant_id WHERE sr.old_slug = ? AND u.status = 'Activo' LIMIT 1")
       .bind(cleanSlug)
       .first();
     if (redir) {
@@ -194,21 +194,46 @@ async function getTenantGroups(db, tenantId) {
   );
 }
 
+const PUBLIC_SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Cache-Control': 'no-store'
+};
+
+const PUBLIC_HTML_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'";
+
+const PUBLIC_FORM_RATE_LIMITS = {
+  inscripcion: { max: 8, windowMs: 15 * 60 * 1000 },
+  prueba: { max: 8, windowMs: 15 * 60 * 1000 },
+  examen_form: { max: 8, windowMs: 15 * 60 * 1000 },
+  torneo_form: { max: 8, windowMs: 15 * 60 * 1000 },
+  catalogo: { max: 10, windowMs: 15 * 60 * 1000 },
+  alta_instructor: { max: 8, windowMs: 15 * 60 * 1000 },
+  portal_verify: { max: 15, windowMs: 5 * 60 * 1000 }
+};
+
 function htmlResponse(html, status = 200) {
   return new Response(html, {
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store'
+      ...PUBLIC_SECURITY_HEADERS,
+      'Content-Security-Policy': PUBLIC_HTML_CSP
     }
   });
 }
 
-function jsonResponse(body, status = 200) {
+function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
-      'Content-Type': 'application/json; charset=utf-8'
+      'Content-Type': 'application/json; charset=utf-8',
+      ...PUBLIC_SECURITY_HEADERS,
+      ...extraHeaders
     }
   });
 }
@@ -3674,7 +3699,7 @@ export async function handlePublicPageGet(db, tenantId, rawPage, url) {
       status: 301,
       headers: {
         Location: dest,
-        'Cache-Control': 'no-store'
+        ...PUBLIC_SECURITY_HEADERS
       }
     });
   }
@@ -3767,9 +3792,25 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
   const user = resolved.user;
 
   const ip = request.headers.get('CF-Connecting-IP') || 'anon';
+  const page = normalizePageKey(rawPage);
   const allowed = await checkPublicRateLimit(db, user.id, ip);
   if (!allowed) {
-    return jsonResponse({ ok: false, error: 'Demasiados envíos en poco tiempo. Esperá unos minutos.' }, 429);
+    return jsonResponse(
+      { ok: false, error: 'Demasiados envíos en poco tiempo. Esperá unos minutos.' },
+      429,
+      { 'Retry-After': '3600' }
+    );
+  }
+  const formCfg = PUBLIC_FORM_RATE_LIMITS[page];
+  if (formCfg) {
+    const formRl = await checkRateLimit(db, `pub_form:${page}:${user.id}:${ip}`, formCfg.max, formCfg.windowMs);
+    if (!formRl.allowed) {
+      return jsonResponse(
+        { ok: false, error: 'Demasiados envíos en este formulario. Esperá unos minutos antes de reintentar.' },
+        429,
+        { 'Retry-After': String(Math.ceil(formCfg.windowMs / 1000)) }
+      );
+    }
   }
 
   let body;
@@ -3779,7 +3820,6 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
     return jsonResponse({ ok: false, error: 'Datos inválidos.' }, 400);
   }
 
-  const page = normalizePageKey(rawPage);
   const usted = user.formal_address === 'usted';
 
   if (page !== 'alta_instructor' && ['inscripcion', 'prueba', 'examen_form', 'torneo_form', 'catalogo'].includes(page)) {
@@ -3814,19 +3854,26 @@ export async function handlePublicPagePost(db, tenantId, rawPage, request, urlOp
         return jsonResponse({ ok: false, error: 'Demasiados intentos de PIN. Esperá 5 minutos.' }, 429);
       }
       const target = await db
-        .prepare('SELECT * FROM users WHERE (login_handle = ? OR id = ?) AND status = "Activo" LIMIT 1')
+        .prepare("SELECT * FROM users WHERE (login_handle = ? OR id = ?) AND status = 'Activo' LIMIT 1")
         .bind(targetId, targetId)
         .first();
       if (!target || (user.role !== 'master' && target.superior_id !== user.id)) {
         return jsonResponse({ ok: false, error: 'Usuario no encontrado en esta línea.' }, 404);
       }
-      const computed = await (async () => {
-        const data = new TextEncoder().encode(`${target.pin_salt}:${pin}`);
-        const digest = await crypto.subtle.digest('SHA-256', data);
-        return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-      })();
-      if (!timingSafeEqualHex(computed, target.pin_hash)) {
+      const pinCheck = await verifyPin(pin, target.pin_salt, target.pin_hash);
+      if (!pinCheck.valid) {
         return jsonResponse({ ok: false, error: 'PIN incorrecto.' }, 401);
+      }
+      if (pinCheck.needsUpgrade) {
+        try {
+          const upgraded = await hashPinWithSalt(pin);
+          await db
+            .prepare("UPDATE users SET pin_salt = ?, pin_hash = ?, updated_at = datetime('now') WHERE id = ?")
+            .bind(upgraded.salt, upgraded.hash, target.id)
+            .run();
+          target.pin_salt = upgraded.salt;
+          target.pin_hash = upgraded.hash;
+        } catch (_) {}
       }
 
       if (mode === 'load_existing') {

@@ -38,7 +38,6 @@ import {
   createFeedbackRequest,
   createSuperiorNotice,
   deleteCajaMovement,
-  deleteStudentTemp,
   editCajaMovement,
   examAddCandidate,
   examCloseAndPromote,
@@ -147,11 +146,21 @@ const CORS_HEADERS = {
   'Access-Control-Max-Age': '86400'
 };
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Cache-Control': 'no-store'
+};
+
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
+      ...SECURITY_HEADERS,
       ...CORS_HEADERS
     }
   });
@@ -162,7 +171,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return new Response(null, { status: 204, headers: { ...CORS_HEADERS, ...SECURITY_HEADERS } });
     }
 
     if (request.method === 'GET') {
@@ -184,7 +193,7 @@ export default {
           ok: true,
           service: 'chs-red-api',
           backendType: 'cloudflare-d1',
-          version: '1.28.1',
+          version: '1.28.2',
           serverTime: new Date().toISOString()
         });
       }
@@ -232,7 +241,7 @@ export default {
         if (action === 'BRIDGE_PULL_HUB_SUMMARY') return wrap(await handleBridgePullHubSummary(env.DB, payload));
         if (action === 'BRIDGE_PUSH_LIQ_EVENTS') return wrap(await handleBridgePushLiqEvents(env.DB, payload));
         if (action === 'BRIDGE_DELETE_TEST_EVENT') return wrap(await handleBridgeDeleteTestEvent(env.DB, payload));
-        if (action === 'BRIDGE_EXPORT_BACKUP') return wrap(await handleBridgeExportBackup(env.DB));
+        if (action === 'BRIDGE_EXPORT_BACKUP') return wrap(await handleBridgeExportBackup(env.DB, env));
         if (action === 'BRIDGE_TTS_SPEAK') return wrap(await handleBridgeTtsSpeak(env, payload));
         return wrap({ ok: false, errorCode: 'UNKNOWN_ACTION', error: `Acción bridge desconocida: ${action}` });
       }
@@ -357,9 +366,6 @@ export default {
       }
       if (action === 'PWA_MERGE_STUDENTS') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => mergeStudents(env.DB, user, payload)));
-      }
-      if (action === 'PWA_DELETE_STUDENT_TEST') {
-        return wrap(await deleteStudentTemp(env.DB, user, payload?.id));
       }
       if (action === 'PWA_PROVA_UPDATE_STATUS') {
         return wrap(await runWithIdempotency(env.DB, user.id, reqId, action, () => updateTrialStatus(env.DB, user, payload)));

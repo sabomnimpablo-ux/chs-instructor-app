@@ -1565,13 +1565,6 @@ export async function mergeStudents(db, user, payload) {
   };
 }
 
-export async function deleteStudentTemp(db, user, id) {
-  await db.prepare('DELETE FROM attendance WHERE tenant_id = ? AND student_id = ?').bind(user.id, id).run();
-  await db.prepare('DELETE FROM students WHERE tenant_id = ? AND id = ?').bind(user.id, id).run();
-  await refreshTenantRollup(db, user);
-  return { ok: true, data: { deleted: id } };
-}
-
 export async function updateTrialStatus(db, user, payload) {
   const provaId = cleanText(payload?.provaId);
   const stato = cleanText(payload?.stato || 'Reservada');
