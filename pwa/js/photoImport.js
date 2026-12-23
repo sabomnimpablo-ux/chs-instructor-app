@@ -4,27 +4,46 @@ import { normalizeBeltPreview, normalizeDateValue } from './spreadsheetParser.js
 
 export const ITFU_BELT_OPTIONS = BELT_LADDER_ES;
 
-function loadImageElement(file) {
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
+
+function loadImageViaObjectUrl(file) {
   return new Promise((resolve, reject) => {
-    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        URL.revokeObjectURL(url);
-        resolve(img);
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        reject(new Error(`No se pudo abrir la imagen ${file?.name || ''}. Probá sacar la foto directo con la cámara o elegir JPG/PNG.`));
-      };
-      img.src = url;
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      reject(new Error('NO_OBJECT_URL'));
       return;
     }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        source: img,
+        width: img.naturalWidth || img.width || 1,
+        height: img.naturalHeight || img.height || 1,
+        cleanup: () => URL.revokeObjectURL(url)
+      });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('OBJECT_URL_ERROR'));
+    };
+    img.src = url;
+  });
+}
+
+function loadImageViaFileReader(file) {
+  return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+      img.onload = () => {
+        resolve({
+          source: img,
+          width: img.naturalWidth || img.width || 1,
+          height: img.naturalHeight || img.height || 1,
+          cleanup: () => {}
+        });
+      };
+      img.onerror = () => reject(new Error(`No se pudo abrir la imagen ${file?.name || ''}. Probá sacar la foto directo con la cámara o elegir JPG/PNG.`));
       img.src = String(reader.result || '');
     };
     reader.onerror = () => reject(new Error('No se pudo leer el archivo de imagen.'));
@@ -32,40 +51,79 @@ function loadImageElement(file) {
   });
 }
 
-export async function compressImageFile(file, { maxDim = 1600, quality = 0.82 } = {}) {
-  if (!file) throw new Error('Seleccioná una foto primero.');
-  if (file.type && !/^image\//i.test(file.type)) {
-    throw new Error(`El archivo "${file.name || ''}" no es una imagen.`);
+async function decodeImageSource(file) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bmp = await createImageBitmap(file);
+      return {
+        source: bmp,
+        width: bmp.width || 1,
+        height: bmp.height || 1,
+        cleanup: () => {
+          try { bmp.close(); } catch (_) {}
+        }
+      };
+    } catch (_) {}
   }
 
-  const img = await loadImageElement(file);
-  const srcW = img.naturalWidth || img.width || 1;
-  const srcH = img.naturalHeight || img.height || 1;
-  const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
-  const targetW = Math.max(1, Math.round(srcW * scale));
-  const targetH = Math.max(1, Math.round(srcH * scale));
+  try {
+    return await loadImageViaObjectUrl(file);
+  } catch (_) {}
 
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx2d = canvas.getContext('2d');
-  if (!ctx2d) throw new Error('El navegador no pudo preparar la foto.');
-  ctx2d.fillStyle = '#FFFFFF';
-  ctx2d.fillRect(0, 0, targetW, targetH);
-  ctx2d.drawImage(img, 0, 0, targetW, targetH);
+  return loadImageViaFileReader(file);
+}
 
-  const dataUrl = canvas.toDataURL('image/jpeg', quality);
-  const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
-  const sizeBytes = Math.round((base64.length * 3) / 4);
+export async function compressImageFile(file, { maxDim = 1400, quality = 0.78, maxBase64Len = 1200000 } = {}) {
+  if (!file) throw new Error('Seleccioná una foto primero.');
+  const hasMime = Boolean(file.type && String(file.type).trim());
+  if (hasMime && !/^image\//i.test(file.type)) {
+    throw new Error(`El archivo "${file.name || ''}" no es una imagen.`);
+  }
+  if (!hasMime && file.name && !IMAGE_EXT_RE.test(file.name)) {
+    throw new Error(`El archivo "${file.name}" no es una imagen válida.`);
+  }
 
-  return {
-    id: 'img-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
-    name: file.name || 'foto.jpg',
-    mimeType: 'image/jpeg',
-    data: base64,
-    dataUrl,
-    sizeBytes
+  const decoded = await decodeImageSource(file);
+  const renderScaled = (limitDim, q) => {
+    const scale = Math.min(1, limitDim / Math.max(decoded.width, decoded.height));
+    const targetW = Math.max(1, Math.round(decoded.width * scale));
+    const targetH = Math.max(1, Math.round(decoded.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx2d = canvas.getContext('2d');
+    if (!ctx2d) throw new Error('El navegador no pudo preparar la foto.');
+    ctx2d.fillStyle = '#FFFFFF';
+    ctx2d.fillRect(0, 0, targetW, targetH);
+    ctx2d.drawImage(decoded.source, 0, 0, targetW, targetH);
+    const dataUrl = canvas.toDataURL('image/jpeg', q);
+    canvas.width = 0;
+    canvas.height = 0;
+    const base64 = dataUrl.replace(/^data:image\/jpeg;base64,/, '');
+    return { dataUrl, base64 };
   };
+
+  try {
+    let out = renderScaled(maxDim, quality);
+    if (out.base64.length > maxBase64Len) {
+      out = renderScaled(Math.min(maxDim, 1024), 0.68);
+    }
+    if (out.base64.length > 1900000) {
+      out = renderScaled(800, 0.6);
+    }
+    const sizeBytes = Math.round((out.base64.length * 3) / 4);
+
+    return {
+      id: 'img-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+      name: file.name || 'foto.jpg',
+      mimeType: 'image/jpeg',
+      data: out.base64,
+      dataUrl: out.dataUrl,
+      sizeBytes
+    };
+  } finally {
+    decoded.cleanup();
+  }
 }
 
 function splitNamePair(rawName) {

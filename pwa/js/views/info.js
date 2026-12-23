@@ -580,8 +580,9 @@ export async function renderInfoView(container, ctx) {
         const rows = Array.isArray(aiData?.rows) ? aiData.rows : [];
         if (!rows.length) {
           playError();
-          ctx.toast(aiData?.reply || tr('No se detectaron alumnos.', 'Nessun allievo rilevato.'), 'warn');
-          return;
+          const msg = aiData?.reply || tr('No se detectaron alumnos.', 'Nessun allievo rilevato.');
+          ctx.toast(msg, 'warn');
+          return { error: msg };
         }
         const doubts = rows.reduce((s, r) => s + (Array.isArray(r.dudosos) ? r.dudosos.length : 0), 0);
         ctx.closeModal();
@@ -635,7 +636,7 @@ export async function renderInfoView(container, ctx) {
           });
           return;
         }
-        handleAiResult(res?.data || {}, images, aiOrigin);
+        return handleAiResult(res?.data || {}, images, aiOrigin);
       };
 
       openContextualAiCaptureModal(ctx, {

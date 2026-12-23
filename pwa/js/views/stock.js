@@ -1448,8 +1448,9 @@ export async function renderStockView(container, ctx) {
         const list = Array.isArray(aiData?.items) ? aiData.items : [];
         if (!list.length) {
           playError();
-          ctx.toast(aiData?.reply || tr('No se detectaron artículos.', 'Nessun articolo rilevato.'), 'warn');
-          return;
+          const msg = aiData?.reply || tr('No se detectaron artículos.', 'Nessun articolo rilevato.');
+          ctx.toast(msg, 'warn');
+          return { error: msg };
         }
         ctx.closeModal();
         const hasDoubts = list.some((it) => Array.isArray(it.dudosos) && it.dudosos.length > 0);
@@ -1468,7 +1469,7 @@ export async function renderStockView(container, ctx) {
           });
           return;
         }
-        handleInvResult(res?.data || {});
+        return handleInvResult(res?.data || {});
       };
       openContextualAiCaptureModal(ctx, {
         title: tr('Cargar Inventario con IA', 'Carica Magazzino con IA'),
@@ -1496,8 +1497,9 @@ export async function renderStockView(container, ctx) {
         const list = Array.isArray(aiData?.items) ? aiData.items : [];
         if (!list.length) {
           playError();
-          ctx.toast(aiData?.reply || tr('No se detectaron pedidos.', 'Nessun ordine rilevato.'), 'warn');
-          return;
+          const msg = aiData?.reply || tr('No se detectaron pedidos.', 'Nessun ordine rilevato.');
+          ctx.toast(msg, 'warn');
+          return { error: msg };
         }
         ctx.closeModal();
         const hasDoubts = list.some((it) => Array.isArray(it.dudosos) && it.dudosos.length > 0);
@@ -1516,7 +1518,7 @@ export async function renderStockView(container, ctx) {
           });
           return;
         }
-        handlePedResult(res?.data || {});
+        return handlePedResult(res?.data || {});
       };
       openContextualAiCaptureModal(ctx, {
         title: tr('Cargar Pedidos con IA', 'Carica Ordini con IA'),

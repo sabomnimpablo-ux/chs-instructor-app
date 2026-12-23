@@ -12,8 +12,11 @@ function esc(v) {
 
 async function processDojangLogoFile(file) {
   if (!file) throw new Error('No se seleccionó ningún archivo.');
-  const allowed = ['image/png', 'image/jpeg', 'image/webp'];
-  if (!allowed.includes(file.type)) {
+  const hasMime = Boolean(file.type && String(file.type).trim());
+  if (hasMime && !/^image\//i.test(file.type)) {
+    throw new Error('Formato no soportado. Usá PNG, JPG o WebP.');
+  }
+  if (!hasMime && file.name && !/\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(file.name)) {
     throw new Error('Formato no soportado. Usá PNG, JPG o WebP.');
   }
   if (file.size > 8 * 1024 * 1024) {
@@ -84,6 +87,8 @@ async function processDojangLogoFile(file) {
       break;
     }
   }
+  canvas.width = 0;
+  canvas.height = 0;
   if (!outUri) {
     throw new Error('El logo sigue siendo muy pesado. Probá con una imagen más simple.');
   }
@@ -273,8 +278,10 @@ export async function openDojangProfileModal(ctx, onSaved) {
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                   <small class="hint" style="font-weight:700;">Logo del salón / gimnasio (opcional · tarjetas)</small>
                   <div style="display:flex;gap:6px;align-items:center;">
-                    <input type="file" accept="image/png,image/jpeg,image/webp" hidden data-dp-logo-file="${di}">
-                    <button type="button" class="btn btn-outline btn-sm" data-dp-logo-pick="${di}">📷 ${d.logoDataUri ? 'Cambiar' : 'Subir logo'}</button>
+                    <label class="btn btn-outline btn-sm btn-file-label">
+                      📷 ${d.logoDataUri ? 'Cambiar' : 'Subir logo'}
+                      <input type="file" accept="image/*" data-dp-logo-file="${di}">
+                    </label>
                     ${d.logoDataUri ? `<button type="button" class="btn btn-outline btn-sm" data-dp-logo-del="${di}">Quitar</button>` : ''}
                   </div>
                 </div>
@@ -320,18 +327,11 @@ export async function openDojangProfileModal(ctx, onSaved) {
         el.addEventListener('input', () => { dojangs[Number(el.dataset.dpDNotas)].notas = el.value; });
       });
 
-      listWrap.querySelectorAll('[data-dp-logo-pick]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          playTap();
-          const di = Number(btn.dataset.dpLogoPick);
-          listWrap.querySelector(`[data-dp-logo-file="${di}"]`)?.click();
-        });
-      });
-
       listWrap.querySelectorAll('[data-dp-logo-file]').forEach((input) => {
         input.addEventListener('change', async () => {
           const di = Number(input.dataset.dpLogoFile);
           const file = input.files?.[0];
+          input.value = '';
           if (!file) return;
           try {
             const { logoDataUri, logoBg } = await processDojangLogoFile(file);

@@ -497,8 +497,9 @@ export async function renderCajaView(container, ctx) {
             : [];
         if (!items.length) {
           playError();
-          ctx.toast(aiData?.reply || tr('No se detectaron movimientos de Caja.', 'Nessun movimento rilevato.'), 'warn');
-          return;
+          const msg = aiData?.reply || tr('No se detectaron movimientos de Caja.', 'Nessun movimento rilevato.');
+          ctx.toast(msg, 'warn');
+          return { error: msg };
         }
         ctx.closeModal();
         if (items.length === 1) {
@@ -523,7 +524,7 @@ export async function renderCajaView(container, ctx) {
           });
           return;
         }
-        handleCajaAiResult(res?.data || {});
+        return handleCajaAiResult(res?.data || {});
       };
 
       openContextualAiCaptureModal(ctx, {

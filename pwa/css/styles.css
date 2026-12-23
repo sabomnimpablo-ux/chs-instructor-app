@@ -1154,6 +1154,45 @@ html, body {
   border: 0;
 }
 
+.btn-file-label {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.btn-file-label > input[type="file"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  border: 0;
+  font-size: 0;
+}
+
+.btn-file-label.is-disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.field label.btn {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.field label.btn-sm {
+  font-size: 0.8rem;
+}
+
+.field label.btn-primary {
+  color: var(--primary-text);
+}
+
 .topbar-ia-btn.is-active {
   border-color: var(--accent);
   color: var(--accent);

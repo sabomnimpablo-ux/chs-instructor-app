@@ -6,6 +6,7 @@ import { playError, playSuccess, playTap } from './sound.js';
 import { getConfig, getRedAdminSession, setRedAdminSession } from './storage.js';
 
 export const DEFAULT_RED_API_URL = 'https://chs-red-api.chs-red-api.workers.dev';
+let gasBotVisionUnsupported = false;
 
 function esc(v) {
   return String(v ?? '')
@@ -239,11 +240,16 @@ export function openQuickRedAiConnectModal(ctx, onConnected) {
           profile: res.data.profile
         });
         playSuccess();
-        ctx.closeModal();
+        if (btn) {
+          btn.textContent = tr('Analizando con IA...', 'Analisi con IA...');
+        }
         if (typeof onConnected === 'function') await onConnected();
+        if (document.body.contains(formEl)) {
+          ctx.closeModal();
+        }
       } catch (err) {
         playError();
-        if (btn) {
+        if (document.body.contains(formEl) && btn) {
           btn.disabled = false;
           btn.textContent = tr('Conectar y analizar', 'Connetti e analizza');
         }
@@ -287,44 +293,51 @@ export async function callContextualAi({ context = 'auto', images = [], text = '
   }
 
   // Arezzo (gas_bot): intentar nativo primero; si no existe, usar Red CHS stateless
-  try {
-    const res = await callApi('PWA_AI_ANALYZE_IMAGE', bodyPayload, { timeoutMs: 45000 });
-    return { data: res?.data || {} };
-  } catch (err) {
-    const isUnsupported = err?.errorCode === 'UNKNOWN_ACTION' || /desconocida|unknown/i.test(String(err?.message || ''));
-    if (!isUnsupported) {
-      if (!hasImgs && cleanText) {
-        return { data: runLocalFallback(context, cleanText, statelessMeta) };
+  if (!gasBotVisionUnsupported) {
+    try {
+      const res = await callApi('PWA_AI_ANALYZE_IMAGE', bodyPayload, { timeoutMs: 45000 });
+      return { data: res?.data || {} };
+    } catch (err) {
+      const isUnsupported = err?.errorCode === 'UNKNOWN_ACTION' || /desconocida|unknown/i.test(String(err?.message || ''));
+      if (!isUnsupported) {
+        if (!hasImgs && cleanText) {
+          return { data: runLocalFallback(context, cleanText, statelessMeta) };
+        }
+        throw err;
       }
-      throw err;
+      gasBotVisionUnsupported = true;
     }
-    if (!hasValidRedAiSession()) {
+  }
+
+  if (!hasValidRedAiSession()) {
+    return { needsRedConnect: true };
+  }
+  try {
+    const redRes = await callRedAdminApi(
+      'PWA_AI_ANALYZE_IMAGE',
+      {
+        ...bodyPayload,
+        stateless: true,
+        statelessContext: statelessMeta || {
+          sedes: getProfile().sedes || [],
+          accounts: getProfile().accounts || [],
+          currency: getProfile().currency || 'EUR',
+          currencySymbol: getCurrencySymbol(),
+          locale: getProfile().locale || 'it-IT',
+          formalAddress: getProfile().formalAddress || 'vos'
+        }
+      },
+      { timeoutMs: 45000 }
+    );
+    return { data: redRes?.data || {} };
+  } catch (redErr) {
+    if (redErr?.errorCode === 'AUTH_EXPIRED') {
       return { needsRedConnect: true };
     }
-    try {
-      const redRes = await callRedAdminApi(
-        'PWA_AI_ANALYZE_IMAGE',
-        {
-          ...bodyPayload,
-          stateless: true,
-          statelessContext: statelessMeta || {
-            sedes: getProfile().sedes || [],
-            accounts: getProfile().accounts || [],
-            currency: getProfile().currency || 'EUR',
-            currencySymbol: getCurrencySymbol(),
-            locale: getProfile().locale || 'it-IT',
-            formalAddress: getProfile().formalAddress || 'vos'
-          }
-        },
-        { timeoutMs: 45000 }
-      );
-      return { data: redRes?.data || {} };
-    } catch (redErr) {
-      if (!hasImgs && cleanText) {
-        return { data: runLocalFallback(context, cleanText, statelessMeta) };
-      }
-      throw redErr;
+    if (!hasImgs && cleanText) {
+      return { data: runLocalFallback(context, cleanText, statelessMeta) };
     }
+    throw redErr;
   }
 }
 
@@ -355,11 +368,15 @@ export function openContextualAiCaptureModal(
       <div class="alert-box alert-blue" style="margin:0;font-size:0.83rem;">${esc(hint)}</div>
 
       <div class="grid-2">
-        <button type="button" id="ctx-ai-cam-btn" class="btn btn-primary btn-lg">📸 ${tr('Sacar foto', 'Scatta foto')}</button>
-        <button type="button" id="ctx-ai-gal-btn" class="btn btn-outline btn-lg">🖼️ ${tr('Galería (máx. 5)', 'Galleria (max 5)')}</button>
+        <label class="btn btn-primary btn-lg btn-file-label">
+          📸 ${tr('Sacar foto', 'Scatta foto')}
+          <input id="ctx-ai-cam-in" type="file" accept="image/*" capture="environment">
+        </label>
+        <label class="btn btn-outline btn-lg btn-file-label">
+          🖼️ ${tr('Galería (máx. 5)', 'Galleria (max 5)')}
+          <input id="ctx-ai-gal-in" type="file" accept="image/*" multiple>
+        </label>
       </div>
-      <input id="ctx-ai-cam-in" class="sr-only" type="file" accept="image/*" capture="environment">
-      <input id="ctx-ai-gal-in" class="sr-only" type="file" accept="image/*" multiple>
 
       <div class="field" style="margin-top:4px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
@@ -378,10 +395,12 @@ export function openContextualAiCaptureModal(
       ${
         allowExcel
           ? `<div class="grid-2" style="margin-top:2px;">
-               <button type="button" id="ctx-ai-xls-btn" class="btn btn-outline btn-sm">📄 ${tr('Subir Excel / CSV', 'Carica Excel / CSV')}</button>
+               <label class="btn btn-outline btn-sm btn-file-label">
+                 📄 ${tr('Subir Excel / CSV', 'Carica Excel / CSV')}
+                 <input id="ctx-ai-xls-in" type="file" accept=".xlsx,.csv,.tsv,.txt">
+               </label>
                <button type="button" id="ctx-ai-paste-btn" class="btn btn-outline btn-sm">📋 ${tr('Pegar tabla', 'Incolla tabella')}</button>
-             </div>
-             <input id="ctx-ai-xls-in" class="sr-only" type="file" accept=".xlsx,.csv,.tsv,.txt">`
+             </div>`
           : ''
       }
 
@@ -404,6 +423,12 @@ export function openContextualAiCaptureModal(
       busy = flag;
       modalEl.querySelectorAll('button').forEach((b) => {
         b.disabled = flag;
+      });
+      modalEl.querySelectorAll('input[type="file"]').forEach((inp) => {
+        inp.disabled = flag;
+      });
+      modalEl.querySelectorAll('.btn-file-label').forEach((lbl) => {
+        lbl.classList.toggle('is-disabled', flag);
       });
       if (statusEl) {
         statusEl.textContent = msg;
@@ -432,43 +457,38 @@ export function openContextualAiCaptureModal(
         setBusy(true, tr('Analizando con IA...', 'Analisi con IA...'));
         const caption = String(voiceTxt?.value || '').trim();
         if (typeof onPhotos === 'function') {
-          await onPhotos(compressed, caption);
+          const outcome = await onPhotos(compressed, caption);
+          if (outcome?.error && document.body.contains(modalEl)) {
+            showErr(outcome.error);
+          }
         }
       } catch (err) {
         playError();
-        setBusy(false);
-        showErr(err?.message || (usted ? 'No se pudo procesar la foto.' : 'No pude procesar la foto.'));
+        if (document.body.contains(modalEl)) {
+          showErr(err?.message || (usted ? 'No se pudo procesar la foto.' : 'No pude procesar la foto.'));
+        }
+      } finally {
+        if (document.body.contains(modalEl)) {
+          setBusy(false);
+        }
       }
     };
 
-    modalEl.querySelector('#ctx-ai-cam-btn')?.addEventListener('click', () => {
-      playTap();
-      if (camIn) {
-        camIn.value = '';
-        camIn.click();
-      }
+    camIn?.addEventListener('change', (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = '';
+      processPhotoFiles(files);
     });
-    modalEl.querySelector('#ctx-ai-gal-btn')?.addEventListener('click', () => {
-      playTap();
-      if (galIn) {
-        galIn.value = '';
-        galIn.click();
-      }
+    galIn?.addEventListener('change', (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = '';
+      processPhotoFiles(files);
     });
-
-    camIn?.addEventListener('change', (e) => processPhotoFiles(e.target.files));
-    galIn?.addEventListener('change', (e) => processPhotoFiles(e.target.files));
 
     if (allowExcel) {
-      modalEl.querySelector('#ctx-ai-xls-btn')?.addEventListener('click', () => {
-        playTap();
-        if (xlsIn) {
-          xlsIn.value = '';
-          xlsIn.click();
-        }
-      });
       xlsIn?.addEventListener('change', async (e) => {
         const f = e.target.files?.[0];
+        e.target.value = '';
         if (f && typeof onExcelFile === 'function') {
           await onExcelFile(f);
         }
@@ -540,12 +560,20 @@ export function openContextualAiCaptureModal(
       setBusy(true, tr('Interpretando con IA...', 'Analisi con IA...'));
       try {
         if (typeof onVoiceText === 'function') {
-          await onVoiceText(txt);
+          const outcome = await onVoiceText(txt);
+          if (outcome?.error && document.body.contains(modalEl)) {
+            showErr(outcome.error);
+          }
         }
       } catch (err) {
         playError();
-        setBusy(false);
-        showErr(err?.message || tr('No se pudo interpretar.', 'Impossibile interpretare.'));
+        if (document.body.contains(modalEl)) {
+          showErr(err?.message || tr('No se pudo interpretar.', 'Impossibile interpretare.'));
+        }
+      } finally {
+        if (document.body.contains(modalEl)) {
+          setBusy(false);
+        }
       }
     });
   });

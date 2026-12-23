@@ -626,7 +626,76 @@ export async function renderIaView(container, ctx) {
     }
   }
 
-  async function handleAttachPhotos(fileList) {
+  async function applyPhotoAnalyzeResult(res, compressed) {
+    const d = res?.data || {};
+    const intent = d.intent || 'unknown';
+    const aId = 'a-img-' + Date.now();
+
+    if (intent === 'students') {
+      const rows = Array.isArray(d.rows) ? d.rows : [];
+      const doubts = rows.reduce((s, r) => s + (Array.isArray(r.dudosos) ? r.dudosos.length : 0), 0);
+      sessionThumbs.set(aId, compressed);
+      const studentsCtx = await loadStudentsContext();
+      const fallbackSede = studentsCtx.sedes[0] || 'Sede Principal';
+
+      if (rows.length >= 1 && rows.length <= 3 && doubts === 0) {
+        const actions = rows.map((r) => ({
+          tool: 'UPSERT_STUDENT',
+          cognomeNome: [r.apellido, r.nombre].filter(Boolean).join(' ').trim() || r.cognomeNome || '',
+          sede: r.sede || fallbackSede,
+          turno: r.turno || '',
+          grado: r.grado || '10° Gup (Blanco)',
+          cellulare: r.cellulare || '',
+          dni: r.dni || '',
+          dataDiNascita: r.dataDiNascita || '',
+          tutor: r.tutor || '',
+          tutorTelefono: r.tutorTelefono || '',
+          noteFamiglia: r.noteFamiglia || ''
+        }));
+        messages.push({
+          id: aId,
+          role: 'assistant',
+          text: d.reply || `Leí **${rows.length}** alumno${rows.length === 1 ? '' : 's'} de la foto. Podés confirmar directo o editar antes de guardar.`,
+          actions,
+          reviewPayload: {
+            aiOrigin: 'photo',
+            aiRows: rows,
+            aiWarnings: Array.isArray(d.advertencias) ? d.advertencias : []
+          },
+          ts: new Date().toISOString()
+        });
+      } else {
+        messages.push({
+          id: aId,
+          role: 'assistant',
+          text:
+            d.reply ||
+            `Leí **${rows.length}** alumno${rows.length === 1 ? '' : 's'}${doubts > 0 ? ` (${doubts} dato${doubts === 1 ? '' : 's'} para revisar)` : ''}. Tocá el botón para revisar y confirmar.`,
+          actions: [],
+          reviewPayload: {
+            aiOrigin: 'photo',
+            aiRows: rows,
+            aiWarnings: Array.isArray(d.advertencias) ? d.advertencias : []
+          },
+          ts: new Date().toISOString()
+        });
+      }
+    } else {
+      const actions = Array.isArray(d.actions) ? d.actions : [];
+      messages.push({
+        id: aId,
+        role: 'assistant',
+        text: d.reply || 'Analicé la imagen.',
+        actions,
+        ts: new Date().toISOString()
+      });
+    }
+
+    saveHistorySafe(messages);
+    playSuccess();
+  }
+
+  async function handleAttachPhotos(fileList, attachModalEl = null) {
     const files = Array.from(fileList || []).slice(0, 5);
     if (!files.length) return;
     if (isOfflineEffective() && getConfig().mode !== 'demo') {
@@ -640,147 +709,119 @@ export async function renderIaView(container, ctx) {
     if (inputEl) inputEl.value = '';
 
     playTap();
-    ctx.closeModal();
+    const setAttachModalBusy = (flag, msg = '') => {
+      if (!attachModalEl || !document.body.contains(attachModalEl)) return;
+      attachModalEl.querySelectorAll('button').forEach((b) => { b.disabled = flag; });
+      attachModalEl.querySelectorAll('input[type="file"]').forEach((inp) => { inp.disabled = flag; });
+      attachModalEl.querySelectorAll('.btn-file-label').forEach((lbl) => { lbl.classList.toggle('is-disabled', flag); });
+      const stEl = attachModalEl.querySelector('#ia-att-status');
+      const errEl = attachModalEl.querySelector('#ia-att-err');
+      if (stEl) {
+        stEl.textContent = msg;
+        stEl.classList.toggle('hidden', !flag || !msg);
+      }
+      if (flag && errEl) errEl.classList.add('hidden');
+    };
 
-    const uId = 'u-img-' + Date.now();
-    busy = true;
-    busyLabel = 'Preparando imagen...';
-    backendNotice = '';
-    render();
+    const showAttachModalErr = (msg) => {
+      if (!attachModalEl || !document.body.contains(attachModalEl)) return false;
+      const errEl = attachModalEl.querySelector('#ia-att-err');
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+        return true;
+      }
+      return false;
+    };
 
+    let compressed = [];
+    setAttachModalBusy(true, 'Preparando imagen...');
     try {
-      const compressed = [];
       for (const f of files) {
         compressed.push(await compressImageFile(f));
       }
+    } catch (prepErr) {
+      playError();
+      setAttachModalBusy(false);
+      if (!showAttachModalErr(prepErr?.message || 'No se pudo procesar la foto.')) {
+        ctx.toast(prepErr?.message || 'No se pudo procesar la foto.', 'err');
+      }
+      return;
+    }
 
-      sessionThumbs.set(uId, compressed);
-      messages.push({
-        id: uId,
-        role: 'user',
-        text: caption
-          ? `📷 Foto enviada (${compressed.length}): ${caption}`
-          : `📷 Foto${compressed.length > 1 ? `s (${compressed.length})` : ''} enviada${compressed.length > 1 ? 's' : ''}`,
-        actions: [],
-        thumbCount: compressed.length,
-        ts: new Date().toISOString()
+    ctx.closeModal();
+
+    const uId = 'u-img-' + Date.now();
+    sessionThumbs.set(uId, compressed);
+    messages.push({
+      id: uId,
+      role: 'user',
+      text: caption
+        ? `📷 Foto enviada (${compressed.length}): ${caption}`
+        : `📷 Foto${compressed.length > 1 ? `s (${compressed.length})` : ''} enviada${compressed.length > 1 ? 's' : ''}`,
+      actions: [],
+      thumbCount: compressed.length,
+      ts: new Date().toISOString()
+    });
+    saveHistorySafe(messages);
+
+    busy = true;
+    busyLabel = 'Analizando foto con IA...';
+    backendNotice = '';
+    render();
+
+    const statelessMeta = {
+      sedes: profile.sedes || [],
+      accounts: profile.accounts || [],
+      currency: profile.currency || 'EUR',
+      currencySymbol: getCurrencySymbol(),
+      locale: profile.locale || 'it-IT',
+      formalAddress: profile.formalAddress || 'vos'
+    };
+
+    try {
+      const res = await callContextualAi({
+        context: 'auto',
+        images: compressed,
+        caption,
+        statelessMeta
       });
-      saveHistorySafe(messages);
-
-      busyLabel = 'Analizando foto con IA...';
-      render();
-
-      const runAnalyze = async () => {
-        const res = await callContextualAi({
-          context: 'auto',
-          images: compressed,
-          caption,
-          statelessMeta: {
-            sedes: profile.sedes || [],
-            accounts: profile.accounts || [],
-            currency: profile.currency || 'EUR',
-            currencySymbol: getCurrencySymbol(),
-            locale: profile.locale || 'it-IT',
-            formalAddress: profile.formalAddress || 'vos'
-          }
-        });
-        if (res?.needsRedConnect) {
-          busy = false;
-          busyLabel = '';
+      if (res?.needsRedConnect) {
+        busy = false;
+        busyLabel = '';
+        if (!destroyed) render();
+        openQuickRedAiConnectModal(ctx, async () => {
+          busy = true;
+          busyLabel = 'Analizando foto con IA...';
           if (!destroyed) render();
-          openQuickRedAiConnectModal(ctx, async () => {
-            busy = true;
-            busyLabel = 'Analizando foto con IA...';
-            if (!destroyed) render();
+          try {
             const retryRes = await callContextualAi({
               context: 'auto',
               images: compressed,
               caption,
-              statelessMeta: {
-                sedes: profile.sedes || [],
-                accounts: profile.accounts || [],
-                currency: profile.currency || 'EUR',
-                currencySymbol: getCurrencySymbol(),
-                locale: profile.locale || 'it-IT',
-                formalAddress: profile.formalAddress || 'vos'
-              }
+              statelessMeta
             });
-            return retryRes;
-          });
-          return null;
-        }
-        return res;
-      };
-
-      const res = await runAnalyze();
-      if (!res) return;
-
-      const d = res?.data || {};
-      const intent = d.intent || 'unknown';
-      const aId = 'a-img-' + Date.now();
-
-      if (intent === 'students') {
-        const rows = Array.isArray(d.rows) ? d.rows : [];
-        const doubts = rows.reduce((s, r) => s + (Array.isArray(r.dudosos) ? r.dudosos.length : 0), 0);
-        sessionThumbs.set(aId, compressed);
-        const studentsCtx = await loadStudentsContext();
-        const fallbackSede = studentsCtx.sedes[0] || 'Sede Principal';
-
-        if (rows.length >= 1 && rows.length <= 3 && doubts === 0) {
-          const actions = rows.map((r) => ({
-            tool: 'UPSERT_STUDENT',
-            cognomeNome: [r.apellido, r.nombre].filter(Boolean).join(' ').trim() || r.cognomeNome || '',
-            sede: r.sede || fallbackSede,
-            turno: r.turno || '',
-            grado: r.grado || '10° Gup (Blanco)',
-            cellulare: r.cellulare || '',
-            dni: r.dni || '',
-            dataDiNascita: r.dataDiNascita || '',
-            tutor: r.tutor || '',
-            tutorTelefono: r.tutorTelefono || '',
-            noteFamiglia: r.noteFamiglia || ''
-          }));
-          messages.push({
-            id: aId,
-            role: 'assistant',
-            text: d.reply || `Leí **${rows.length}** alumno${rows.length === 1 ? '' : 's'} de la foto. Podés confirmar directo o editar antes de guardar.`,
-            actions,
-            reviewPayload: {
-              aiOrigin: 'photo',
-              aiRows: rows,
-              aiWarnings: Array.isArray(d.advertencias) ? d.advertencias : []
-            },
-            ts: new Date().toISOString()
-          });
-        } else {
-          messages.push({
-            id: aId,
-            role: 'assistant',
-            text:
-              d.reply ||
-              `Leí **${rows.length}** alumno${rows.length === 1 ? '' : 's'}${doubts > 0 ? ` (${doubts} dato${doubts === 1 ? '' : 's'} para revisar)` : ''}. Tocá el botón para revisar y confirmar.`,
-            actions: [],
-            reviewPayload: {
-              aiOrigin: 'photo',
-              aiRows: rows,
-              aiWarnings: Array.isArray(d.advertencias) ? d.advertencias : []
-            },
-            ts: new Date().toISOString()
-          });
-        }
-      } else {
-        const actions = Array.isArray(d.actions) ? d.actions : [];
-        messages.push({
-          id: aId,
-          role: 'assistant',
-          text: d.reply || 'Analicé la imagen.',
-          actions,
-          ts: new Date().toISOString()
+            await applyPhotoAnalyzeResult(retryRes, compressed);
+          } catch (retryErr) {
+            playError();
+            messages.push({
+              id: 'a-img-err-' + Date.now(),
+              role: 'assistant',
+              text: `⚠️ ${retryErr?.message || 'No se pudo analizar la foto.'}`,
+              actions: [],
+              ts: new Date().toISOString()
+            });
+            saveHistorySafe(messages);
+          } finally {
+            busy = false;
+            busyLabel = '';
+            if (!destroyed) render();
+          }
         });
+        return;
       }
 
-      saveHistorySafe(messages);
-      playSuccess();
+      await applyPhotoAnalyzeResult(res, compressed);
     } catch (err) {
       playError();
       messages.push({
@@ -879,33 +920,44 @@ export async function renderIaView(container, ctx) {
             ? 'Envíe una foto (lista de alumnos, ficha o ticket/comprobante de Caja) o suba su planilla Excel.'
             : 'Mandá una foto (lista de alumnos, ficha o ticket/comprobante de Caja) o subí tu planilla Excel.'}
         </div>
-        <button type="button" id="ia-att-cam-btn" class="btn btn-primary btn-lg">
+        <label class="btn btn-primary btn-lg btn-file-label">
           📸 Sacar foto (alumnos o ticket)
-        </button>
-        <button type="button" id="ia-att-gal-btn" class="btn btn-outline btn-lg">
+          <input id="ia-att-cam" type="file" accept="image/*" capture="environment">
+        </label>
+        <label class="btn btn-outline btn-lg btn-file-label">
           🖼️ Elegir foto(s) de galería (máx. 5)
-        </button>
-        <button type="button" id="ia-att-xls-btn" class="btn btn-outline btn-lg">
+          <input id="ia-att-gal" type="file" accept="image/*" multiple>
+        </label>
+        <label class="btn btn-outline btn-lg btn-file-label">
           📄 Subir Excel / CSV de alumnos
-        </button>
-        <input id="ia-att-cam" class="sr-only" type="file" accept="image/*" capture="environment">
-        <input id="ia-att-gal" class="sr-only" type="file" accept="image/*" multiple>
-        <input id="ia-att-xls" class="sr-only" type="file" accept=".xlsx,.csv,.tsv,.txt">
+          <input id="ia-att-xls" type="file" accept=".xlsx,.csv,.tsv,.txt">
+        </label>
         <button type="button" id="ia-att-paste" class="btn btn-outline btn-sm">
           📋 Pegar filas desde Excel / Google Sheets
         </button>
+        <div id="ia-att-status" class="alert-box alert-blue hidden" style="margin:0;"></div>
+        <div id="ia-att-err" class="alert-box alert-red hidden" style="margin:0;"></div>
       </div>
     `;
     ctx.openModal('Adjuntar al Chat IA', html, (modalEl) => {
       const camIn = modalEl.querySelector('#ia-att-cam');
       const galIn = modalEl.querySelector('#ia-att-gal');
       const xlsIn = modalEl.querySelector('#ia-att-xls');
-      modalEl.querySelector('#ia-att-cam-btn')?.addEventListener('click', () => { if (camIn) { camIn.value = ''; camIn.click(); } });
-      modalEl.querySelector('#ia-att-gal-btn')?.addEventListener('click', () => { if (galIn) { galIn.value = ''; galIn.click(); } });
-      modalEl.querySelector('#ia-att-xls-btn')?.addEventListener('click', () => { if (xlsIn) { xlsIn.value = ''; xlsIn.click(); } });
-      camIn?.addEventListener('change', (e) => handleAttachPhotos(e.target.files));
-      galIn?.addEventListener('change', (e) => handleAttachPhotos(e.target.files));
-      xlsIn?.addEventListener('change', (e) => handleAttachExcel(e.target.files?.[0]));
+      camIn?.addEventListener('change', (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        handleAttachPhotos(files, modalEl);
+      });
+      galIn?.addEventListener('change', (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        handleAttachPhotos(files, modalEl);
+      });
+      xlsIn?.addEventListener('change', (e) => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        handleAttachExcel(f);
+      });
       modalEl.querySelector('#ia-att-paste')?.addEventListener('click', async () => {
         playTap();
         ctx.closeModal();

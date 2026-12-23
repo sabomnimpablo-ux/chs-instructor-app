@@ -1,14 +1,14 @@
 import { callApi, generateReqId, isOfflineEffective } from './api.js';
 import { renderBeltBadge } from './belts.js';
+import { callContextualAi, openQuickRedAiConnectModal } from './contextualAi.js';
 import { isIt, tr } from './i18n.js';
 import {
   ITFU_BELT_OPTIONS,
   aiRowsToWorkbook,
   compressImageFile,
-  extractStudentsFromPhotos,
   extractStudentsFromVoice
 } from './photoImport.js';
-import { getProfile, isArsProfile, isFeatureEnabled, isUsted } from './profile.js';
+import { getCurrencySymbol, getProfile, isArsProfile, isFeatureEnabled, isUsted } from './profile.js';
 import { playError, playSuccess, playTap } from './sound.js';
 import {
   IMPORT_FIELDS,
@@ -633,8 +633,16 @@ export function openStudentImportModal(
         }
       };
 
-      modalEl.querySelector('#import-camera-input')?.addEventListener('change', (e) => handlePhotoFiles(e.target.files));
-      modalEl.querySelector('#import-gallery-input')?.addEventListener('change', (e) => handlePhotoFiles(e.target.files));
+      modalEl.querySelector('#import-camera-input')?.addEventListener('change', (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        handlePhotoFiles(files);
+      });
+      modalEl.querySelector('#import-gallery-input')?.addEventListener('change', (e) => {
+        const files = Array.from(e.target.files || []);
+        e.target.value = '';
+        handlePhotoFiles(files);
+      });
 
       modalEl.querySelectorAll('[data-remove-photo]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -655,12 +663,18 @@ export function openStudentImportModal(
         state.busyText = 'Leyendo foto con IA...';
         state.errorMsg = '';
         renderModal();
-        try {
-          const out = await extractStudentsFromPhotos(state.photos, { docType: state.photoDocType });
+        const meta = {
+          sedes: availableSedes,
+          currency: getProfile().currency || 'EUR',
+          currencySymbol: getCurrencySymbol(),
+          locale: getProfile().locale || 'it-IT',
+          formalAddress: getProfile().formalAddress || 'vos'
+        };
+        const applyAiOut = (out) => {
           state.aiOrigin = 'photo';
-          state.aiRows = Array.isArray(out.rows) ? out.rows : [];
-          state.aiWarnings = Array.isArray(out.advertencias) ? out.advertencias : [];
-          state.aiEngine = out.engine || '';
+          state.aiRows = Array.isArray(out?.rows) ? out.rows : [];
+          state.aiWarnings = Array.isArray(out?.advertencias) ? out.advertencias : [];
+          state.aiEngine = out?.engine || '';
           state.busyText = '';
           if (!state.aiRows.length) {
             state.aiWarnings.unshift('No se detectaron alumnos legibles. Probá con más luz y la hoja derecha, o agregalos manualmente.');
@@ -668,6 +682,18 @@ export function openStudentImportModal(
           state.step = 'review';
           playSuccess();
           renderModal();
+        };
+        try {
+          const res = await callContextualAi({ context: 'alumnos', images: state.photos, statelessMeta: meta });
+          if (res?.needsRedConnect) {
+            state.busyText = '';
+            openQuickRedAiConnectModal(ctx, async () => {
+              const retryRes = await callContextualAi({ context: 'alumnos', images: state.photos, statelessMeta: meta });
+              applyAiOut(retryRes?.data || {});
+            });
+            return;
+          }
+          applyAiOut(res?.data || {});
         } catch (err) {
           state.busyText = '';
           playError();

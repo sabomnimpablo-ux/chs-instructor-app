@@ -1,22 +1,36 @@
 {
   "schema_version": 1,
   "workspace": "App",
-  "updated_at": "2026-12-20T20:42:00.000Z",
+  "updated_at": "2026-12-22T16:31:30.000Z",
   "privacy": "0_PII",
   "status": "ok",
-  "summary": "Desplegados PWA v49 (67a2fca2, filtros Opción B y ordenamiento en Exámenes/Stock), chs-red-api v1.23.0 (6bc22dad) y D1 0016 (0 filas Kup). Smoke HTTP en vivo pendiente por timeout de red hacia pages.dev/workers.dev.",
+  "summary": "En vivo en producción: PWA v55 (d9523403, reparación integral de carga de fotos con <label> nativo, compresión adaptativa y soporte Workers AI items[]), chs-red-api v1.28.1 (e25ae1ef), D1 0017 (doble_graduacion) y puente CHS Internacional en vivo.",
   "metrics": {
-    "pwa_version": "v49",
-    "worker_version": "1.23.0",
-    "d1_migration": "0016_students_exam_gup_dates",
+    "pwa_version": "v55",
+    "worker_version": "1.28.1",
+    "d1_migration": "0017_students_doble_graduacion",
     "hub_d1_flows_ready": 4,
     "bridge_hub_summary": "BRIDGE_PULL_HUB_SUMMARY",
-    "gas_bot_ref_version": "v8.36"
+    "gas_bot_ref_version": "v8.39"
   },
   "upcoming_dates": [],
-  "open_items_count": 11,
+  "open_items_count": 9,
   "alerts": [
-    "Verificación HTTP/móvil en vivo de workers.dev y pages.dev pendiente: timeout desde host hacia 188.114.96.5/97.5."
+    {
+      "severity": "warn",
+      "code": "STRIPE_PENDIENTE_ACTIVACION",
+      "label": "Suscripción Stripe en espera de secretos y definición fiscal (solo pago manual activo)."
+    },
+    {
+      "severity": "info",
+      "code": "SMOKE_FORMS_PENDIENTE",
+      "label": "Pendiente re-chequeo de smoke forms públicos y prueba táctil en teléfono real."
+    },
+    {
+      "severity": "info",
+      "code": "GEMINI_API_KEY_OPCIONAL",
+      "label": "IA híbrida operando con fallback Workers AI (€0) hasta cargar GEMINI_API_KEY opcional."
+    }
   ],
   "links": {
     "source_docs": ["Memoria/estado_proyecto.md"]

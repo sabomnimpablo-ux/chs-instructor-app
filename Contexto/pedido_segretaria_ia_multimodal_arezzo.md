@@ -1,12 +1,12 @@
-# Pedido a `Segretaria` — Chat IA Multimodal + Importación Masiva en Arezzo (`gas_bot`)
+# Pedido a `Segretaria` — IA Contextual Multimodal en Arezzo (`gas_bot`)
 
-> **Origen:** `App` (`PWA v36` en vivo) · **Autorización:** Pablo (`2026-12-15`)
+> **Origen:** `App` (`PWA v53` + `chs-red-api v1.27.0` en vivo) · **Autorización:** Pablo (`2026-12-21`)
 
-En Red CHS y Demo ya quedó en producción el **Chat IA multimodal** (`PWA v36`), donde el botón **`📎`** permite mandar fotos (listas/fichas de alumnos o tickets/comprobantes de Caja) y planillas Excel/CSV, y la pestaña **`Info`** quedó limpia con `+ Nuevo` y `⚡ Carga rápida`.
+En **`PWA v53`** (ya en vivo en `https://chs-instructor.pages.dev`) la IA pasó de estar solo en el chat a integrarse directamente con botón **`✨ IA`** en **Alumnos**, **Caja** y **Stock** (Inventario + Pedidos), además del Chat IA secundario (`✨` en barra superior).
 
-Para habilitar exactamente esa misma experiencia en **Arezzo (`gas_bot`)** sin cambios en el frontend de la PWA (solo activando el flag de perfil cuando `gas_bot` esté listo), necesitamos evaluar e implementar en `gas_bot`:
+Hoy **Arezzo** ya funciona con modo híbrido (intenta `gas_bot` y, mientras no exista, usa `chs-red-api` en modo `stateless` sin guardar nada en D1, más fallback secuencial a `PWA_UPSERT_STUDENT`). Cuando `gas_bot` implemente `PWA_AI_ANALYZE_IMAGE` de forma nativa (con la clave Gemini de Arezzo), la PWA lo usará automáticamente sin cambios en el frontend.
 
-## 1. Nuevo endpoint `PWA_AI_ANALYZE_IMAGE`
+## 1. Endpoint `PWA_AI_ANALYZE_IMAGE`
 - **Request (`POST ?api=pwa`):**
   ```json
   {
@@ -14,7 +14,9 @@ Para habilitar exactamente esa misma experiencia en **Arezzo (`gas_bot`)** sin c
     "token": "<sesion>",
     "reqId": "<uuid>",
     "payload": {
+      "context": "auto | alumnos | caja | stock_inventory | stock_order",
       "images": [{ "mimeType": "image/jpeg", "data": "<base64_sin_prefijo>" }],
+      "text": "texto/dictado opcional cuando no hay imagen",
       "caption": "texto opcional del usuario"
     }
   }
@@ -24,14 +26,14 @@ Para habilitar exactamente esa misma experiencia en **Arezzo (`gas_bot`)** sin c
   {
     "ok": true,
     "data": {
-      "intent": "students | caja_expense | caja_fee | unknown",
-      "docType": "lista | ficha | ticket | comprobante | otro",
-      "reply": "Mensaje resumen en español/italiano según corresponda",
+      "intent": "students | caja_expense | caja_fee | caja_income | caja_batch | stock_inventory | stock_order | unknown",
+      "docType": "lista | ficha | ticket | comprobante | remito | pedido | voice | otro",
+      "reply": "Mensaje resumen breve",
       "rows": [
         {
           "apellido": "",
           "nombre": "",
-          "grado": "10° Kup (Bianca)",
+          "grado": "10° Gup (Blanco)",
           "cellulare": "",
           "dni": "",
           "dataDiNascita": "",
@@ -44,20 +46,17 @@ Para habilitar exactamente esa misma experiencia en **Arezzo (`gas_bot`)** sin c
           "dudosos": ["cellulare"]
         }
       ],
-      "actions": [
-        { "tool": "UPDATE_CAJA", "isIncome": false, "amount": 25, "account": "efectivo", "concept": "..." },
-        { "tool": "RECORD_STUDENT_FEE", "studentId": "AR-001", "studentName": "...", "amount": 50, "metodo": "Bonifico", "concept": "Cuota mensual" }
-      ],
+      "items": [],
+      "actions": [],
       "advertencias": []
     }
   }
   ```
+- **Forma de `items[]` según `context`:**
+  - `caja`: `{ "kind": "gasto|ingreso|cuota", "amount": 25, "account": "Efectivo", "metodo": "Contanti", "concept": "...", "studentId": "", "studentName": "", "notes": "", "dudosos": [] }`
+  - `stock_inventory`: `{ "articulo": "Dobok ITFU 160", "categoria": "Dobok", "precio": 58, "disponible": 2, "inArrivo": 0, "asignadoNota": "", "dudosos": [] }`
+  - `stock_order`: `{ "allievo": "Rossi Lorenzo", "resumen": "Dobok ITFU 150 cm", "sede": "", "telefono": "", "quotaIndicativa": 58, "dudosos": [] }`
 - **Reglas clave:** no guardar la imagen recibida y no extraer datos médicos/sensibles (`saluteNoteMediche`).
 
-## 2. Importación masiva y acciones en `PWA_AI_EXECUTE`
-- Evaluar sumar `PWA_IMPORT_STUDENTS` en `15_PWA_API.gs` (`students: [...]`, `defaultSede`, `defaultTurno`, `skipDuplicates: true`) para cerrar el flujo de planillas/listas desde `📎` en Arezzo (con `bulkImportStudents: true` / `feedbackInbox` o habilitación explícita de `📎` para Arezzo).
-- Confirmar soporte en `PWA_AI_EXECUTE` para `UPSERT_STUDENT` (con varios alumnos en un mismo array `actions`) y `RECORD_STUDENT_FEE`.
-
-## 3. Nota de contexto
-- Hoy **`⚡ Carga rápida`** en `Info` ya funciona en Arezzo sobre el `PWA_UPSERT_STUDENT` actual (sin cambios en `gas_bot`).
-- Quedamos atentos a su análisis y versión de `gas_bot` cuando corresponda desplegarlo para sincronizar `pwa/js/profile.js` (`DEFAULT_AREZZO_PROFILE.features`) y `ia.js` (`canAttach`).
+## 2. Opcional: `PWA_IMPORT_STUDENTS`
+- `PWA v53` ya hace fallback automático y secuencial a `PWA_UPSERT_STUDENT` en Arezzo, por lo que `PWA_IMPORT_STUDENTS` en `15_PWA_API.gs` queda como optimización opcional.

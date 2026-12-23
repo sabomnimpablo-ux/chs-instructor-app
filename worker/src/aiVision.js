@@ -489,7 +489,18 @@ async function callWorkersAiVisionSingle(aiBinding, systemPrompt, imageObj, user
       });
       const parsed = parseFn(extractWorkersAiText(res));
       if (parsed) return { parsed, engine: `workers:${model}` };
-    } catch (_) {}
+      console.warn(JSON.stringify({ event: 'ai_workers_vision_miss', model, reason: 'parse_null' }));
+    } catch (err) {
+      console.warn(
+        JSON.stringify({
+          event: 'ai_workers_vision_miss',
+          model,
+          reason: 'exception',
+          errName: err?.name || 'Error',
+          errMsg: String(err?.message || '').slice(0, 120)
+        })
+      );
+    }
   }
 
   try {
@@ -503,13 +514,25 @@ async function callWorkersAiVisionSingle(aiBinding, systemPrompt, imageObj, user
     });
     const parsed = parseFn(extractWorkersAiText(res));
     if (parsed) return { parsed, engine: 'workers:@cf/meta/llama-3.2-11b-vision-instruct' };
-  } catch (_) {}
+    console.warn(JSON.stringify({ event: 'ai_workers_vision_miss', model: '@cf/meta/llama-3.2-11b-vision-instruct', reason: 'parse_null' }));
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        event: 'ai_workers_vision_miss',
+        model: '@cf/meta/llama-3.2-11b-vision-instruct',
+        reason: 'exception',
+        errName: err?.name || 'Error',
+        errMsg: String(err?.message || '').slice(0, 120)
+      })
+    );
+  }
 
   return null;
 }
 
 async function callWorkersAiVisionBatch(aiBinding, systemPrompt, images, userPrompt = 'Extraé en JSON válido todos los alumnos y sus datos visibles en esta imagen siguiendo exactamente el esquema pedido.', parseFn = parseJsonExtract) {
   const allRows = [];
+  const allItems = [];
   const allActions = [];
   const allWarnings = [];
   let docType = 'otro';
@@ -525,13 +548,14 @@ async function callWorkersAiVisionBatch(aiBinding, systemPrompt, images, userPro
     if (out.parsed.reply && !reply) reply = out.parsed.reply;
     if (out.parsed.docType && docType === 'otro') docType = out.parsed.docType;
     if (Array.isArray(out.parsed.rows)) allRows.push(...out.parsed.rows);
+    if (Array.isArray(out.parsed.items)) allItems.push(...out.parsed.items);
     if (Array.isArray(out.parsed.actions)) allActions.push(...out.parsed.actions);
     if (Array.isArray(out.parsed.advertencias)) allWarnings.push(...out.parsed.advertencias);
   }
 
   if (!usedEngine) return null;
   return {
-    parsed: { intent, docType, reply, rows: allRows, actions: allActions, advertencias: allWarnings },
+    parsed: { intent, docType, reply, rows: allRows, items: allItems, actions: allActions, advertencias: allWarnings },
     engine: usedEngine
   };
 }
@@ -748,6 +772,16 @@ export async function handleAiExtractStudents(db, env, user, payload) {
   }
 
   if (!out) {
+    console.warn(
+      JSON.stringify({
+        event: 'ai_vision_unavailable',
+        action: 'PWA_AI_EXTRACT_STUDENTS',
+        context: mode,
+        imageCount: normalizedImages.length,
+        hasGeminiKey: Boolean(env.GEMINI_API_KEY),
+        hasWorkersAi: Boolean(env.AI)
+      })
+    );
     return {
       ok: false,
       errorCode: 'AI_UNAVAILABLE',
@@ -795,8 +829,14 @@ function parseJsonAnalyze(rawText) {
   const tryParse = (candidate) => {
     try {
       const p = JSON.parse(candidate);
+      if (Array.isArray(p) && p.length) {
+        return {
+          items: p,
+          rows: p.filter((x) => x && typeof x === 'object' && (x.apellido || x.nombre || x.cognomeNome || x.nombreCompleto))
+        };
+      }
       if (p && typeof p === 'object' && !Array.isArray(p)) {
-        if (typeof p.intent === 'string' || Array.isArray(p.rows) || Array.isArray(p.actions)) {
+        if (typeof p.intent === 'string' || Array.isArray(p.rows) || Array.isArray(p.actions) || Array.isArray(p.items)) {
           return p;
         }
       }
@@ -811,6 +851,12 @@ function parseJsonAnalyze(rawText) {
   if (objMatch) {
     const nested = tryParse(objMatch[0]);
     if (nested) return nested;
+  }
+
+  const arrMatch = cleaned.match(/\[[\s\S]*\]/);
+  if (arrMatch) {
+    const nestedArr = tryParse(arrMatch[0]);
+    if (nestedArr) return nestedArr;
   }
   return null;
 }
@@ -896,7 +942,32 @@ export function sanitizeAnalyzeResult(parsed, user, accounts) {
   const obj = parsed && typeof parsed === 'object' ? parsed : {};
   let intent = ['students', 'caja_expense', 'caja_fee', 'unknown'].includes(obj.intent) ? obj.intent : '';
   const rawRows = Array.isArray(obj.rows) ? obj.rows : [];
-  const rawActions = Array.isArray(obj.actions) ? obj.actions : [];
+  let rawActions = Array.isArray(obj.actions) ? obj.actions : [];
+  const rawItems = Array.isArray(obj.items) ? obj.items : [];
+  if (!rawActions.length && rawItems.length) {
+    rawActions = rawItems
+      .filter((it) => it && typeof it === 'object' && parseMoneyAmount(it.amount ?? it.monto) > 0)
+      .map((it) => {
+        const kind = String(it.kind || '').toLowerCase();
+        if (kind === 'cuota' || it.tool === 'RECORD_STUDENT_FEE' || it.studentId || it.studentName) {
+          return {
+            tool: 'RECORD_STUDENT_FEE',
+            studentId: it.studentId || '',
+            studentName: it.studentName || '',
+            amount: it.amount ?? it.monto,
+            metodo: it.metodo || it.account,
+            concept: it.concept || 'Cuota mensual'
+          };
+        }
+        return {
+          tool: 'UPDATE_CAJA',
+          isIncome: kind === 'ingreso' || it.isIncome === true,
+          amount: it.amount ?? it.monto,
+          account: it.account || it.metodo,
+          concept: it.concept || ''
+        };
+      });
+  }
   const advertencias = Array.isArray(obj.advertencias)
     ? obj.advertencias.map((a) => clipText(a, 180)).filter(Boolean).slice(0, 6)
     : [];
@@ -1365,6 +1436,16 @@ export async function handleAiAnalyzeImage(db, env, user, payload) {
   }
 
   if (!out) {
+    console.warn(
+      JSON.stringify({
+        event: 'ai_vision_unavailable',
+        action: 'PWA_AI_ANALYZE_IMAGE',
+        context,
+        imageCount: normalizedImages.length,
+        hasGeminiKey: Boolean(env.GEMINI_API_KEY),
+        hasWorkersAi: Boolean(env.AI)
+      })
+    );
     return {
       ok: false,
       errorCode: 'AI_UNAVAILABLE',

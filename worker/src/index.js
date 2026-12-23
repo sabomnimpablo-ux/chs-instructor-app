@@ -184,7 +184,7 @@ export default {
           ok: true,
           service: 'chs-red-api',
           backendType: 'cloudflare-d1',
-          version: '1.28.0',
+          version: '1.28.1',
           serverTime: new Date().toISOString()
         });
       }
