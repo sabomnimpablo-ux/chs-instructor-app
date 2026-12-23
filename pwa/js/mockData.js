@@ -3786,6 +3786,93 @@ export function handleMockApi(action, payload = {}, reqId = '', token = '') {
       dojangs: Array.isArray(payload?.dojangs) ? payload.dojangs : (db.dojangConfig?.dojangs || [])
     };
     res = okResponse(action, reqId, { config: db.dojangConfig });
+  } else if (action === 'JARVIS_LIVE_SESSION') {
+    const sessProfile = getSession()?.profile;
+    const isMaster = sessProfile?.role === 'master';
+    const activeCount = (db.students || []).filter((s) => !/baja|inactiv|inatt/i.test(String(s.stato || 'Activo'))).length;
+    const alertas = buildCuotasAlertas(db);
+    res = okResponse(action, reqId, {
+      interactionId: `demo-jarvis-${Date.now()}`,
+      authToken: 'auth_tokens/demo_local_only',
+      expiresAt: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
+      sessionSig: 'demo-sig',
+      model: 'gemini-live-1',
+      voice: isMaster ? 'Charon' : 'Fola',
+      language: sessProfile?.locale || 'es-AR',
+      privacy: '0_PII',
+      simulated: true,
+      brief: isMaster
+        ? {
+            privacy: '0_PII',
+            scope: 'master_aggregate',
+            arezzo: { sedes: 3, activos: activeCount },
+            redChs: { networkActivos: activeCount, pendingOrdersCount: 1 }
+          }
+        : {
+            privacy: '0_PII',
+            scope: 'tenant_aggregate',
+            totals: {
+              activeStudentsCount: activeCount,
+              feeAlertsVencidas: alertas.vencidos.length,
+              feeAlertsEsteMes: alertas.esteMes.length,
+              pendingTrialsCount: (db.pendingTrials || []).length,
+              cajaDisponibleTotal: totalDisponible(db.cuentas)
+            }
+          }
+    });
+  } else if (action === 'JARVIS_LIVE_TOOL_CALL') {
+    const toolName = String(payload?.name || '').trim();
+    const args = payload?.arguments && typeof payload.arguments === 'object' ? payload.arguments : {};
+    const sessProfile = getSession()?.profile;
+    if (toolName === 'consultar_segretaria_readonly' && sessProfile?.role !== 'master') {
+      return errResponse(action, reqId, 'FORBIDDEN', 'Solo la cuenta Maestro puede consultar el resumen de Segretaria.');
+    }
+    if (toolName === 'refresh_dojang_brief') {
+      const activeCount = (db.students || []).filter((s) => !/baja|inactiv|inatt/i.test(String(s.stato || 'Activo'))).length;
+      res = okResponse(action, reqId, {
+        callId: payload?.callId || '',
+        name: toolName,
+        isError: false,
+        result: { privacy: '0_PII', activeStudentsCount: activeCount, simulated: true }
+      });
+    } else if (toolName === 'consultar_segretaria_readonly') {
+      res = okResponse(action, reqId, {
+        callId: payload?.callId || '',
+        name: toolName,
+        isError: false,
+        result: { available: true, simulated: true, summary: { status: 'ok', privacy: '0_PII' } }
+      });
+    } else if (toolName === 'proponer_accion_app') {
+      const allowed = new Set([
+        'ADD_TASK', 'UPDATE_CAJA', 'RECORD_STUDENT_FEE', 'RECORD_ATTENDANCE',
+        'UPSERT_STUDENT', 'ADD_EXAM_CANDIDATE', 'ADD_TRIAL', 'UPSERT_STOCK_ITEM',
+        'CREATE_MATERIAL_ORDER', 'CREATE_SUPERIOR_NOTICE', 'SUBMIT_FEEDBACK'
+      ]);
+      const innerTool = String(args.tool || '').trim().toUpperCase();
+      if (!allowed.has(innerTool)) {
+        return errResponse(action, reqId, 'DISALLOWED_TOOL', `Acción no permitida: ${innerTool || 'vacía'}`);
+      }
+      const innerArgs = args.args && typeof args.args === 'object' ? args.args : {};
+      res = okResponse(action, reqId, {
+        callId: payload?.callId || '',
+        name: toolName,
+        isError: false,
+        result: {
+          status: 'pending_approval',
+          requiresHumanApproval: true,
+          action: {
+            tool: innerTool,
+            summary: String(args.summary || innerTool).slice(0, 160),
+            ...innerArgs
+          },
+          message: 'Propuesta lista en pantalla (Demo, sin escribir en la base).'
+        }
+      });
+    } else {
+      return errResponse(action, reqId, 'UNKNOWN_TOOL', 'Herramienta no permitida.');
+    }
+  } else if (action === 'JARVIS_LIVE_REVOKE') {
+    res = okResponse(action, reqId, { revoked: true, simulated: true });
   } else {
     return errResponse(action, reqId, 'UNKNOWN_ACTION', `Acción no soportada: ${action}`);
   }

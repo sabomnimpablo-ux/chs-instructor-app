@@ -1,17 +1,18 @@
 {
   "schema_version": 1,
   "workspace": "App",
-  "updated_at": "2026-12-23T23:42:00.000Z",
+  "updated_at": "2026-12-24T00:55:00.000Z",
   "privacy": "0_PII",
   "status": "ok",
-  "summary": "En vivo en producción: PWA v55a (a855d7aa, CSP + HSTS), chs-red-api v1.28.2 (f1d44591, PBKDF2 100k, backup sin pin_salt/pin_hash + AES-256-GCM dormido, retiro PWA_DELETE_STUDENT_TEST, rate limits 6 forms + portal_verify y headers HTTP/CSP), D1 0017 y puente CHS Internacional en vivo.",
+  "summary": "En vivo en producción: PWA v56 + chs-red-api v1.29.0 (Jarvis Live WebRTC 0_PII en standby fail-closed con JARVIS_LIVE_ENABLED='false', @google/genai bundle local sin CDN, connect-src generativelanguage.googleapis.com, confirmación humana obligatoria), sobre parches de seguridad v1.28.2, D1 0017 y puente CHS Internacional en vivo.",
   "metrics": {
-    "pwa_version": "v55a",
-    "worker_version": "1.28.2",
+    "pwa_version": "v56",
+    "worker_version": "1.29.0",
     "d1_migration": "0017_students_doble_graduacion",
     "hub_d1_flows_ready": 4,
     "bridge_hub_summary": "BRIDGE_PULL_HUB_SUMMARY",
-    "gas_bot_ref_version": "v8.39"
+    "gas_bot_ref_version": "v8.39",
+    "jarvis_live_enabled": false
   },
   "upcoming_dates": [],
   "open_items_count": 9,
@@ -20,6 +21,11 @@
       "severity": "warn",
       "code": "STRIPE_PENDIENTE_ACTIVACION",
       "label": "Suscripción Stripe en espera de secretos y definición fiscal (solo pago manual activo)."
+    },
+    {
+      "severity": "info",
+      "code": "JARVIS_LIVE_STANDBY",
+      "label": "Jarvis Live v1.29.0 desplegado fail-closed (JARVIS_LIVE_ENABLED='false') hasta cargar GEMINI_API_KEY."
     },
     {
       "severity": "info",

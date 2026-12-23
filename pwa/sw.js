@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chs-instructor-pwa-v55a';
+const CACHE_NAME = 'chs-instructor-pwa-v56';
 
 const APP_SHELL = [
   './',
@@ -38,6 +38,8 @@ const APP_SHELL = [
   './js/views/stock.js',
   './js/views/hoy.js',
   './js/views/ia.js',
+  './js/views/jarvisLive.js',
+  './js/vendor/genai-live.bundle.js',
   './js/views/mendoza.js',
   './js/views/internacional.js',
   './js/views/volanteo.js',

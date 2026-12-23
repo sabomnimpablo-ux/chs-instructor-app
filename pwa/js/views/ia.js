@@ -8,6 +8,7 @@ import { playError, playSuccess, playTap } from '../sound.js';
 import { parseSpreadsheetFile } from '../spreadsheetParser.js';
 import { getAiChatHistory, getConfig, getModuleCache, setAiChatHistory, setModuleCache } from '../storage.js';
 import { openStudentImportModal } from '../studentImportModal.js';
+import { mountJarvisLiveView } from './jarvisLive.js';
 
 const sessionThumbs = new Map();
 const sessionWorkbooks = new Map();
@@ -228,6 +229,8 @@ export async function renderIaView(container, ctx) {
   let feedbackItems = [];
   let superiorNotices = [];
   let superiorName = '';
+  let iaMode = 'chat';
+  let jarvisController = null;
 
   async function loadStudentsContext() {
     let cached = getModuleCache('students')?.data || null;
@@ -1079,7 +1082,54 @@ export async function renderIaView(container, ctx) {
 
   function render() {
     if (destroyed) return;
+    if (jarvisController && iaMode !== 'live') {
+      try { jarvisController.destroy?.(); } catch (_) {}
+      jarvisController = null;
+    }
     const isDemo = getConfig().mode === 'demo';
+    const modeSwitchHtml = `
+      <div class="mode-switch" style="margin-bottom:8px;" role="tablist" aria-label="Modo IA">
+        <button type="button" id="ia-mode-chat" class="mode-btn ${iaMode === 'chat' ? 'active' : ''}" role="tab" aria-selected="${iaMode === 'chat' ? 'true' : 'false'}">Chat IA</button>
+        <button type="button" id="ia-mode-live" class="mode-btn ${iaMode === 'live' ? 'active' : ''}" role="tab" aria-selected="${iaMode === 'live' ? 'true' : 'false'}">Jarvis Live</button>
+      </div>
+    `;
+    if (iaMode === 'live') {
+      container.innerHTML = `
+        <div class="chat-wrap">
+          ${modeSwitchHtml}
+          <div id="ia-jarvis-host" style="flex:1;min-height:0;"></div>
+        </div>
+      `;
+      container.querySelector('#ia-mode-chat')?.addEventListener('click', () => {
+        playTap();
+        iaMode = 'chat';
+        render();
+      });
+      const host = container.querySelector('#ia-jarvis-host');
+      if (host) {
+        jarvisController = mountJarvisLiveView(host, ctx, {
+          onBackToChat: () => {
+            iaMode = 'chat';
+            render();
+          },
+          onActionExecuted: (action, summary) => {
+            messages.push({
+              id: 'jl-exec-' + Date.now(),
+              role: 'assistant',
+              text: `✅ Confirmado desde Jarvis Live: ${summary}`,
+              actions: [],
+              executed: true,
+              execSummary: summary,
+              ts: new Date().toISOString()
+            });
+            saveHistorySafe(messages);
+            if (action?.tool === 'SUBMIT_FEEDBACK') loadFeedback();
+            if (action?.tool === 'CREATE_SUPERIOR_NOTICE') loadSuperiorNotices();
+          }
+        });
+      }
+      return;
+    }
     const showFeedbackBox = isRedChs || isDemo;
     const feedbackBoxHtml = showFeedbackBox
       ? `<details class="card" style="padding:10px 12px;margin-bottom:8px;">
@@ -1147,6 +1197,7 @@ export async function renderIaView(container, ctx) {
 
     container.innerHTML = `
       <div class="chat-wrap">
+        ${modeSwitchHtml}
         <div class="card" style="padding:12px 14px;margin-bottom:8px;">
           <div class="card-header" style="margin-bottom:0;">
             <div>
@@ -1200,6 +1251,15 @@ export async function renderIaView(container, ctx) {
 
     const threadEl = container.querySelector('#ia-thread');
     if (threadEl) threadEl.scrollTop = threadEl.scrollHeight;
+
+    container.querySelector('#ia-mode-live')?.addEventListener('click', () => {
+      playTap();
+      if (listening && recognition) {
+        try { recognition.stop(); } catch (_) {}
+      }
+      iaMode = 'live';
+      render();
+    });
 
     container.querySelector('#ia-attach-btn')?.addEventListener('click', () => {
       playTap();
@@ -1473,6 +1533,12 @@ export async function renderIaView(container, ctx) {
     },
     destroy: () => {
       destroyed = true;
+      if (jarvisController) {
+        try {
+          jarvisController.destroy?.();
+        } catch (_) {}
+        jarvisController = null;
+      }
       if (recognition) {
         try {
           recognition.abort();

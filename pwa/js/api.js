@@ -269,3 +269,85 @@ export async function callRedAdminApi(action, payload = {}, options = {}) {
   }
   return data;
 }
+
+export async function callJarvisEndpoint(path, body = {}, options = {}) {
+  const cfg = getConfig();
+  const session = getSession();
+  const cleanPath = String(path || '').trim();
+  const token = options.token ?? session?.token ?? '';
+
+  if (cfg.mode === 'demo') {
+    const actionMap = {
+      '/api/jarvis/session': 'JARVIS_LIVE_SESSION',
+      '/api/jarvis/tool-call': 'JARVIS_LIVE_TOOL_CALL',
+      '/api/jarvis/revoke': 'JARVIS_LIVE_REVOKE'
+    };
+    const mockAction = actionMap[cleanPath];
+    if (!mockAction) {
+      const err = new Error('Endpoint Jarvis desconocido.');
+      err.errorCode = 'UNKNOWN_ACTION';
+      throw err;
+    }
+    const res = handleMockApi(mockAction, body, options.reqId || generateReqId(), token);
+    if (!res.ok) {
+      const err = new Error(mapFriendlyApiError(res));
+      err.errorCode = res.errorCode;
+      throw err;
+    }
+    return res;
+  }
+
+  const baseUrl = String(options.apiUrl || cfg.apiUrl || '').trim().replace(/\/+$/, '');
+  if (!baseUrl || !/workers\.dev|chs-red-api/i.test(baseUrl)) {
+    const err = new Error('Jarvis Live requiere conexión a Red CHS (Workers).');
+    err.errorCode = 'JARVIS_LIVE_DISABLED';
+    throw err;
+  }
+  if (isOfflineEffective()) {
+    const err = new Error('Sin conexión a internet');
+    err.isNetworkError = true;
+    throw err;
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => controller.abort(), Number(options.timeoutMs) || 15000) : null;
+  let response;
+  try {
+    response = await fetch(`${baseUrl}${cleanPath}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      signal: controller ? controller.signal : undefined,
+      body: JSON.stringify(body)
+    });
+  } catch (networkErr) {
+    const err = new Error(
+      networkErr?.name === 'AbortError'
+        ? 'Tiempo de espera agotado al conectar con Jarvis Live.'
+        : 'Error de red al conectar con Jarvis Live.'
+    );
+    err.isNetworkError = true;
+    throw err;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch (_) {}
+
+  if (!response.ok || !data?.ok) {
+    if (data?.errorCode === 'AUTH_EXPIRED' || response.status === 401) {
+      clearSession();
+      if (authExpiredHandler) authExpiredHandler(data?.error);
+    }
+    const err = new Error(mapFriendlyApiError(data || { error: `HTTP ${response.status}` }));
+    err.errorCode = data?.errorCode || (response.status === 503 ? 'JARVIS_LIVE_DISABLED' : 'API_ERROR');
+    err.httpStatus = response.status;
+    throw err;
+  }
+  return data;
+}

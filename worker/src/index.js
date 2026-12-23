@@ -89,6 +89,12 @@ import {
   getInternacionalData,
   updateInternacionalStockEu
 } from './internacional.js';
+import {
+  handleJarvisRevoke,
+  handleJarvisSession,
+  handleJarvisToolCall,
+  isJarvisLiveEnabled
+} from './jarvisLive.js';
 import { handlePublicPageGet, handlePublicPagePost } from './publicPages.js';
 
 const TENANT_WRITE_ACTIONS = new Set([
@@ -142,7 +148,7 @@ const TENANT_WRITE_ACTIONS = new Set([
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   'Access-Control-Max-Age': '86400'
 };
 
@@ -155,15 +161,24 @@ const SECURITY_HEADERS = {
   'Cache-Control': 'no-store'
 };
 
-function jsonResponse(body, status = 200) {
+function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       ...SECURITY_HEADERS,
-      ...CORS_HEADERS
+      ...CORS_HEADERS,
+      ...extraHeaders
     }
   });
+}
+
+function extractBearerToken(request, body) {
+  const authHeader = String(request.headers.get('Authorization') || '').trim();
+  if (/^Bearer\s+/i.test(authHeader)) {
+    return authHeader.replace(/^Bearer\s+/i, '').trim();
+  }
+  return String(body?.token || '').trim();
 }
 
 export default {
@@ -193,7 +208,8 @@ export default {
           ok: true,
           service: 'chs-red-api',
           backendType: 'cloudflare-d1',
-          version: '1.28.2',
+          version: '1.29.0',
+          jarvisLiveEnabled: isJarvisLiveEnabled(env),
           serverTime: new Date().toISOString()
         });
       }
@@ -203,6 +219,38 @@ export default {
       if (url.pathname === '/webhooks/stripe') {
         // Firma validada sobre el cuerpo crudo antes de cualquier JSON.parse.
         return handleStripeWebhook(request, env);
+      }
+      if (
+        url.pathname === '/api/jarvis/session' ||
+        url.pathname === '/api/jarvis/tool-call' ||
+        url.pathname === '/api/jarvis/revoke'
+      ) {
+        let jBody = {};
+        try {
+          const text = await request.text();
+          jBody = text ? JSON.parse(text) : {};
+        } catch (_) {
+          return jsonResponse({ ok: false, errorCode: 'BAD_JSON', error: 'Body JSON inválido.' }, 400);
+        }
+        const jToken = extractBearerToken(request, jBody);
+        const jAuth = await requireSession(env.DB, jToken);
+        if (!jAuth.ok) {
+          return jsonResponse(jAuth, 401);
+        }
+        const payloadObj = jBody?.payload && typeof jBody.payload === 'object' ? jBody.payload : jBody;
+        try {
+          const out =
+            url.pathname === '/api/jarvis/session'
+              ? await handleJarvisSession(env, env.DB, jAuth.user, payloadObj)
+              : url.pathname === '/api/jarvis/tool-call'
+                ? await handleJarvisToolCall(env, env.DB, jAuth.user, payloadObj)
+                : await handleJarvisRevoke(env, env.DB, jAuth.user, payloadObj);
+          const extra = out.retryAfter ? { 'Retry-After': String(out.retryAfter) } : {};
+          return jsonResponse(out.body, out.status || 200, extra);
+        } catch (err) {
+          console.error(JSON.stringify({ event: 'jarvis_live_error', route: url.pathname, error: err instanceof Error ? err.message : 'unknown' }));
+          return jsonResponse({ ok: false, errorCode: 'SERVER_ERROR', error: 'Error interno en Jarvis Live.' }, 500);
+        }
       }
       const publicPostMatch = url.pathname.match(/^\/f\/([a-z0-9_-]+)\/([a-z0-9_-]+)\/?$/i);
       if (publicPostMatch) {
