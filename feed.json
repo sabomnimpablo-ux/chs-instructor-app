@@ -1,21 +1,21 @@
 {
   "schema_version": 1,
   "workspace": "App",
-  "updated_at": "2026-12-24T00:55:00.000Z",
+  "updated_at": "2026-12-24T01:15:00.000Z",
   "privacy": "0_PII",
   "status": "ok",
-  "summary": "En vivo en producción: PWA v56 + chs-red-api v1.29.0 (Jarvis Live WebRTC 0_PII en standby fail-closed con JARVIS_LIVE_ENABLED='false', @google/genai bundle local sin CDN, connect-src generativelanguage.googleapis.com, confirmación humana obligatoria), sobre parches de seguridad v1.28.2, D1 0017 y puente CHS Internacional en vivo.",
+  "summary": "En vivo en producción: PWA v57 + chs-red-api v1.30.0 (Jarvis Live activado con JARVIS_LIVE_ENABLED='true', deep-link /?jarvis=1 y shortcut en manifest.json, endpoint GET /api/jarvis/brief-text 0_PII con JARVIS_SHORTCUT_TOKEN para lectura manos libres), sobre parches de seguridad v1.28.2 y D1 0017.",
   "metrics": {
-    "pwa_version": "v56",
-    "worker_version": "1.29.0",
+    "pwa_version": "v57",
+    "worker_version": "1.30.0",
     "d1_migration": "0017_students_doble_graduacion",
     "hub_d1_flows_ready": 4,
     "bridge_hub_summary": "BRIDGE_PULL_HUB_SUMMARY",
     "gas_bot_ref_version": "v8.39",
-    "jarvis_live_enabled": false
+    "jarvis_live_enabled": true
   },
   "upcoming_dates": [],
-  "open_items_count": 9,
+  "open_items_count": 8,
   "alerts": [
     {
       "severity": "warn",
@@ -24,8 +24,8 @@
     },
     {
       "severity": "info",
-      "code": "JARVIS_LIVE_STANDBY",
-      "label": "Jarvis Live v1.29.0 desplegado fail-closed (JARVIS_LIVE_ENABLED='false') hasta cargar GEMINI_API_KEY."
+      "code": "JARVIS_LIVE_ENABLED",
+      "label": "Jarvis Live v1.30.0 habilitado en Worker (requiere GEMINI_API_KEY Paid Tier RGPD y JARVIS_SHORTCUT_TOKEN para brief-text)."
     },
     {
       "severity": "info",
@@ -35,7 +35,7 @@
     {
       "severity": "info",
       "code": "GEMINI_API_KEY_OPCIONAL",
-      "label": "IA híbrida operando con fallback Workers AI (€0) hasta cargar GEMINI_API_KEY opcional."
+      "label": "IA híbrida operando con fallback Workers AI (€0) hasta cargar GEMINI_API_KEY."
     }
   ],
   "links": {

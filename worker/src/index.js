@@ -90,6 +90,7 @@ import {
   updateInternacionalStockEu
 } from './internacional.js';
 import {
+  handleJarvisBriefText,
   handleJarvisRevoke,
   handleJarvisSession,
   handleJarvisToolCall,
@@ -148,7 +149,7 @@ const TENANT_WRITE_ACTIONS = new Set([
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Jarvis-Shortcut-Token',
   'Access-Control-Max-Age': '86400'
 };
 
@@ -203,12 +204,15 @@ export default {
       if (qPage && qUser) {
         return handlePublicPageGet(env.DB, qUser, qPage, url);
       }
+      if (url.pathname === '/api/jarvis/brief-text') {
+        return handleJarvisBriefText(request, env);
+      }
       if (url.pathname === '/' || url.pathname === '/health') {
         return jsonResponse({
           ok: true,
           service: 'chs-red-api',
           backendType: 'cloudflare-d1',
-          version: '1.29.0',
+          version: '1.30.0',
           jarvisLiveEnabled: isJarvisLiveEnabled(env),
           serverTime: new Date().toISOString()
         });

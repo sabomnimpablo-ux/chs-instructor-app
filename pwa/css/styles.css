@@ -3174,6 +3174,11 @@ html, body {
   flex: 1;
 }
 
+.jl-call-btn.jl-call-autofocus {
+  box-shadow: 0 0 0 4px var(--accent-soft), 0 8px 20px rgba(237, 50, 55, 0.25);
+  border: 2px solid var(--accent);
+}
+
 .jl-proposals {
   display: flex;
   flex-direction: column;

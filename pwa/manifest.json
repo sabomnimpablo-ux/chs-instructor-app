@@ -23,5 +23,20 @@
       "type": "image/png",
       "purpose": "any maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Jarvis Live",
+      "short_name": "Jarvis",
+      "description": "Hablar en vivo con Jarvis CHS (0 PII)",
+      "url": "./?jarvis=1",
+      "icons": [
+        {
+          "src": "assets/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }

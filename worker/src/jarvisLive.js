@@ -8,6 +8,8 @@ const TOOL_RATE_MAX = 30;
 const TOOL_RATE_WINDOW_MS = 60 * 1000;
 const REVOKE_RATE_MAX = 20;
 const REVOKE_RATE_WINDOW_MS = 60 * 1000;
+const BRIEF_RATE_MAX = 20;
+const BRIEF_RATE_WINDOW_MS = 60 * 60 * 1000;
 const TOKEN_TTL_MS = 20 * 60 * 1000;
 
 export const ALLOWED_PROPOSED_TOOLS = new Set([
@@ -148,7 +150,7 @@ function getSigningSecret(env) {
   return String(env?.BRIDGE_SYNC_SECRET || env?.GEMINI_API_KEY || '').trim();
 }
 
-export async function fetchSegretariaBrief0Pii(env, query = '', fetchImpl = fetch) {
+export async function fetchSegretariaBrief0Pii(env, query = '', fetchImpl = fetch, timeoutMs = 4500) {
   const url = String(env?.SEGRETARIA_BRIDGE_URL || '').trim();
   const bridgeSecret = String(env?.BRIDGE_SYNC_SECRET || '').trim();
   if (!url || !bridgeSecret) {
@@ -159,7 +161,7 @@ export async function fetchSegretariaBrief0Pii(env, query = '', fetchImpl = fetc
     };
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
+  const timer = setTimeout(() => controller.abort(), Math.max(1000, Number(timeoutMs) || 4500));
   try {
     const res = await fetchImpl(url, {
       method: 'POST',
@@ -195,7 +197,12 @@ export async function fetchSegretariaBrief0Pii(env, query = '', fetchImpl = fetc
   }
 }
 
-export async function buildDojangBrief0Pii(db, env, user, { includeSegretaria = false, query = '', fetchImpl = fetch } = {}) {
+export async function buildDojangBrief0Pii(
+  db,
+  env,
+  user,
+  { includeSegretaria = false, query = '', fetchImpl = fetch, segretariaTimeoutMs = 4500 } = {}
+) {
   const tenantId = String(user?.id || '');
   const isMaster = user?.role === 'master';
   const currency = String(user?.currency || 'ARS');
@@ -264,7 +271,7 @@ export async function buildDojangBrief0Pii(db, env, user, { includeSegretaria = 
     };
 
     if (includeSegretaria) {
-      brief.segretaria = await fetchSegretariaBrief0Pii(env, query, fetchImpl);
+      brief.segretaria = await fetchSegretariaBrief0Pii(env, query, fetchImpl, segretariaTimeoutMs);
     }
 
     return sanitizeBrief0Pii(brief);
@@ -822,6 +829,208 @@ export async function handleJarvisRevoke(env, db, user, payload = {}, fetchImpl 
       ? { ok: true, data: { revoked: true } }
       : { ok: false, errorCode: 'REVOKE_FAILED', error: 'No se pudo revocar el token efímero.' }
   };
+}
+
+const BRIEF_SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Cache-Control': 'no-store',
+  'Access-Control-Allow-Origin': '*'
+};
+
+function stripMarkdownAndEmojis(raw) {
+  return String(raw ?? '')
+    .replace(/\p{Extended_Pictographic}|\uFE0F|\u200D/gu, ' ')
+    .replace(/[*_`~#>]+/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function formatSpokenJarvisBrief0Pii(brief) {
+  const parts = ['Hola Pablo, acá tenés tu resumen operativo de Chul Hak San.'];
+  const arezzo = brief?.arezzo;
+  if (arezzo && (Number(arezzo.activos || 0) > 0 || Number(arezzo.sedes || 0) > 0)) {
+    const activos = Number(arezzo.activos || 0);
+    const sedes = Number(arezzo.sedes || 0);
+    const kids = Number(arezzo.kids || 0);
+    const adultos = Number(arezzo.adultos || 0);
+    let line = `En Arezzo tenés ${activos} alumnos activos en ${sedes} sedes`;
+    if (kids > 0 || adultos > 0) {
+      line += `, con ${kids} infantiles y ${adultos} adultos`;
+    }
+    parts.push(`${line}.`);
+  }
+
+  const red = brief?.redChs || {};
+  const netActivos = Number(red.networkActivos || 0);
+  const netSedes = Number(red.networkSedes || 0);
+  const instActivos = Number(red.instructorsActive || 0);
+  parts.push(
+    `En la Red CHS hay ${netActivos} alumnos activos en ${netSedes} sedes y ${instActivos} instructores activos.`
+  );
+
+  const openExams = Number(red.openExamsCount || 0);
+  if (openExams > 0) {
+    parts.push(`Tenés ${openExams} ${openExams === 1 ? 'examen abierto' : 'exámenes abiertos'}.`);
+  }
+  const pendingOrders = Number(red.pendingOrdersCount || 0);
+  if (pendingOrders > 0) {
+    parts.push(
+      `Hay ${pendingOrders} ${pendingOrders === 1 ? 'pedido de material pendiente' : 'pedidos de material pendientes'}.`
+    );
+  }
+  const pendingNotices = Number(red.pendingNoticesCount || 0);
+  if (pendingNotices > 0) {
+    parts.push(
+      `Tenés ${pendingNotices} ${pendingNotices === 1 ? 'aviso pendiente' : 'avisos pendientes'} de instructores.`
+    );
+  }
+
+  const seg = brief?.segretaria;
+  if (seg?.available && seg?.summary && typeof seg.summary === 'object') {
+    const s = seg.summary;
+    const tasks = s.pendingTasksCount ?? s.pendientesCount ?? s.tareasPendientes;
+    const events = s.todayEventsCount ?? s.eventosHoy ?? s.eventsCount;
+    const segBits = [];
+    if (Number.isFinite(Number(tasks))) {
+      const n = Number(tasks);
+      segBits.push(`${n} ${n === 1 ? 'tarea pendiente' : 'tareas pendientes'}`);
+    }
+    if (Number.isFinite(Number(events))) {
+      const n = Number(events);
+      segBits.push(`${n} ${n === 1 ? 'evento hoy' : 'eventos hoy'}`);
+    }
+    const rawNote = stripMarkdownAndEmojis(s.resumen ?? s.summary ?? s.summaryText ?? s.text ?? '');
+    if (segBits.length) {
+      parts.push(`En Segretaria tenés ${segBits.join(' y ')}.`);
+    }
+    if (rawNote) {
+      parts.push(`${rawNote.replace(/[.!?]+$/, '')}.`);
+    }
+  } else {
+    parts.push('Segretaria no envió novedades en este corte, pero los datos del Dojang están al día.');
+  }
+
+  parts.push('Cuando quieras hablar en vivo, abrí el acceso directo Jarvis Live en la app.');
+  const combined = stripMarkdownAndEmojis(parts.join(' '));
+  return redactPiiText(combined, 1200);
+}
+
+function briefJsonError(status, errorCode, error, extraHeaders = {}) {
+  return new Response(JSON.stringify({ ok: false, errorCode, error }), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...BRIEF_SECURITY_HEADERS,
+      ...extraHeaders
+    }
+  });
+}
+
+export async function handleJarvisBriefText(request, env, fetchImpl = fetch) {
+  const startedAt = Date.now();
+  const expectedSecret = String(env?.JARVIS_SHORTCUT_TOKEN || '').trim();
+  if (!expectedSecret) {
+    logJarvisMetric('jarvis_brief_text', { status: 'not_configured', latencyMs: Date.now() - startedAt });
+    return briefJsonError(
+      503,
+      'SHORTCUT_NOT_CONFIGURED',
+      'Falta configurar JARVIS_SHORTCUT_TOKEN en el servidor.'
+    );
+  }
+
+  const reqUrl = new URL(request.url);
+  const providedRaw = String(
+    request.headers.get('X-Jarvis-Shortcut-Token') || reqUrl.searchParams.get('token') || ''
+  ).trim();
+  if (!providedRaw) {
+    logJarvisMetric('jarvis_brief_text', { status: 'unauthorized_missing', latencyMs: Date.now() - startedAt });
+    return briefJsonError(401, 'UNAUTHORIZED', 'Token de acceso directo inválido o faltante.');
+  }
+
+  const [expectedHex, providedHex] = await Promise.all([
+    sha256Hex(expectedSecret),
+    sha256Hex(providedRaw)
+  ]);
+
+  const ipRaw =
+    request.headers.get('CF-Connecting-IP') ||
+    String(request.headers.get('X-Forwarded-For') || '').split(',')[0] ||
+    'anon';
+  const ip = String(ipRaw).trim().slice(0, 64) || 'anon';
+  const hourBucket = new Date().toISOString().slice(0, 13);
+
+  if (!timingSafeEqualHex(expectedHex, providedHex)) {
+    if (env?.DB) {
+      const failRl = await checkRateLimit(
+        env.DB,
+        `jarvis_brief_fail:${ip}:${hourBucket}`,
+        BRIEF_RATE_MAX * 2,
+        BRIEF_RATE_WINDOW_MS
+      );
+      if (!failRl.allowed) {
+        logJarvisMetric('jarvis_brief_text', { status: 'rate_limited_auth', latencyMs: Date.now() - startedAt });
+        return briefJsonError(
+          429,
+          'RATE_LIMITED',
+          'Demasiados intentos inválidos. Esperá antes de reintentar.',
+          { 'Retry-After': '3600' }
+        );
+      }
+    }
+    logJarvisMetric('jarvis_brief_text', { status: 'unauthorized', latencyMs: Date.now() - startedAt });
+    return briefJsonError(401, 'UNAUTHORIZED', 'Token de acceso directo inválido.');
+  }
+
+  if (env?.DB) {
+    const rl = await checkRateLimit(
+      env.DB,
+      `jarvis_brief:${ip}:${expectedHex.slice(0, 16)}:${hourBucket}`,
+      BRIEF_RATE_MAX,
+      BRIEF_RATE_WINDOW_MS
+    );
+    if (!rl.allowed) {
+      logJarvisMetric('jarvis_brief_text', { status: 'rate_limited', latencyMs: Date.now() - startedAt });
+      return briefJsonError(
+        429,
+        'RATE_LIMITED',
+        'Alcanzaste el límite de 20 lecturas por hora.',
+        { 'Retry-After': '3600' }
+      );
+    }
+  }
+
+  const masterUser = {
+    id: 'pablo',
+    role: 'master',
+    formal_address: 'vos',
+    currency: 'EUR',
+    locale: 'es-AR'
+  };
+  const brief = await buildDojangBrief0Pii(env?.DB, env, masterUser, {
+    includeSegretaria: true,
+    query: 'resumen hoy',
+    fetchImpl,
+    segretariaTimeoutMs: 4000
+  });
+  const spokenText = formatSpokenJarvisBrief0Pii(brief);
+  logJarvisMetric('jarvis_brief_text', {
+    status: 'ok',
+    segretaria: Boolean(brief?.segretaria?.available),
+    latencyMs: Date.now() - startedAt
+  });
+
+  return new Response(spokenText, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      ...BRIEF_SECURITY_HEADERS
+    }
+  });
 }
 
 export { sha256Hex };

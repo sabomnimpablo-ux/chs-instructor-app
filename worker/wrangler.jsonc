@@ -28,6 +28,6 @@
   },
   "vars": {
     "AI_TIER_MODE": "hybrid",
-    "JARVIS_LIVE_ENABLED": "false"
+    "JARVIS_LIVE_ENABLED": "true"
   }
 }

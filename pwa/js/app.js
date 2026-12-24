@@ -45,12 +45,13 @@ import { renderEnlacesView, renderReportesView } from './views/herramientas.js';
 import { openHoyModal } from './views/hoy.js';
 import { openDojangProfileModal } from './dojangProfileModal.js';
 
-const PWA_VERSION = 'v56';
-const BACKEND_VERSION = 'gas_bot v8.39 / Red CHS D1 v1.29.0';
+const PWA_VERSION = 'v57';
+const BACKEND_VERSION = 'gas_bot v8.39 / Red CHS D1 v1.30.0';
 const DEFAULT_RED_CHS_URL = 'https://chs-red-api.chs-red-api.workers.dev';
 
 let profileRefreshInFlight = null;
 let lastProfileRefreshAt = 0;
+let pendingJarvisDeepLink = false;
 
 let currentTab = 'inicio';
 let previousTab = 'inicio';
@@ -178,7 +179,7 @@ async function switchToDemoMode() {
   await switchTab(currentTab);
 }
 
-async function switchTab(tab) {
+async function switchTab(tab, routeParams = null) {
   const epoch = ++navEpoch;
   currentViewController?.destroy?.();
   currentViewController = null;
@@ -206,6 +207,7 @@ async function switchTab(tab) {
     openModal,
     closeModal,
     toast,
+    routeParams,
     switchToDemoMode,
     openSettings: openSettingsModal,
     openSyncPanel: () =>
@@ -578,7 +580,7 @@ async function refreshRemoteProfile({ force = false, rerender = true } = {}) {
       if (changed) {
         applyShellTranslations();
         syncSidebarProfileMeta();
-        if (rerender && !appShell.classList.contains('hidden')) {
+        if (rerender && !appShell.classList.contains('hidden') && currentTab !== 'ia') {
           await switchTab(currentTab);
         }
       }
@@ -602,7 +604,12 @@ function showApp() {
   syncSidebarProfileMeta();
   updateStatusBar();
   updateSoundButton();
-  switchTab(currentTab);
+  if (pendingJarvisDeepLink) {
+    pendingJarvisDeepLink = false;
+    switchTab('ia', { iaMode: 'live', autoFocus: true });
+  } else {
+    switchTab(currentTab);
+  }
   refreshRemoteProfile({ force: true, rerender: true }).catch(() => {});
   if (!isOfflineEffective() && getPendingCount() > 0) {
     flushQueue().catch(() => {});
@@ -1306,6 +1313,9 @@ function registerEvents() {
     const nextCfg = getConfig();
     if (nextCfg.apiUrl !== prevUrl || nextCfg.userId !== prevUser) {
       showLogin();
+    } else if (pendingJarvisDeepLink && !appShell.classList.contains('hidden')) {
+      pendingJarvisDeepLink = false;
+      switchTab('ia', { iaMode: 'live', autoFocus: true });
     }
   });
   document.addEventListener('visibilitychange', () => {
@@ -1347,6 +1357,11 @@ function applyUrlBootstrapFromLocation() {
     const queryParams = new URLSearchParams(window.location.search || '');
     const rawUrl = hashParams.get('url') || queryParams.get('url');
     const rawUser = (hashParams.get('u') || queryParams.get('u') || '').trim().toLowerCase();
+    const rawJarvis = (queryParams.get('jarvis') || hashParams.get('jarvis') || '').trim().toLowerCase();
+    const wantsJarvis = rawJarvis === '1' || rawJarvis === 'true';
+    if (wantsJarvis) {
+      pendingJarvisDeepLink = true;
+    }
     if (rawUrl && /^https:\/\/(script\.google\.com|[a-z0-9.-]+\.workers\.dev)(?:\/|$)/i.test(rawUrl.trim())) {
       const prevCfg = getConfig();
       const nextUrl = rawUrl.trim().replace(/\/+$/, '');
@@ -1362,6 +1377,13 @@ function applyUrlBootstrapFromLocation() {
       if (changedTarget) clearSession();
       const cleanPath = window.location.pathname;
       window.history.replaceState({}, document.title, cleanPath);
+    } else if (wantsJarvis) {
+      queryParams.delete('jarvis');
+      hashParams.delete('jarvis');
+      const nextSearch = queryParams.toString();
+      const nextHash = hashParams.toString();
+      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${nextHash ? `#${nextHash}` : ''}`;
+      window.history.replaceState({}, document.title, cleanUrl);
     }
   } catch (_) {}
 }

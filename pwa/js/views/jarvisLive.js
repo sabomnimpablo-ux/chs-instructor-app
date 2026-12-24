@@ -30,7 +30,7 @@ function formatToolLabel(act) {
   return act.summary ? `${act.tool}: ${act.summary}` : act.tool;
 }
 
-export function mountJarvisLiveView(container, ctx, { onBackToChat, onActionExecuted } = {}) {
+export function mountJarvisLiveView(container, ctx, { autoFocus = false, onBackToChat, onActionExecuted } = {}) {
   const profile = getProfile();
   const usted = isUsted();
   const isAsd = isFeatureEnabled('asdCompliance');
@@ -592,8 +592,10 @@ export function mountJarvisLiveView(container, ctx, { onBackToChat, onActionExec
     }
     const callBtn = container.querySelector('#jl-call-btn');
     if (callBtn) {
-      callBtn.className = `btn ${active ? 'btn-danger' : 'btn-primary'} btn-lg jl-call-btn`;
-      callBtn.textContent = active ? 'Colgar' : (isDemo ? 'Probar voz (Demo)' : 'Iniciar Jarvis Live');
+      const idleLabel = autoFocus ? '🎙️ Empezar a hablar' : (isDemo ? 'Probar voz (Demo)' : 'Iniciar Jarvis Live');
+      const focusCls = !active && autoFocus ? ' jl-call-autofocus' : '';
+      callBtn.className = `btn ${active ? 'btn-danger' : 'btn-primary'} btn-lg jl-call-btn${focusCls}`;
+      callBtn.textContent = active ? 'Colgar' : idleLabel;
       callBtn.disabled = state === 'connecting';
     }
     const muteBtn = container.querySelector('#jl-mute-btn');
@@ -699,8 +701,8 @@ export function mountJarvisLiveView(container, ctx, { onBackToChat, onActionExec
           </div>
 
           <div class="jl-controls">
-            <button type="button" id="jl-call-btn" class="btn btn-primary btn-lg jl-call-btn">
-              ${isDemo ? 'Probar voz (Demo)' : 'Iniciar Jarvis Live'}
+            <button type="button" id="jl-call-btn" class="btn btn-primary btn-lg jl-call-btn${autoFocus ? ' jl-call-autofocus' : ''}">
+              ${autoFocus ? '🎙️ Empezar a hablar' : (isDemo ? 'Probar voz (Demo)' : 'Iniciar Jarvis Live')}
             </button>
             <button type="button" id="jl-mute-btn" class="btn btn-outline btn-sm" disabled aria-pressed="false">Silenciar</button>
           </div>
@@ -756,6 +758,11 @@ export function mountJarvisLiveView(container, ctx, { onBackToChat, onActionExec
     updateDynamicDom();
     updateTranscriptDom();
     updateProposalsDom();
+    if (autoFocus && !active) {
+      requestAnimationFrame(() => {
+        if (!destroyed) container.querySelector('#jl-call-btn')?.focus({ preventScroll: true });
+      });
+    }
   }
 
   document.addEventListener('visibilitychange', handleVisibilityChange);

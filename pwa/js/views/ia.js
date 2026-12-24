@@ -229,7 +229,8 @@ export async function renderIaView(container, ctx) {
   let feedbackItems = [];
   let superiorNotices = [];
   let superiorName = '';
-  let iaMode = 'chat';
+  let iaMode = ctx?.routeParams?.iaMode === 'live' ? 'live' : 'chat';
+  let jarvisAutoFocus = Boolean(ctx?.routeParams?.autoFocus);
   let jarvisController = null;
 
   async function loadStudentsContext() {
@@ -258,7 +259,7 @@ export async function renderIaView(container, ctx) {
     try {
       const res = await callApi('PWA_GET_FEEDBACK', {});
       feedbackItems = Array.isArray(res?.data?.items) ? res.data.items : [];
-      if (!destroyed) render();
+      if (!destroyed && iaMode === 'chat') render();
     } catch (_) {}
   }
 
@@ -268,7 +269,7 @@ export async function renderIaView(container, ctx) {
       const res = await callApi('PWA_GET_SUPERIOR_NOTICES', {});
       superiorNotices = Array.isArray(res?.data?.sentItems) ? res.data.sentItems : Array.isArray(res?.data?.items) ? res.data.items : [];
       superiorName = String(res?.data?.superiorName || '').trim();
-      if (!destroyed) render();
+      if (!destroyed && iaMode === 'chat') render();
     } catch (_) {}
   }
 
@@ -1107,7 +1108,10 @@ export async function renderIaView(container, ctx) {
       });
       const host = container.querySelector('#ia-jarvis-host');
       if (host) {
+        const shouldAutoFocus = jarvisAutoFocus;
+        jarvisAutoFocus = false;
         jarvisController = mountJarvisLiveView(host, ctx, {
+          autoFocus: shouldAutoFocus,
           onBackToChat: () => {
             iaMode = 'chat';
             render();
