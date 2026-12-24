@@ -1,3 +1,4 @@
+import { resolveAiTierMode } from './aiClient.js';
 import { handleAiChat, handleAiExecute } from './ai.js';
 import { handleAiAnalyzeImage, handleAiExtractStudents } from './aiVision.js';
 import { computeSubscriptionState, handleChangeHandle, handleChangePin, handleLogin, handleLogout, requireSession } from './auth.js';
@@ -212,7 +213,8 @@ export default {
           ok: true,
           service: 'chs-red-api',
           backendType: 'cloudflare-d1',
-          version: '1.30.0',
+          version: '1.30.1',
+          aiTierMode: resolveAiTierMode(env),
           jarvisLiveEnabled: isJarvisLiveEnabled(env),
           serverTime: new Date().toISOString()
         });

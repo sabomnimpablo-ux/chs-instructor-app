@@ -27,7 +27,7 @@
     "binding": "AI"
   },
   "vars": {
-    "AI_TIER_MODE": "hybrid",
+    "AI_TIER_MODE": "workers_only",
     "JARVIS_LIVE_ENABLED": "true"
   }
 }

@@ -1,13 +1,14 @@
 {
   "schema_version": 1,
   "workspace": "App",
-  "updated_at": "2026-12-24T01:15:00.000Z",
+  "updated_at": "2026-12-24T01:30:00.000Z",
   "privacy": "0_PII",
   "status": "ok",
-  "summary": "En vivo en producción: PWA v57 + chs-red-api v1.30.0 (Jarvis Live activado con JARVIS_LIVE_ENABLED='true', deep-link /?jarvis=1 y shortcut en manifest.json, endpoint GET /api/jarvis/brief-text 0_PII con JARVIS_SHORTCUT_TOKEN para lectura manos libres), sobre parches de seguridad v1.28.2 y D1 0017.",
+  "summary": "En vivo en producción: PWA v57 + chs-red-api v1.30.1 (modo €0 total + RGPD: AI_TIER_MODE='workers_only' para Chat y Visión con datos de alumnos, y JARVIS_LIVE_ENABLED='true' 0_PII con Gemini Free Tier; deep-link /?jarvis=1 y GET /api/jarvis/brief-text), sobre D1 0017.",
   "metrics": {
     "pwa_version": "v57",
-    "worker_version": "1.30.0",
+    "worker_version": "1.30.1",
+    "ai_tier_mode": "workers_only",
     "d1_migration": "0017_students_doble_graduacion",
     "hub_d1_flows_ready": 4,
     "bridge_hub_summary": "BRIDGE_PULL_HUB_SUMMARY",
@@ -25,7 +26,7 @@
     {
       "severity": "info",
       "code": "JARVIS_LIVE_ENABLED",
-      "label": "Jarvis Live v1.30.0 habilitado en Worker (requiere GEMINI_API_KEY Paid Tier RGPD y JARVIS_SHORTCUT_TOKEN para brief-text)."
+      "label": "Jarvis Live v1.30.1 habilitado en 0_PII (Gemini Free Tier €0 solo para Jarvis Live; requiere GEMINI_API_KEY y JARVIS_SHORTCUT_TOKEN para brief-text)."
     },
     {
       "severity": "info",
@@ -34,8 +35,8 @@
     },
     {
       "severity": "info",
-      "code": "GEMINI_API_KEY_OPCIONAL",
-      "label": "IA híbrida operando con fallback Workers AI (€0) hasta cargar GEMINI_API_KEY."
+      "code": "WORKERS_AI_RGPD",
+      "label": "Chat IA y Visión operando exclusivamente en Cloudflare Workers AI (€0 + RGPD, AI_TIER_MODE='workers_only')."
     }
   ],
   "links": {
